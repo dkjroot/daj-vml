@@ -1,4 +1,6 @@
-"""Tests for tokcost.py. They use a fake tokeniser, so no downloads needed."""
+"""Tests for tokcost.py and lexicon.py. They use fake tokenisers, so no
+downloads needed."""
+import collections
 import contextlib
 import io
 import json
@@ -8,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import tokcost
+import lexicon
 
 HERE = Path(__file__).resolve().parent
 
@@ -363,6 +366,166 @@ class RealTokenizerFileTests(unittest.TestCase):
         toks, notes = tokcost.load_tokenisers(panel, cache, lock, None)
         self.assertEqual(notes, [])
         self.assertEqual([t.id for t in toks], ["tiny"])
+
+    def test_whole_words_finds_space_prefixed_words(self):
+        tok = tokcost.HFTokeniser("tiny", self.path)
+        words = tok.whole_words()
+        self.assertIn("len", words)
+        self.assertTrue(all(0 <= r < 1 for r in words.values()))
+        self.assertTrue(all(re.fullmatch(r"[a-z]{2,}", w) for w in words))
+
+
+class SpaceOnlyTokeniser(tokcost.Tokeniser):
+    """Keeps a word whole only after a space; without one, splits it every 2
+    letters. Mimics real tokenisers, which mostly hold ' word' as one token
+    but not 'word'."""
+
+    def __init__(self, id="spaceonly"):
+        self.id = id
+        # Runs of spaces leave the last one for the word, like real tokenisers.
+        self._re = re.compile(r" [A-Za-z]{1,12}|[A-Za-z]{1,2}|\s+?(?=\s)|\s+|[^\w\s]|\w")
+
+    def spans(self, text):
+        return [m.span() for m in self._re.finditer(text)]
+
+
+def lexicon_config(**kw):
+    cfg = lexicon.Config(
+        spaced={"binding": "  {} := f(x)"},
+        tight={"argument": "f({})"},
+        type_names={"annotation": "  x: {} := y", "element": "xs: []{}"},
+        min_count=2,
+        min_length=3,
+    )
+    for k, v in kw.items():
+        setattr(cfg, k, v)
+    return cfg
+
+
+class LexiconTests(unittest.TestCase):
+    def setUp(self):
+        self.toks = [SpaceOnlyTokeniser("a"), SpaceOnlyTokeniser("b")]
+        self.vocabs = [
+            {"total": 0.1, "id": 0.05, "order": 0.2, "zzz": 0.3, "only": 0.01},
+            {"total": 0.3, "id": 0.05, "order": 0.1, "zzz": 0.3},
+        ]
+        self.counts = collections.Counter(total=5, id=1, order=5, zzz=1, only=9)
+
+    def build(self, **kw):
+        return lexicon.build(self.toks, self.vocabs, self.counts, lexicon_config(**kw), set())
+
+    def test_word_must_be_in_every_vocabulary(self):
+        self.assertNotIn("only", [e.word for e in self.build()])
+
+    def test_filters_short_and_rare_words_unless_allowed(self):
+        words = [e.word for e in self.build()]
+        self.assertEqual(words, ["order", "total"])  # "id" short, "zzz" rare
+        words = [e.word for e in self.build(allow=["id", "zzz"])]
+        self.assertIn("id", words)
+        self.assertIn("zzz", words)
+
+    def test_reserved_and_denied_words_are_left_out(self):
+        cfg = lexicon_config()
+        words = [e.word for e in lexicon.build(self.toks, self.vocabs, self.counts, cfg, {"order"})]
+        self.assertEqual(words, ["total"])
+        self.assertEqual([e.word for e in self.build(deny=["total"])], ["order"])
+
+    def test_tiers_and_type_names(self):
+        entries = {e.word: e for e in self.build(allow=["id"])}
+        # "id" is two letters, so it's one token even without a space.
+        self.assertEqual(entries["id"].tier, "everywhere")
+        self.assertEqual(entries["total"].tier, "spaced")
+        # "Total" is whole after ": " but split after "[]".
+        self.assertFalse(entries["total"].type_ok)
+        self.assertTrue(entries["id"].type_ok)
+
+    def test_order_is_tier_then_vocabulary_rank(self):
+        entries = self.build(allow=["id"])
+        self.assertEqual([e.word for e in entries], ["id", "order", "total"])
+        self.assertAlmostEqual(entries[1].rank, 0.15)
+
+    def test_word_must_be_one_token_after_a_space(self):
+        class Splitter(SpaceOnlyTokeniser):
+            def __init__(self):
+                super().__init__("split")
+                self._re = re.compile(r" ?[a-z]{1,4}|\s+|[^\w\s]|\w")
+
+        entries = lexicon.build([Splitter()], [{"order": 0.1, "total": 0.2}],
+                                self.counts, lexicon_config(), set())
+        self.assertEqual([e.word for e in entries], [])  # " orde" + "r", " tota" + "l"
+
+    def test_tsv_format(self):
+        text = lexicon.to_tsv(self.build(), ["first line", "", "last"])
+        lines = text.splitlines()
+        self.assertEqual(lines[:3], ["# first line", "#", "# last"])
+        self.assertEqual(lines[3].split("\t"), ["word", "tier", "type_name", "vocab_rank", "corpus_count"])
+        self.assertEqual(lines[4].split("\t")[:3], ["order", "spaced", "no"])
+
+    def test_count_words_counts_whole_words_and_skips_tests(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "pkg").mkdir()
+        (root / "tests").mkdir()
+        (root / "pkg" / "a.py").write_text("total = order.total\ntotal_price = 1\nTotal\n", "utf-8")
+        (root / "tests" / "b.py").write_text("total total total\n", "utf-8")
+        (root / "pkg" / "c.txt").write_text("total\n", "utf-8")
+        counts = lexicon.count_words(root, [".py"])
+        self.assertEqual(counts["total"], 2)  # not in total_price, Total, tests/ or .txt
+        self.assertEqual(counts["order"], 1)
+
+    def test_missing_corpus_is_a_setup_error(self):
+        with self.assertRaisesRegex(tokcost.SetupError, "not found"):
+            lexicon.count_words(Path(tempfile.mkdtemp()) / "nope", [".py"])
+
+    def test_reserved_words_cover_keywords_names_and_extras(self):
+        cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
+        reserved = lexicon.reserved_words(tokcost.load_candidates(HERE / "candidates.toml"), cfg)
+        for word in ("ret", "len", "opaque", "none", "true"):
+            self.assertIn(word, reserved)
+        self.assertNotIn("return", reserved)  # an alternative, not a DAJ word
+
+    def test_repo_config_loads_and_lists_dont_overlap(self):
+        cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
+        self.assertEqual(set(cfg.allow) & set(cfg.deny), set())
+        self.assertEqual(len(cfg.deny), len(set(cfg.deny)), "a word is denied twice")
+
+    def test_config_context_needs_one_slot(self):
+        p = Path(tempfile.mkdtemp()) / "l.toml"
+        p.write_text('[contexts.spaced]\na = "x"\n[contexts.tight]\na = "{}"\n'
+                     '[contexts.type_names]\na = "{}"\n', "utf-8")
+        with self.assertRaisesRegex(tokcost.SetupError, "exactly once"):
+            lexicon.load_config(p)
+
+
+@unittest.skipUnless(lexicon.DEFAULT_OUT.exists(), "lexicon.tsv not generated yet")
+class CommittedLexiconTests(unittest.TestCase):
+    """The committed lexicon.tsv agrees with the config it was built from."""
+
+    @classmethod
+    def setUpClass(cls):
+        lines = lexicon.DEFAULT_OUT.read_text("utf-8").splitlines()
+        cls.header = [l for l in lines if l.startswith("#")]
+        body = [l.split("\t") for l in lines if not l.startswith("#")]
+        cls.columns, cls.rows = body[0], body[1:]
+
+    def test_shape(self):
+        self.assertEqual(self.columns, ["word", "tier", "type_name", "vocab_rank", "corpus_count"])
+        self.assertTrue(any("panel.lock.json" in h for h in self.header))
+        self.assertGreater(len(self.rows), 500)
+        for row in self.rows:
+            self.assertEqual(len(row), 5, row)
+            self.assertIn(row[1], lexicon.TIERS)
+            self.assertIn(row[2], ("yes", "no"))
+            self.assertRegex(row[0], r"^[a-z]{2,}$")
+
+    def test_no_reserved_or_denied_words(self):
+        cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
+        banned = set(cfg.deny) | lexicon.reserved_words(
+            tokcost.load_candidates(HERE / "candidates.toml"), cfg)
+        self.assertEqual(sorted(banned & {r[0] for r in self.rows}), [])
+
+    def test_everywhere_tier_comes_first(self):
+        tiers = [r[1] for r in self.rows]
+        self.assertEqual(tiers, sorted(tiers, key=lexicon.TIERS.index))
 
 
 class CliTests(unittest.TestCase):

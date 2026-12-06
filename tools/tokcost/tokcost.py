@@ -7,6 +7,8 @@ Everything runs locally:
           cache and records exactly what it got in panel.lock.json
   score   measures candidates.toml against every fetched tokeniser (offline)
   show    prints how each fetched tokeniser splits a piece of text (offline)
+  lexicon builds lexicon.tsv, the words that are one token in every
+          tokeniser, for naming things in DAJ programs (offline)
 
 An item's cost in a context is the number of tokens that overlap its
 characters. A token that also swallows a neighbouring space or bracket still
@@ -43,12 +45,25 @@ class SetupError(Exception):
 
 
 class Tokeniser:
-    """A tokeniser reduced to the one thing we need: token character spans."""
+    """A tokeniser reduced to what we need: token character spans, and the
+    whole words in its vocabulary."""
 
     id: str
 
     def spans(self, text: str) -> list[tuple[int, int]]:
         raise NotImplementedError
+
+    def whole_words(self) -> dict[str, float]:
+        """Lowercase words (2+ letters) the vocabulary holds as one
+        space-prefixed token, mapped to their position in the vocabulary as a
+        fraction (0 = first). BPE adds frequent merges first, so a low
+        position is a rough sign of a common word."""
+        raise NotImplementedError
+
+
+WHOLE_WORD = re.compile(r"[a-z]{2,}")
+# Byte-level BPE marks a leading space with "Ġ", SentencePiece with "▁".
+SPACE_MARKED_WORD = re.compile(r"[Ġ▁]([a-z]{2,})")
 
 
 class HFTokeniser(Tokeniser):
@@ -63,6 +78,16 @@ class HFTokeniser(Tokeniser):
     def spans(self, text):
         enc = self._tok.encode(text, add_special_tokens=False)
         return [tuple(o) for o in enc.offsets]
+
+    def whole_words(self):
+        vocab = self._tok.get_vocab()
+        size = max(vocab.values()) + 1
+        out = {}
+        for piece, i in vocab.items():
+            m = SPACE_MARKED_WORD.fullmatch(piece)
+            if m:
+                out[m.group(1)] = min(out.get(m.group(1), 1.0), i / size)
+        return out
 
 
 def byte_spans_to_char_spans(text: str, token_bytes: list[bytes]) -> list[tuple[int, int]]:
@@ -98,6 +123,18 @@ class TiktokenTokeniser(Tokeniser):
         return byte_spans_to_char_spans(
             text, [self._enc.decode_single_token_bytes(t) for t in tokens]
         )
+
+    def whole_words(self):
+        size = self._enc.n_vocab
+        out = {}
+        for i in range(size):
+            try:
+                b = self._enc.decode_single_token_bytes(i)
+            except KeyError:  # gaps in the id range
+                continue
+            if b[:1] == b" " and WHOLE_WORD.fullmatch(b[1:].decode("ascii", "replace")):
+                out.setdefault(b[1:].decode("ascii"), i / size)
+        return out
 
 
 def cost(tok: Tokeniser, text: str, start: int, end: int) -> int:
@@ -564,6 +601,11 @@ def main(argv=None) -> int:
     sp.add_argument("--check", action="store_true", help="exit 1 if a candidate isn't one token everywhere")
     sh = sub.add_parser("show", help="show how each tokeniser splits some text (offline)")
     sh.add_argument("text")
+    lx = sub.add_parser("lexicon", help="build lexicon.tsv of single-token words for names (offline)")
+    lx.add_argument("--config", type=Path, default=HERE / "lexicon.toml")
+    lx.add_argument("--candidates", type=Path, default=DEFAULT_CANDIDATES)
+    lx.add_argument("--corpus", type=Path, help="folder of code to count words in (default: Python's standard library)")
+    lx.add_argument("--out", type=Path, default=HERE / "lexicon.tsv")
     args = p.parse_args(argv)
     only = set(args.only.split(",")) if args.only else None
 
@@ -579,6 +621,13 @@ def main(argv=None) -> int:
             text = args.text.replace("\\t", "\t").replace("\\n", "\n")
             sys.stdout.write(show(text, toks))
             return 0
+        if args.cmd == "lexicon":
+            # lexicon.py imports this module; make sure it gets this copy
+            # rather than loading a second one when we run as __main__.
+            sys.modules.setdefault("tokcost", sys.modules[__name__])
+            import lexicon
+
+            return lexicon.run(args, panel, toks, notes)
         return run_score(load_candidates(args.candidates), toks, notes, args.check, args.json)
     except SetupError as err:
         print(f"tokcost: {err}", file=sys.stderr)

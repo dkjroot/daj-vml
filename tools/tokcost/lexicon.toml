@@ -1,0 +1,68 @@
+# Settings for `tokcost.py lexicon`, which builds lexicon.tsv: the words
+# that are one token in every tokeniser on the panel, for naming things in
+# DAJ programs. See lexicon.py for how it works.
+
+# Where identifiers go. {} marks the word.
+# A word must be one token in every `spaced` context to get in at all, and
+# also in every `tight` context to be in the "everywhere" tier.
+[contexts.spaced]
+binding = "  {} := f(x)"
+after_operator = "  y := {} + 1"
+next_argument = "f(a, {})"
+
+[contexts.tight]
+first_argument = "f({})"
+field = "p.{}"
+index = "xs[{}]"
+
+# The capitalised word, where a type name goes.
+[contexts.type_names]
+annotation = "  x: {} := f(y)"
+result = "f(a: T) -> {}"
+element = "xs: []{}"
+declaration = "type {} = u8 valid it < 10"
+
+[filter]
+# A word must appear as a whole word at least this often in the corpus...
+min_count = 20
+# ...and be at least this long, unless it's in `allow`.
+min_length = 3
+# Short or rare words worth keeping anyway (they still have to be one token).
+allow = ["id", "io", "ok", "db", "ui", "ip", "os", "op", "fs", "ms", "ns", "xs", "ys"]
+# Words that pass the filter but don't belong in the lexicon, from reviewing
+# the output. Grow it the same way. Well-known programmer abbreviations
+# (src, err, ctx, msg, idx, env, ...) are deliberately kept.
+deny = [
+  # Fragments that aren't words on their own, including contraction stems.
+  "com", "cont", "comp", "enc", "ident", "aren", "www", "obs", "utf", "abc",
+  "iff", "ans", "ord", "cond", "sec", "arch", "ext", "exp", "cur", "mod",
+  "dis", "inst", "mon", "dist", "don", "non", "pat", "stat", "rep", "dat",
+  "intern", "inf", "exc", "typ", "dom", "didn", "doesn", "isn", "shouldn",
+  "hasn", "mal", "prec", "conv", "conn", "desc", "instr", "resp", "req",
+  "adj", "disp", "fut", "blo", "meth", "repl", "proc", "sig", "inp", "tok",
+  "chr", "lst", "sep", "prog", "opts", "fmt", "attrib", "elem", "dup",
+  "res", "util", "utils", "obj", "cls", "iso", "sax", "ast", "uid", "pid",
+  # Placeholder and joke names from the Python corpus.
+  "foo", "baz", "spam", "eggs", "klass",
+  # Python library and builtin names that came in with the corpus.
+  "kwargs", "argparse", "itertools", "unittest", "isinstance", "environ",
+  "repr", "argv", "elif", "sys", "datetime", "pickle", "glob", "stdin",
+  "stdout", "xmlns", "href", "github", "python",
+  # Keywords and builtin types of other languages. Legal DAJ names, but a
+  # model reading `return := 3` or `class := 2` is likely to stumble.
+  "return", "class", "import", "def", "lambda", "yield", "async", "await",
+  "struct", "enum", "typeof", "sizeof", "typename", "readonly", "null",
+  "undefined", "self", "this", "super", "const", "let", "static", "public",
+  "private", "func", "fun", "namespace", "void", "nonlocal", "int", "str",
+  "char", "bool", "boolean", "float", "dict", "tuple", "unsigned",
+  "override", "abstract", "virtual", "interface", "package", "throw",
+  "raise", "switch", "new",
+]
+
+[reserved]
+# Words DAJ uses itself beyond the keywords and core names in
+# candidates.toml, which are excluded automatically.
+extra = ["true", "false", "none", "some", "old", "lt", "eq", "gt"]
+
+[corpus]
+extensions = [".py"]

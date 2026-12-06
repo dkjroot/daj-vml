@@ -98,6 +98,13 @@ would teach the model to game the checks:
 - `valid true` on a type whose data clearly has constraints;
 - a test changed to match wrong behaviour.
 
+**Names lean on the lexicon.** Generation prompts and hand-written seed
+programs prefer words from the naming lexicon
+([language.md 5.5](language.md#55-names-are-chosen-for-token-cost)) when a
+lexicon word says what a value is. A clear name is never swapped for a
+vaguer one just because it's cheaper. The corpus also grows the lexicon's
+word filter, which starts out counting words in Python code.
+
 **Held-out tasks stay held out.** Benchmark tasks never enter training.
 Deduplication works on the Core hash of each definition (language.md
 [15.2](language.md#152-content-addressed-code)) plus a near-duplicate check,

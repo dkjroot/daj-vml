@@ -67,8 +67,15 @@ python tools/tokcost/tokcost.py score --json out.json  # also save everything to
 python tools/tokcost/tokcost.py score --check          # exit 1 if any candidate isn't one token everywhere
 python tools/tokcost/tokcost.py show "n := len(xs)"    # see how each tokeniser splits some text
 python tools/tokcost/tokcost.py --only qwen,o200k score
+python tools/tokcost/tokcost.py lexicon                # rebuild tools/tokcost/lexicon.tsv
 ```
 
 `show` understands `\t` and `\n` in the text, so you can check indentation too.
 
 A name's cost is the number of tokens that overlap it. If a tokeniser lumps the space or bracket in front into the same token, that still counts as one. The report gives the worst case for each candidate across all the places it gets used (after `:=`, at the start of a line, in an import list and so on). It ends with two lists: the candidates that aren't a single token everywhere, and any alternatives that would have been cheaper.
+
+### The naming lexicon
+
+`tools/tokcost/lexicon.tsv` is a list of about 1,900 words that are one token in every tokeniser on the panel, for naming things in programs. Open it in a spreadsheet or just read it. The `everywhere` words (about 380) stay one token even straight after `(`, `.` or `[`. The `spaced` ones are only one token after a space. There's also a column saying whether the capitalised word works as a one-token type name.
+
+It's advice, not a rule. A clear name beats a cheap one. The settings are in `tools/tokcost/lexicon.toml`, including a deny list of fragments and other languages' keywords. Edit that and run `lexicon` again rather than editing the TSV. The word filter counts words in the standard library of whichever Python you run it with, so a different Python version can shift the list slightly. The header records which one was used.
