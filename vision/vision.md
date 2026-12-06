@@ -1,7 +1,7 @@
 # DAJ: vision overview
 
 Status: draft vision, December 2026. Nothing here is implemented yet.
-Working name: **DAJ** (from the repo name, `daj-vlm`). Canonical source is
+Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
 The vision is split into three documents:
@@ -58,7 +58,7 @@ in its window. The language should let an agent understand a module from its
 3. **No model has ever seen this language.** Whatever we design, it starts with
 zero training data. The whole language must be teachable from a short primer
 placed in the prompt and/or discoverable by skills. The syntax is efficient and
-concise, and training of LLMs directly on daj-vlm code is anticipated in future,
+concise, and training of LLMs directly on daj-vml code is anticipated in future,
 so don't compromise the design purity just to re-use syntax and concepts simply because they are
 easy for existing LLMs to understand. Do not re-use existing syntax from other
 languages that might contravene existing IP.
