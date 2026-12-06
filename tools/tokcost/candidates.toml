@@ -95,6 +95,7 @@ candidate = "scatter"
 [[names]]
 concept = "neighbourhood computation"
 candidate = "stencil"
+alternatives = ["window", "around", "local"]   # single-token replacements under consideration
 
 [[names]]
 concept = "build from an index function"
@@ -189,6 +190,7 @@ contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "opaque"
+alternatives = ["hidden", "secret", "abstract"]   # single-token replacements under consideration
 contexts = ["top_level"]
 
 [[keywords]]
@@ -329,6 +331,7 @@ contexts = ["top_level"]
 
 [[keywords]]
 candidate = "ghost"
+alternatives = ["proof", "aux"]   # single-token replacements under consideration
 contexts = ["top_level", "line_start"]
 
 [[keywords]]

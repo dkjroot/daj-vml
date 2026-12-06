@@ -405,7 +405,10 @@ familiar word can save nothing, and a made-up short form can cost more.
    programs and, later, generated programs. The cost of a naming table is
    the sum, over every name, of its frequency times its token count in
    context. The most frequent concepts get names that are a single token in
-   every tokeniser measured.
+   every tokeniser measured. Keywords are held to the same bar: every
+   keyword should be a single token in every measured tokeniser, in every
+   position where it can appear. Keywords that miss it will be replaced
+   with single-token choices (see the first measurements below).
 2. **Guessable beats terse.** A model that guesses a name wrong pays a repair
    round, which costs far more than one token. Every core name is a common
    English word or an abbreviation programmers already use (`len`, `min`,
@@ -436,9 +439,10 @@ familiar word can save nothing, and a made-up short form can cost more.
    That's a real cost, and it's the reason the prelude stays small.
 7. **Layout and punctuation count too.** The canonical format's indentation,
    operator spacing and line breaking are chosen on measured token cost,
-   since they're paid on every line. For example, tabs vs four spaces for
-   indentation is measured, not picked by taste. Multi-character operators
-   (`:=`, `->`, `=>`) must each be a single token.
+   since they're paid on every line. Indentation was measured rather than
+   picked by taste, and the canonical format indents with spaces (see
+   below). Multi-character operators (`:=`, `->`, `=>`) must each be a single
+   token.
 
 **Token count is still the tie-breaker.** As in [5.1](#51-principles), the
 measure is verified completions within budget. A naming table that saves
@@ -449,8 +453,49 @@ covers several tokeniser families using locally stored tokeniser files.
 `tools/tokcost` in this repository does the tokeniser side: it scores the
 candidate names, keywords, operators and indentation styles against a pinned
 panel of tokenisers, offline once the files are fetched.
-Keywords are measured the same way: `ret` saves nothing if `return` is
-already one token, so it only stays if models handle it at least as well.
+
+**First measurements (December 2026).** The panel was OpenAI's cl100k and
+o200k, Qwen 2.5 Coder, Mistral's Tekken (Mistral Nemo) and DeepSeek V3, with
+exact revisions pinned in `tools/tokcost/panel.lock.json`. Llama 3.1 and
+Gemma 3 are still to come; their repositories need a licence accepted first.
+
+- **Everyday words cost one token whether they're short or long.** `len` and
+  `length`, `ret` and `return`, `next` and `continue`, `has` and
+  `contains`, `del` and `remove`, `use` and `import` are all one token in
+  every tokeniser. For common vocabulary token count doesn't separate the
+  candidates, so guessability decides (rule 2). In particular `ret` saves
+  nothing over `return` on current tokenisers.
+- **Compounds and jargon do cost more.** `order_by`, `sort_by` and
+  `split_text` are two tokens, and `is_sorted` is up to three. The contract
+  words other verification languages use (`invariant`, `ensures`,
+  `modifies`, `decreases`) take two or three, while DAJ's `inv`, `post`,
+  `changes` and `measure` take one. Rules 4 and 1 hold up.
+- **ASCII operators win.** Every ASCII operator in the grammar is one token.
+  The Unicode versions cost more: `⇒` takes up to three tokens, `≤`, `≥` and
+  `≠` up to two. `..<` takes two.
+- **Indent with spaces.** Most tokenisers merge a tab with the start of the
+  word after it, so a tab-indented `inv` becomes `\tin` + `v` in o200k. With
+  tab indentation, 9 to 12 of the 50 words that can start a line split into
+  two tokens in every tokeniser, and the sample program costs 1–2% more. With
+  spaces only `stencil` splits. Two and four spaces cost exactly the same,
+  so the canonical format indents with spaces, two per level as in this
+  document's examples, unless other evidence favours four.
+- **Three words aren't single tokens everywhere.** A keyword's cost depends
+  on position: `emits` and `spawn` split at the start of a line with no
+  indentation, but they never appear there, so they pass. These three don't:
+
+|Word|Where it splits|Single-token replacements measured|
+|-|-|-|
+|`opaque` (keyword)|`op` + `aque` at the start of a top-level line, in Tekken and DeepSeek|`hidden`, `secret`, `abstract`, `private`|
+|`ghost` (keyword)|`gh` + `ost` at the start of a top-level line, in DeepSeek|`proof`, `aux`|
+|`stencil` (library)|`st` + `encil` in every position, in Tekken and DeepSeek|`window`, `around`, `local`|
+
+The replacements are one token in every tokeniser and every position
+measured, and they're listed in `tools/tokcost/candidates.toml` so the report
+tracks them. None has been chosen yet. Meaning and guessability decide among
+them: `hidden` says what an opaque type does, and `proof` says what ghost
+code is for, but `private` and `abstract` already mean something else in
+other languages.
 
 **Names freeze with the grammar.** Once models are trained on DAJ, renaming a
 core function means retraining, so the naming table freezes with the v0
@@ -1770,8 +1815,11 @@ about forty to about fifty. Could any of them (`cap`, `model`, `spec`,
 import in many files but becomes a reserved word (see
 [5.5](#55-names-are-chosen-for-token-cost)). Measure the trade-off on real
 programs.
-18. **Familiar vs DAJ-specific keywords.** Where a familiar word like `return`
-is already a single token, a DAJ-specific short form like `ret` saves nothing
-for current models, though it may matter for a future DAJ-trained tokeniser.
-Which side wins, and does a LoRA on an existing model change the answer?
+18. **Choosing single-token keywords.** The first measurements
+([5.5](#55-names-are-chosen-for-token-cost)) leave two decisions. Which
+replacements for `opaque` and `ghost` (and the library's `stencil`)? And
+where a familiar word like `return` costs the same single token as `ret`,
+which one do models get right more often, with and without a DAJ LoRA? Both
+are settled by the phase 0 tasks, not by token counts. The panel also still
+needs the Llama and Gemma tokenisers.
 19. **Name.** "DAJ" is a working name.
