@@ -1,0 +1,401 @@
+# DAJ: the application platform
+
+Status: draft vision, December 2026. Nothing here is implemented yet.
+
+This document describes how whole applications are built on DAJ: the
+designer–LLM workflow, application architecture, UI, persistence, external
+services, recovery, access rules, testing and module discovery. For the
+thesis and roadmap, see the [overview](vision.md). For the language itself,
+see [language.md](language.md).
+
+Almost everything here is **libraries and tools written in DAJ**, built on
+the six core features in [language.md section 9](language.md#9-core-features-for-applications):
+capability state models, frames, atomic blocks, guarded data, specs as
+separate artefacts, and tests with simulated capabilities. The rule from the
+overview applies: if a promise can be checked using existing language
+features, it belongs here, not in the language.
+
+---
+
+## 1. Platform pillars and targets
+
+|Pillar|Target|
+|-|-|
+|Faithful to the approved spec|Check and approve a standalone DAJ spec before an implementation exists. Verify an original and a replacement implementation independently against that same revision.|
+|Whole applications|An agent builds a usable application slice from its UI through persistent state to an external service adapter in DAJ, including recovery from an interrupted operation. The order dashboard in the [roadmap](vision.md#5-roadmap) is the first demonstration.|
+|Game-style web UIs|DAJ can express a bespoke animated interaction on a free-form surface and equally capable keyboard, screen-reader and reduced-motion alternatives governed by the same application rules.|
+|Responsive in use|On stated hardware, drag an order marker while chart updates arrive. Measure input-to-visible-response latency, 95th and 99th percentile frame times, and missed refresh deadlines at the target refresh rate, with all guarantees enforced.|
+|Non-experts can steer it|A designer who doesn't read DAJ can approve a spec, understand each consequential decision put to them, and see in previews what they approved.|
+
+## 2. The designer–LLM workflow
+
+The designer describes the job in their own words. The LLM turns that request
+into a formal spec, explains the whole spec in plain English, and highlights
+choices that affect what the application will do. Where a choice involves a
+consequential trade-off, the LLM explains the alternatives and asks the
+designer to decide. Once the designer approves the spec, the LLM writes DAJ
+that implements it.
+
+```
+describe ─► draft spec ─► explain + decisions ─► preview ─► approve revision
+                ▲                                               │
+                └──────────── designer revises ◄────────────────┤
+                                                                ▼
+                               implement ─► verify ─► test ─► release
+```
+
+1. **Describe.** The designer says what they want in ordinary language.
+2. **Draft the spec.** The LLM writes a `spec` module ([language.md 9.5](language.md#95-specs-and-implementations)):
+   data types with their validation rules, operations with contracts and
+   frames, access rules, recovery rules, examples.
+3. **Explain and decide.** `daj explain` renders the spec mechanically. The
+   LLM writes the designer-facing explanation on top, checks it against the
+   mechanical rendering, and pairs rules with examples. Consequential
+   choices become explicit questions, each with the alternatives and what
+   they mean in practice ("when the broker doesn't reply, should the app
+   assume the order failed, or show it as unknown until you check?").
+4. **Preview.** The designer tries working previews and simulated runs,
+   including the awkward cases: slow services, lost replies, restarts.
+5. **Approve.** `daj approve` records the spec revision the designer signed
+   off.
+6. **Implement and verify.** The LLM writes `impl` modules and repairs them
+   until `daj verify` reports conformance to the approved revision.
+7. **Test and release.** End-to-end tests with simulated services cover what
+   the spec only partly describes. The release report says what was proved,
+   under which assumptions, and what was only tested.
+
+When the designer changes their mind, the spec changes first, producing a
+new revision for approval. Implementations that still satisfy it stay; those
+that don't fail verification on the cases where the old and new rules
+differ.
+
+**Where confidence comes from.** The designer is trusting the LLM to judge
+intent (overview, [section 3](vision.md#3-the-confidence-model)). The
+platform's job is to make that judgement small and well-supported: the
+floor holds regardless, the verifier checks conformance, and the remaining
+question, "is this what I meant?", is asked about a short spec with examples
+and previews rather than thousands of lines of code.
+
+### 2.1 From design decisions to DAJ rules
+
+The designer and LLM refine the spec together until the relevant choices
+have a formal meaning. DAJ must be able to express the resulting rules,
+check an implementation against them and report exactly which rule failed.
+The surrounding tools handle the conversation, plain-English review,
+interactive previews and sign-off. Different tools can use the same DAJ spec
+and verifier.
+
+An application rule can span several calls and a restart. A broker can
+accept an order just before its acknowledgement is lost. The chosen recovery
+policy has to say which durable states and observations permit another
+submission. An agent should be able to encode that rule, state any guarantees
+it needs from the broker, and show a failing sequence of events if its
+implementation submits again contrary to the rule. That's expressible with
+the language's capability models and traces: the rule is a property of the
+broker's `sent` trace and the store's state across the restart.
+
+## 3. Application architecture
+
+DAJ applications use one architecture, so that application behaviour is
+pure, verifiable code and every effect is visible:
+
+```
+        ┌──────── events (input, replies, timers) ◄──── host capabilities
+        ▼
+   update(model, event) -> model, commands          (pure)
+        │                      │
+        ▼                      ▼
+   view(model, time) -> scene   perform(command, &caps)   (frames say what each may do)
+        │                      │
+        ▼                      ▼
+   host surface + accessibility tree     store, broker, network …
+```
+
+- **`update` is pure.** It takes the current model and an event and returns
+  the new model and a list of commands. All the application's rules about
+  behaviour live here, where they're easiest to verify.
+- **`view` is pure.** It turns the model (and the current frame time, for
+  animation) into a scene: drawing, layout and an accessibility tree.
+- **`perform` runs commands** through capabilities. Each command handler has
+  a frame, so "submitting a change sends exactly one order and touches
+  nothing else" is checked, not hoped for.
+- **Restart is just `init`.** The model is rebuilt from durable state, and
+  recovery rules are contracts on `init` together with the store's model.
+
+This makes UI rules verifiable. "Releasing the marker only proposes a price
+and never submits" is a postcondition on `update`:
+
+```daj
+update(m: Model, e: Event) -> next: Model, cmds: []Command
+  post e is released and m.release_mode == propose
+       => not any c in cmds: c is submit_change(_, _)
+  post all o in next.orders: o.submitted and not o.resolved => o.pending
+```
+
+The same `update` drives every presentation (pointer, keyboard, screen
+reader, reduced motion), so the rule holds for all of them at once.
+
+## 4. User interfaces
+
+### 4.1 A blank 2D surface
+
+Designing a DAJ web UI should feel like having a blank 2D surface to work on.
+The designer and agent can place, draw and animate things wherever the
+interaction calls for them. Each application can develop its own visual
+language. A text field can behave exactly as a web user expects alongside a
+chart where objects have weight and respond continuously to a person's hand.
+The surface describes creative freedom; the renderer is an implementation
+choice.
+
+On the trading chart, picking up an order marker makes it lift. It follows
+the pointer as the person moves it and animates down when released. A crane
+and a hand are two motifs the designer might try. The designer also decides
+what release means: it could submit the change or leave a proposed price
+ready for confirmation. Once a change is submitted, it stays visibly pending
+until the broker reports an outcome. Finishing the landing animation can't
+mark a price as accepted, because acceptance is a broker event in `update`,
+not something `view` can decide.
+
+### 4.2 Every way of using it is first-class
+
+Design each way of using the application on its own terms. A screen-reader
+user might select the order from a list, hear its current price, enter an
+exact replacement and hear the outcome. That can be a complete, first-class
+design in its own right. The test is whether the person has equally good
+control over the order and can tell what happened. The same care applies to
+keyboard navigation and reduced motion: selection, proposed price and pending
+status must remain perceptible with movement reduced. Ordinary web
+interactions such as selecting text still work.
+
+Rules about what must be perceptible are contracts on `view` ("every pending
+order appears as pending in the accessibility tree"), checked for every
+presentation mode.
+
+### 4.3 What the host provides
+
+The UI library is DAJ. The host supplies a small set of capabilities:
+
+|Capability|Provides|
+|-|-|
+|`Surface`|Draw shapes, text, images and layers; measure text; present a frame.|
+|`Input`|Pointer, touch, keyboard and text-input events, with focus and IME support.|
+|`Access`|Publish an accessibility tree and receive assistive-technology actions.|
+|`Frames`|Frame timing for animation, and the user's reduced-motion preference.|
+
+On the web these map to canvas or WebGPU plus DOM accessibility; natively to
+the platform's windowing, input and accessibility APIs. The precise set is an
+open question.
+
+## 5. Persistence
+
+### 5.1 Stores and frames
+
+Durable data lives in store capabilities whose models describe what's stored
+([language.md 9.1](language.md#91-capability-state-models)). Every operation
+that changes durable state declares its frame
+([language.md 9.2](language.md#92-frames-what-an-operation-may-change)).
+Omission means preservation for state and prohibition for effects, on
+success and on failure, including work done by helpers or delegated tasks.
+
+For example, a rename contract might allow changes to the selected document's
+title and modification time and one audit append for that document. Clearing
+its body, renaming a second document or sending an email would each violate
+the contract. Local scratch data is free to change. The frame says what is
+permitted; a postcondition can require the new title and the audit entry on
+success.
+
+### 5.2 Atomic actions
+
+An application action that changes durable state is **atomic by default**: it
+uses an `atomic` block ([language.md 9.3](language.md#93-atomic-blocks)) over a
+transactional store. A rename commits its new title and its audit entry
+together. If the action reports ordinary failure, neither change took effect.
+After a crash, recovery finds either complete outcome. A caller that lost the
+acknowledgement may initially be unable to tell which one. A partial outcome
+requires an explicit variant in the spec.
+
+### 5.3 Stale-write protection
+
+An update derived from a prior read of versioned data is conditional by
+default. Its contract ties the expected version to the object read. The store
+compares that version and applies the update as one atomic operation. If the
+stored version has changed, the update leaves it intact and returns a
+conflict the caller must handle. A merge or unconditional overwrite requires
+an explicit policy in the application spec.
+
+This needs no new syntax: the store's `put_if` operation and its model
+express the relationship between the earlier read, the state at commit, the
+permitted change and each possible result. The store supplies the atomic
+primitive; the application defines what a merge means for its data. Document
+formats, database schemas and merge algorithms can all evolve without
+changing Core DAJ.
+
+### 5.4 Schema changes
+
+Stored data outlives versions of the app. A migration is an ordinary DAJ
+operation from the old model to the new one, with a contract: every old value
+maps to a valid new value (the new type's validation rule is a proof
+obligation), and the migration's frame covers only the data it converts. A
+release that changes a stored type without a verified migration doesn't
+build.
+
+## 6. External services and recovery
+
+### 6.1 Retries need a guarantee
+
+A caller, adapter or runtime may automatically repeat an effectful request
+only when the operation's contract guarantees that repeating that same
+logical request is safe under the conditions of the retry. The runtime never
+retries on its own. Those conditions still apply after restart. Two
+deliberately separate requests can have identical arguments, so repeat-safety
+is about request identity, not argument equality.
+
+One way to make a rename safe to retry is to record its request identity and
+outcome in the same atomic block as the title and audit entry. Replaying a
+result containing protected data is still subject to the disclosure rule
+([section 7](#7-access-rules)).
+
+### 6.2 Outcome unknown is an outcome
+
+An external effect such as a broker order is governed by the guarantees of
+the service receiving it. If acceptance is uncertain and the service offers
+no way to deduplicate or resolve the request, the adapter returns an explicit
+`outcome_unknown` variant, and the error rules of the language
+([language.md 6.8](language.md#68-errors-cant-be-ignored)) force the
+application to handle it. A timeout alone establishes neither failure nor
+permission to resend.
+
+### 6.3 Adapters
+
+An adapter (for a broker, a payment service, an API) is a DAJ library that
+wraps a network capability. It constructs requests, validates replies into
+validated types, tracks what the application knows about each request, and
+exposes a capability interface with its own model. The adapter's proof shows
+that its operations match that model, given the service's documented
+guarantees, which are stated as explicit assumptions in the report.
+
+## 7. Access rules
+
+The application spec defines who may do what with which data. The language
+supplies one enforceable mechanism, guarded data
+([language.md 9.4](language.md#94-guarded-data)); the platform supplies policy
+libraries and patterns on top.
+
+**Possessing a capability isn't permission.** Given a rule that only a
+document's owner may read it, a handler serving Alice must establish that she
+may receive the particular document selected. Possessing the capability to
+query the store establishes only that the query itself is permitted.
+
+**The restriction follows the information.** It flows through function calls,
+derived values, task messages, storage and outputs. A title copied into a
+search result, a count computed from private documents, and a log message
+chosen by a branch on protected data can each disclose information. Each
+release to a recipient needs a decision under the policy. When authorisation
+depends on runtime facts, a checked decision must precede disclosure. Missing
+evidence denies the operation safely. Any intentional release of a less
+restricted result (an aggregate count, say) needs an explicit rule in the
+spec.
+
+**Recheck at disclosure by default.** Suppose Alice is allowed to export a
+document when the request enters a queue. If the owner revokes her access
+before the worker releases the file, the worker must withhold it. A retry is
+another attempt at disclosure and follows the same rule. If the worker can't
+establish current authority, the export fails safely. The host's release
+operation orders disclosure and revocation so an intervening revocation can't
+be missed.
+
+**Exceptions are explicit.** An authorisation may survive revocation only
+under an explicit application rule, for example allowing an accepted export
+of a particular document version to finish for its original recipient. That
+rule authorises only the disclosure it describes.
+
+**At the edge of the system,** the spec states what data may leave, who may
+receive it, and what the application must trust the recipient to enforce.
+DAJ enforces the part of the path it controls.
+
+## 8. Testing applications
+
+Proofs come first; tests cover particular cases, integrations, and behaviour
+the spec only partly describes ([language.md 9.6](language.md#96-tests)).
+
+- **Unit tests** reproduce specific cases, such as a decoder failure using
+  the exact bytes that triggered it.
+- **End-to-end tests** exercise the built application through its ordinary
+  interfaces with simulated capabilities. For the order dashboard: submit a
+  change through the UI, delay the simulated broker reply, restart, and check
+  what the user sees, what's stored and which requests the adapter sends.
+- **Simulated services** come from capability models, so they behave exactly
+  as the proofs assume, and they can be told to misbehave in the ways the
+  model allows (drop a reply, accept late, return a conflict).
+
+Reports separate what was proved, and under which assumptions, from which
+test cases ran and what environment they exercised. A passing test is
+evidence for its observed case. An unproved mandatory access rule still
+blocks release whatever the tests say.
+
+## 9. Module discovery and registration
+
+DAJ provides a module discovery service and a small discovery skill an LLM
+can load on demand. The skill searches by the task the agent needs to perform
+and the contract it needs to satisfy. The service returns a shortlist with
+each module's purpose, relevant exports, contract summary, required
+capabilities and exact revision. The agent requests the full interface only
+for promising candidates. A search hit is a lead; the selected contract must
+satisfy the calling code's obligations.
+
+When a piece of work has a reusable contract, the skill guides the agent to
+search first:
+
+1. **Reuse.** Import a verified module directly if its contract suffices.
+2. **Compose.** Otherwise prefer a composition of existing verified modules
+   that meets the full requested contract, verified as a module in its own
+   right. Sorting keys before passing them to a duplicate checker can
+   establish its sorted-input precondition; if the result must identify the
+   first duplicate in the *original* input, the composition must also prove
+   it reports the right original position.
+3. **Write.** If composition can't meet the full contract, write and verify a
+   new implementation against it.
+
+In either of the last two cases, register the verified module's interface and
+revision in the configured registry and import that revision as its first
+consumer. Application-specific code stays with the application. Local
+discovery and registration must work offline. Publishing private modules or
+sending project context to an external service requires the designer's
+authorisation.
+
+## 10. Hard problems and honest risks
+
+- **The explanation can drift from the spec.** A fluent summary could omit
+  the condition that decides whether an order is retried. `daj explain` gives
+  a mechanical reference to check against, and the review can be exercised by
+  changing a formal condition and checking that the explanation changes with
+  it. The designer is still the one who decides whether the spec says what
+  they mean.
+- **Non-experts can't judge every decision.** Some trade-offs (consistency
+  vs availability, retry semantics) are hard to explain. Good defaults that
+  fail safe, plus previews of the awkward cases, matter more than complete
+  explanations.
+- **UI scope is large.** Text input, IME, accessibility and layout are big
+  areas. The platform should lean on host facilities for these and keep the
+  verified part to application behaviour.
+- **Service guarantees are assumptions.** An adapter's proofs rest on what
+  the service documents. Reports list those assumptions so they're visible.
+- **Policy complexity.** Real access rules (sharing, groups, delegation) get
+  complicated quickly. Policy libraries need to keep common cases simple.
+
+## 11. Open questions
+
+1. **Host UI primitives.** Which display, input and accessibility
+   capabilities should the host expose on Windows, Linux and the web, and at
+   what level (drawing primitives vs native widgets)?
+2. **Policy library design.** Which policy patterns (ownership, sharing,
+   roles, delegation) belong in the standard platform library, and how are
+   combined policies written?
+3. **Spec presentation.** How should `daj explain` and the LLM's explanation
+   be presented together so a non-expert can see where they agree?
+4. **Preview fidelity.** How close to the real app must previews be for
+   designer approval to be meaningful, especially for animation and timing?
+5. **Migrations across many versions.** Chain migrations, or require a direct
+   migration from every supported old version?
+6. **Registry trust.** Who may publish to a shared registry, and how are
+   contract-level conflicts between versions of a module surfaced?

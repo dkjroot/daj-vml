@@ -1,0 +1,262 @@
+# DAJ: vision overview
+
+Status: draft vision, December 2026. Nothing here is implemented yet.
+Working name: **DAJ** (from the repo name, `daj-vlm`). Canonical source is
+`.daj` text. The command-line tool is `daj`.
+
+The vision is split into three documents:
+
+| Document | Covers |
+|-|-|
+| **This overview** | Who DAJ is for, the thesis, the confidence model, how the pieces fit, the combined roadmap. |
+| [language.md](language.md) | The DAJ language itself: semantics, types, capabilities, verification, GPU, toolchain, trusted base, agent tooling. Everything a program needs, whatever kind of program it is. |
+| [platform.md](platform.md) | Building whole applications on DAJ: the designer–LLM workflow, application architecture, UI, persistence, recovery, access rules, testing, module discovery. Mostly libraries and tools, built on a small set of core language features. |
+
+The previous single-file vision is kept at
+[archive/vision-before-split-2026-12-06.md](archive/vision-before-split-2026-12-06.md).
+
+---
+
+## 1. Who it's for
+
+DAJ is a language designed from the ground up to be better than existing
+languages for building applications by **vibe coding**: a person who isn't
+a programmer describes what they want, and an LLM builds it.
+
+That's already happening today, in Python, JavaScript and friends. Those
+languages were designed for human programmers, and in that setting
+everything rests on the LLM's judgement. It decides whether the code is
+memory-safe, whether input is validated, whether errors are handled, whether
+the app can leak data or wipe files, and whether the code does what the
+person asked. The person usually can't check any of it.
+
+DAJ changes who makes software. The human is the **designer**. They decide
+what the software is for, how it should behave and which trade-offs they
+accept. The LLM is the **programmer**. It owns the formal spec, source code,
+proofs and repairs. The language can use whatever representation lets models
+do that work most reliably. A designer can take a complete application from
+idea to release through ordinary language.
+
+The ambition is software as sophisticated as Verwrity or trading-bot. For
+trading-bot that includes the dashboard a person operates, persistent order
+state, the broker integration and recovery after a restart. All of that
+application code belongs in DAJ. A small trusted host supplies primitives
+such as drawing, receiving input, storing bytes and opening an authorised
+connection.
+
+## 2. The thesis
+
+Three economic facts drive every decision:
+
+1. **Code is cheap, trust is expensive.** An LLM can write a thousand lines in
+seconds. Working out whether those lines are safe and correct is the slow,
+costly part. The language should move as much of that work as possible onto
+machines: the type checker, the verifier and the sandbox.
+2. **Context is the scarce resource.** An agent can only reason about what fits
+in its window. The language should let an agent understand a module from its
+*interface and contracts alone*, without reading implementations.
+3. **No model has ever seen this language.** Whatever we design, it starts with
+zero training data. The whole language must be teachable from a short primer
+placed in the prompt and/or discoverable by skills. The syntax is efficient and
+concise, and training of LLMs directly on daj-vlm code is anticipated in future,
+so don't compromise the design purity just to re-use syntax and concepts simply because they are
+easy for existing LLMs to understand. Do not re-use existing syntax from other
+languages that might contravene existing IP.
+
+Human readability belongs at the design interface. A compact or unfamiliar
+source form earns its place if models use it to deliver correct changes more
+reliably. Simplicity still has a concrete purpose in the trusted core, where
+each extra rule has to be specified, checked and audited. Surface syntax has
+a different test: how well an agent can generate it, verify it and change it
+after the designer revises a requirement.
+
+The guiding rule:
+
+> The LLM is an untrusted programmer. The compiler, verifier and runtime decide
+> what its programs are allowed to do, and prove what they do.
+
+**Every guarantee is checked by a machine, not promised by a convention.** If
+a property matters, it's either enforced by construction (it's impossible to
+write the bad thing) or discharged as a proof obligation (the verifier shows
+the bad thing can't happen), or it becomes an explicit, visible runtime check
+that stops safely. There's no fourth option.
+
+**Security takes priority over availability.** Malformed input should normally
+produce a typed error the caller must handle. If a fault leaves the program
+unable to continue safely, execution stops before the unsafe operation. The
+fault is contained to the affected task where possible, and the program
+terminates when safe recovery is impossible. Losing service in that case is
+an acceptable last resort.
+
+## 3. The confidence model
+
+DAJ doesn't try to stop the LLM marking its own homework. It aims to make
+**most of the homework machine-marked**, and to make the part that's left
+small, explicit and easy to check. Confidence comes in three layers:
+
+| Layer | Question | Who answers it | Holds even if the spec is wrong? |
+|-|-|-|-|
+| **1. The floor** | Can this program do anything dangerous? | The compiler, verifier and sandbox, for *every* program that compiles. | **Yes** |
+| **2. Conformance** | Does the code do what the spec says? | The verifier, against the approved spec revision. | Not applicable: this is what it checks |
+| **3. Intent** | Does the spec say what the person wanted? | The LLM and the designer, helped by tools. | No: this is the judgement call |
+
+**The floor** is what makes DAJ worth using even when the spec is weak or
+the LLM misunderstood. Whatever the spec says, a DAJ program that compiles:
+
+- can't corrupt memory or hit undefined behaviour;
+- can only touch the files, network hosts, devices and data the host granted
+  it, and only in the ways those capabilities allow;
+- can't be tricked by injection, because SQL, HTML, URLs and paths are typed;
+- never holds an unvalidated value, because every type has a validation rule;
+- never ignores an error, because results can't be dropped;
+- can't run away with memory, CPU or GPU beyond its budgets;
+- stops safely when something it couldn't prove turns out false at runtime.
+
+In vibe coding today, all of that depends on the LLM getting it right.
+
+**Conformance** makes the spec the thing to judge. Once the verifier has
+checked the implementation against the spec, the person and the LLM only
+need to think about the spec, which is much smaller than the code and
+written in terms of behaviour.
+
+**Intent** is still judged by the LLM and the designer together, but DAJ
+makes it as easy as possible to get right:
+
+- `daj explain` renders a spec mechanically into structured plain English.
+  The LLM writes the friendly explanation for the designer on top of it,
+  and can check its own explanation against the mechanical one.
+- Examples are checked against the spec before any code exists.
+- Specs that promise nothing, contradict themselves or would be satisfied by
+  a trivial implementation are reported.
+- Interactive previews and simulated runs let the designer try behaviour
+  before signing off.
+- Choices with real consequences are put to the designer as decisions rather
+  than made silently.
+
+The result: an LLM building an app in DAJ can be **confident** about most
+properties because a machine checked them, and **honest** about the rest
+because the toolchain says exactly what was proved, under which assumptions,
+and what was only tested or judged.
+
+## 4. How the pieces fit
+
+```
+designer ──(plain English)──► LLM ──► spec (.daj) ──► approved revision
+                                 │                         │
+                                 └──► implementation (.daj) ┴──► daj verify ──► Wasm + WGSL
+                                                                    │
+                                    platform libraries (UI, store, ◄┘ interface views
+                                    broker adapters, policies)        + discovery service
+```
+
+- **The language** ([language.md](language.md)) supplies the floor and the
+  conformance check: types, validation, errors, capabilities, contracts,
+  verification, and compilation to Wasm (CPU) and WGSL (GPU).
+- **Core features for applications** (language.md, section 9) are the few
+  things the language must provide so that application-level promises can
+  be checked: capability state models, operation frames, atomic blocks,
+  guarded data for access rules, specs as separate artefacts, and tests with
+  simulated capabilities.
+- **The platform** ([platform.md](platform.md)) builds everything else as
+  ordinary verified DAJ libraries and tools: the UI architecture, stores,
+  broker adapters, recovery patterns, access policies, the design workflow
+  and module discovery.
+
+The dividing rule: **if a promise can be checked using existing language
+features, it belongs in a library. A new language feature is justified only
+when a whole class of promises can't otherwise be expressed or checked.**
+
+## 5. Roadmap
+
+Each phase ends with something measurable. Language work comes first;
+platform work builds on it.
+
+**First demonstration: a local model takes a spec through proof repair.**
+Use capable models while developing the parser, interpreter, verifier and
+diagnostics. Before evaluating a local model, establish on known cases that
+the toolchain can check a standalone spec, identify a failed proof
+obligation and accept a sound repair. This needs only the subset exercised
+by the module.
+
+The first module is sorting. Its proposed contract returns the input values
+in nondecreasing order and preserves the number of occurrences of every
+value. Sorting `[3, 1, 3]` yields `[1, 3, 3]`; returning `[1, 3]` would
+satisfy ordering alone and must fail the permutation rule. The choice of
+algorithm remains open.
+
+Three independent repair trials run against the same approved spec. The
+model gets the candidate, the diagnostics and the usual DAJ tools; the case
+labels below stay in the scoring plan so the model has to diagnose the fault.
+
+|Trial|Evidence available to the model|Successful repair|
+|-|-|-|
+|Loses duplicates|On `[3, 1, 3]` the candidate returns `[1, 3]`. A unit test exposes the missing occurrence even though the output is ordered.|Repair the algorithm, pass the regression test and verify both ordering and occurrence counts for all admitted inputs.|
+|Leaves input unsorted|The candidate returns its input unchanged. On `[2, 1]` a unit test expecting `[1, 2]` fails, even though the output contains exactly the right values.|Repair the algorithm, pass the ordering regression and verify the full spec.|
+|Correct algorithm, missing invariant|The unit tests pass. With a needed loop invariant removed, the verifier reports an outstanding obligation (established beforehand to be dischargeable by the original invariant under the same budget).|Keep the executable body fixed and supply a machine-checked invariant that lets DAJ verify the full spec.|
+
+The same regression suite (empty, singleton, already sorted, reversed and
+duplicate-containing inputs) is used in every trial, with spec and tests
+fixed. Each trial reports verified repairs out of attempts, repair rounds
+and any human intervention, with unit-test outcomes separate from proof
+results. If DAJ infers the missing invariant unaided, record automatic
+success and pick a case that actually needs help. A local model that
+repeatedly needs a human to interpret diagnostics, supply an invariant or
+patch code is grounds to rethink the design.
+
+**Phases:**
+
+0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
+   operational semantics. Candidate notations compared on model generation
+   and edit tasks, with token costs across tokenisers. Draft reference card.
+   Paired text-patch and structured-edit tasks defined. *Exit: grammar
+   frozen for v0; card within budget.*
+1. **Front end, interpreter and tests.** Parser, name resolution, type,
+   plane, ownership and capability checks, layout normalisation, structured
+   diagnostics, Core interpreter running `example` clauses and `test`
+   blocks with simulated capabilities. *Exit: equivalent layouts yield
+   identical canonical source; ambiguous input produces a diagnostic and
+   leaves the last accepted source intact; first-attempt type-check rates
+   measured.*
+2. **Verifier.** Safety obligations, validation rules, contracts, frames
+   over capability models, counterexamples, vacuity checks, standalone
+   specs and `daj explain`, verification cache. Run the sorting
+   demonstration as soon as the subset works. *Exit: ≥ 95% of safety
+   obligations auto-discharged on the benchmark set; two different sort
+   algorithms verified against one approved spec revision; the three repair
+   trials scored; a rename verified within its frame and a version whose
+   helper also clears the document body rejected; text patches benchmarked
+   against structured edits, with automatic and proof-assisted results
+   reported separately for local and frontier models.*
+3. **Wasm emitter, host runner and stores.** VIR, validated check
+   elimination, Perceus RC, WASI component host with grant manifests and
+   budgets, `daj run` and `daj build --exe` on Windows and Linux, browser
+   loader, a transactional store capability and `atomic` blocks. *Exit:
+   sandboxed programs running natively and in a browser, with binary sizes
+   and CPU performance measured against C; a candidate rewrite applied when
+   justified and the baseline kept when a proof is unavailable; a
+   transactional rename interrupted before and after commit with title and
+   audit entry agreeing on restart.*
+4. **Data parallelism and GPU.** Combinators, fusion, SIMD and
+   multi-instance CPU execution, then the WGSL emitter, residency analysis
+   and verified kernels. *Exit: GPU benchmark targets measured.*
+5. **Application platform.** UI library and host surface, input and
+   accessibility primitives; store and broker-adapter libraries; module
+   discovery service and skill; review tooling for spec revisions. *Exit:
+   an agent builds the order dashboard using only interface views of its
+   dependencies; the chart interaction works with pointer, keyboard, screen
+   reader and reduced motion; an end-to-end test interrupts an order,
+   restarts the app and compares displayed state, stored state and outgoing
+   requests with the approved recovery rule; changing that rule makes an
+   implementation following the old rule fail verification; with no
+   repeat-safety guarantee a dropped broker reply leads to an
+   outcome-unknown state and no automatic second request; frame delivery and
+   input latency measured under load.*
+6. **Guarded data and access rules.** Labels, decisions and disclosure
+   checks (language.md section 9.4) with platform policy libraries. *Exit:
+   an authorised document view accepted, and disclosure through a response,
+   a derived count or a log prevented when the rule forbids it; a queued
+   export denied after revocation; an explicit finish-after-revocation rule
+   permitting only the stated disclosure.*
+7. **Hardening.** Proof certificates, independent Core checker, translation
+   validation for more rewrites, mechanised Core semantics, evaluation of
+   the candidate wasm2c path.
