@@ -446,6 +446,9 @@ tokens but lowers verified completion loses. The study runs in phase 0 on
 the same paired tasks as the syntax study. It reports tokens per verified
 completion, including repair rounds, rather than tokens per program, and it
 covers several tokeniser families using locally stored tokeniser files.
+`tools/tokcost` in this repository does the tokeniser side: it scores the
+candidate names, keywords, operators and indentation styles against a pinned
+panel of tokenisers, offline once the files are fetched.
 Keywords are measured the same way: `ret` saves nothing if `return` is
 already one token, so it only stays if models handle it at least as well.
 

@@ -1,0 +1,61 @@
+# The tokeniser panel: one or two per model family.
+#
+# `fetch` downloads each one into .cache/ and records the exact revision and
+# file hash in panel.lock.json, so later `score` runs are offline and
+# repeatable. Edit this list as model families move on; re-run `fetch` after.
+#
+# kind = "tiktoken": an OpenAI encoding, needs the tiktoken package.
+# kind = "hf":       a tokenizer.json from a Hugging Face model repo.
+#                    `revision` defaults to "main" and is pinned to a commit
+#                    in the lock file when fetched.
+#
+# Some repos are gated: you have to accept the model's licence on its
+# Hugging Face page and log in with `hf auth login` before `fetch` can get
+# them. Anything that can't be fetched is skipped and reported.
+
+[[tokeniser]]
+id = "cl100k"
+family = "OpenAI (GPT-4 era)"
+kind = "tiktoken"
+encoding = "cl100k_base"
+
+[[tokeniser]]
+id = "o200k"
+family = "OpenAI (GPT-4o and later)"
+kind = "tiktoken"
+encoding = "o200k_base"
+
+[[tokeniser]]
+id = "llama3"
+family = "Meta Llama 3"
+kind = "hf"
+repo = "meta-llama/Llama-3.1-8B-Instruct"   # gated
+file = "tokenizer.json"
+
+[[tokeniser]]
+id = "qwen"
+family = "Qwen 2.5 / 3"
+kind = "hf"
+repo = "Qwen/Qwen2.5-Coder-7B-Instruct"
+file = "tokenizer.json"
+
+[[tokeniser]]
+id = "tekken"
+family = "Mistral (Tekken)"
+kind = "hf"
+repo = "mistralai/Mistral-Nemo-Instruct-2407"   # may be gated
+file = "tokenizer.json"
+
+[[tokeniser]]
+id = "gemma3"
+family = "Google Gemma 3 (SentencePiece)"
+kind = "hf"
+repo = "google/gemma-3-12b-it"   # gated
+file = "tokenizer.json"
+
+[[tokeniser]]
+id = "deepseek"
+family = "DeepSeek V3"
+kind = "hf"
+repo = "deepseek-ai/DeepSeek-V3"
+file = "tokenizer.json"

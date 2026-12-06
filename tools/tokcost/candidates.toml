@@ -1,0 +1,398 @@
+# What `tokcost.py score` measures.
+#
+# Each entry has a candidate (the name DAJ would use) and, optionally,
+# alternatives. Alternatives are measured for comparison only; they're
+# mostly the words other languages use, which is also the list of near
+# misses the compiler should recognise (language.md section 5.5).
+#
+# Every item is measured in each context of its kind. `{}` marks where the
+# item goes. The cost is the number of tokens overlapping the item, and the
+# report shows the worst case over the contexts.
+#
+# Source the candidates from vision/language.md section 5.5 and the keyword
+# list in 5.2. These are candidates for the study, not decisions.
+
+[contexts.names]
+call = "  n := {}(xs)"
+statement = "  {}(&xs, y)"
+argument = "  r := reduce(xs, 0, {})"
+import = "use std.list: sorted, {}"
+contract = "  post {}(r) == n"
+
+[contexts.keywords]
+line_start = "  {} x"
+mid_line = "  x := a {} b"
+after_brace = "  } {} {"
+file_start = "{} orders"
+
+[contexts.operators]
+spaced = "  x {} y"
+after_paren = "f(a: T) {} r"
+after_word = "  x{}y"
+
+# --- Core library names -----------------------------------------------------
+
+[[names]]
+concept = "number of elements"
+candidate = "len"
+alternatives = ["length", "size", "count"]
+
+[[names]]
+concept = "lookup that might find nothing"
+candidate = "get"
+alternatives = ["find", "lookup", "at"]
+
+[[names]]
+concept = "insert or replace"
+candidate = "put"
+alternatives = ["set", "insert"]
+
+[[names]]
+concept = "membership"
+candidate = "has"
+alternatives = ["contains", "includes"]
+
+[[names]]
+concept = "remove an entry"
+candidate = "del"
+alternatives = ["remove", "erase"]
+
+[[names]]
+concept = "add to the end"
+candidate = "push"
+alternatives = ["append", "add"]
+
+[[names]]
+concept = "take from the end"
+candidate = "pop"
+
+[[names]]
+concept = "keep matching elements"
+candidate = "keep"
+alternatives = ["filter", "where", "select"]
+
+[[names]]
+concept = "transform each element"
+candidate = "map"
+alternatives = ["transform"]
+
+[[names]]
+concept = "aggregate"
+candidate = "reduce"
+alternatives = ["fold", "aggregate"]
+
+[[names]]
+concept = "prefix aggregate"
+candidate = "scan"
+alternatives = ["accumulate"]
+
+[[names]]
+concept = "parallel write"
+candidate = "scatter"
+
+[[names]]
+concept = "neighbourhood computation"
+candidate = "stencil"
+
+[[names]]
+concept = "build from an index function"
+candidate = "gen"
+alternatives = ["generate", "build"]
+
+[[names]]
+concept = "smallest"
+candidate = "min"
+alternatives = ["minimum"]
+
+[[names]]
+concept = "largest"
+candidate = "max"
+alternatives = ["maximum"]
+
+[[names]]
+concept = "total"
+candidate = "sum"
+alternatives = ["total"]
+
+[[names]]
+concept = "absolute value"
+candidate = "abs"
+
+[[names]]
+concept = "three-way comparison"
+candidate = "cmp"
+alternatives = ["compare"]
+
+[[names]]
+concept = "sort a copy"
+candidate = "sort"
+alternatives = ["order_by", "sort_by"]
+
+[[names]]
+concept = "is it sorted (predicate)"
+candidate = "sorted"
+alternatives = ["is_sorted"]
+
+[[names]]
+concept = "split text"
+candidate = "split"
+alternatives = ["explode", "split_text"]
+
+[[names]]
+concept = "join text"
+candidate = "join"
+alternatives = ["concat", "implode"]
+
+[[names]]
+concept = "trim whitespace"
+candidate = "trim"
+alternatives = ["strip"]
+
+# --- Keywords (language.md 5.2) ---------------------------------------------
+# Alternatives are other languages' words, measured only to see whether the
+# DAJ word saves anything.
+
+[[keywords]]
+candidate = "spec"
+
+[[keywords]]
+candidate = "impl"
+
+[[keywords]]
+candidate = "use"
+alternatives = ["import"]
+
+[[keywords]]
+candidate = "grant"
+
+[[keywords]]
+candidate = "type"
+
+[[keywords]]
+candidate = "valid"
+
+[[keywords]]
+candidate = "it"
+
+[[keywords]]
+candidate = "with"
+
+[[keywords]]
+candidate = "opaque"
+
+[[keywords]]
+candidate = "once"
+
+[[keywords]]
+candidate = "cap"
+alternatives = ["capability"]
+
+[[keywords]]
+candidate = "model"
+
+[[keywords]]
+candidate = "kernel"
+
+[[keywords]]
+candidate = "var"
+alternatives = ["let", "mut"]
+
+[[keywords]]
+candidate = "if"
+
+[[keywords]]
+candidate = "else"
+
+[[keywords]]
+candidate = "while"
+
+[[keywords]]
+candidate = "for"
+
+[[keywords]]
+candidate = "in"
+
+[[keywords]]
+candidate = "each"
+
+[[keywords]]
+candidate = "case"
+alternatives = ["match", "switch"]
+
+[[keywords]]
+candidate = "ret"
+alternatives = ["return"]
+
+[[keywords]]
+candidate = "break"
+
+[[keywords]]
+candidate = "next"
+alternatives = ["continue"]
+
+[[keywords]]
+candidate = "try"
+
+[[keywords]]
+candidate = "atomic"
+
+[[keywords]]
+candidate = "and"
+
+[[keywords]]
+candidate = "or"
+
+[[keywords]]
+candidate = "not"
+
+[[keywords]]
+candidate = "all"
+alternatives = ["forall"]
+
+[[keywords]]
+candidate = "any"
+alternatives = ["exists"]
+
+[[keywords]]
+candidate = "is"
+
+[[keywords]]
+candidate = "pre"
+alternatives = ["requires"]
+
+[[keywords]]
+candidate = "post"
+alternatives = ["ensures"]
+
+[[keywords]]
+candidate = "changes"
+alternatives = ["modifies"]
+
+[[keywords]]
+candidate = "emits"
+
+[[keywords]]
+candidate = "inv"
+alternatives = ["invariant"]
+
+[[keywords]]
+candidate = "measure"
+alternatives = ["decreases"]
+
+[[keywords]]
+candidate = "example"
+
+[[keywords]]
+candidate = "lemma"
+
+[[keywords]]
+candidate = "ghost"
+
+[[keywords]]
+candidate = "assert"
+
+[[keywords]]
+candidate = "by"
+
+[[keywords]]
+candidate = "check"
+
+[[keywords]]
+candidate = "test"
+
+[[keywords]]
+candidate = "par"
+
+[[keywords]]
+candidate = "scope"
+
+[[keywords]]
+candidate = "spawn"
+
+[[keywords]]
+candidate = "shared"
+
+[[keywords]]
+candidate = "group"
+
+# --- Operators ----------------------------------------------------------------
+# Unicode alternatives are here to show what they'd cost, not as proposals.
+
+[[operators]]
+concept = "binding"
+candidate = ":="
+
+[[operators]]
+concept = "result type"
+candidate = "->"
+alternatives = ["→"]
+
+[[operators]]
+concept = "implies"
+candidate = "=>"
+alternatives = ["⇒", "==>"]
+
+[[operators]]
+concept = "equal"
+candidate = "=="
+
+[[operators]]
+concept = "not equal"
+candidate = "!="
+alternatives = ["/=", "≠"]
+
+[[operators]]
+concept = "at most"
+candidate = "<="
+alternatives = ["≤"]
+
+[[operators]]
+concept = "at least"
+candidate = ">="
+alternatives = ["≥"]
+
+[[operators]]
+concept = "range"
+candidate = ".."
+alternatives = ["..<"]
+
+# --- Layout -------------------------------------------------------------------
+# The sample is written with one tab per indentation level; each style
+# replaces those leading tabs. It's the example from language.md section 4.
+
+[layout.styles]
+tab = "\t"
+two_spaces = "  "
+four_spaces = "    "
+
+[layout]
+sample = """
+# search.daj
+use std.order: sorted, has, cmp
+
+## Binary search over a sorted fixed-size array.
+find[n](xs: [n]i32, key: i32) -> r: ?u32
+\tpre sorted(xs)
+\tpost r is some(i) => xs[i] == key
+\tpost r is none => not has(xs, key)
+\texample find([1, 3, 5, 7], 5) == some(2)
+\texample find([1, 3, 5, 7], 4) == none
+{
+\tvar lo: u32 := 0
+\tvar hi: u32 := n
+\twhile lo < hi
+\t\tinv lo <= hi <= n
+\t\tinv all j < lo: xs[j] < key
+\t\tinv all j in hi..n: xs[j] > key
+\t\tmeasure hi - lo
+\t{
+\t\tmid := lo + (hi - lo) / 2
+\t\tcase cmp(xs[mid], key) {
+\t\t\tlt: lo = mid + 1
+\t\t\tgt: hi = mid
+\t\t\teq: ret some(mid)
+\t\t}
+\t}
+\tnone
+}
+"""

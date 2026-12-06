@@ -2,3 +2,8 @@
 AGENTS.md
 DEVELOPMENT.md
 agent_docs/
+
+# Local tool caches
+tools/tokcost/.cache/
+__pycache__/
+.venv/

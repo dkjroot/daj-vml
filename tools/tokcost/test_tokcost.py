@@ -1,0 +1,330 @@
+"""Tests for tokcost.py. They use a fake tokeniser, so no downloads needed."""
+import contextlib
+import io
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import tokcost
+
+HERE = Path(__file__).resolve().parent
+
+
+class FakeTokeniser(tokcost.Tokeniser):
+    """Whitespace sticks to the next chunk; words split every `chunk`
+    characters; each operator in `ops` is one token, other punctuation is
+    one token per character."""
+
+    def __init__(self, id="fake", chunk=3, ops=()):
+        self.id = id
+        alts = "".join(re.escape(o) + "|" for o in ops)
+        self._re = re.compile(r"\s*(?:\w{1,%d}|%s[^\w\s])" % (chunk, alts))
+
+    def spans(self, text):
+        return [m.span() for m in self._re.finditer(text)]
+
+
+def candidates(**overrides):
+    contexts = {
+        "names": {"call": "  n := {}(xs)", "import": "use std: a, {}"},
+        "keywords": {"line": "  {} x"},
+        "operators": {"spaced": "  x {} y"},
+    }
+    items = [
+        tokcost.Item("names", "number of elements", "len", ["length"]),
+        tokcost.Item("keywords", "ret", "ret", ["return"]),
+        tokcost.Item("operators", "binding", ":="),
+    ]
+    c = tokcost.Candidates(contexts, items, "a\n\tb\n\t\tc", {"tab": "\t", "four": "    "})
+    for k, v in overrides.items():
+        setattr(c, k, v)
+    return c
+
+
+class CostTests(unittest.TestCase):
+    def test_single_token_word(self):
+        tok = FakeTokeniser()
+        text, s, e = tokcost.fill("  n := {}(xs)", "len")
+        self.assertEqual(tokcost.cost(tok, text, s, e), 1)
+
+    def test_word_split_across_tokens(self):
+        tok = FakeTokeniser()
+        text, s, e = tokcost.fill("  n := {}(xs)", "length")
+        self.assertEqual(tokcost.cost(tok, text, s, e), 2)
+
+    def test_token_swallowing_neighbour_counts_once(self):
+        # " len" includes the space before the name; still one token.
+        tok = FakeTokeniser()
+        text, s, e = tokcost.fill("a {}", "len")
+        self.assertEqual(text, "a len")
+        self.assertEqual(tokcost.cost(tok, text, s, e), 1)
+
+    def test_operator_split_into_characters(self):
+        tok = FakeTokeniser()
+        text, s, e = tokcost.fill("  x {} y", ":=")
+        self.assertEqual(tokcost.cost(tok, text, s, e), 2)
+
+    def test_zero_length_tokens_ignored(self):
+        class Zero(tokcost.Tokeniser):
+            id = "zero"
+
+            def spans(self, text):
+                return [(0, 0), (0, len(text))]
+
+        self.assertEqual(tokcost.cost(Zero(), "len", 0, 3), 1)
+
+
+class ByteSpanTests(unittest.TestCase):
+    def test_ascii(self):
+        self.assertEqual(
+            tokcost.byte_spans_to_char_spans("ab cd", [b"ab", b" cd"]),
+            [(0, 2), (2, 5)],
+        )
+
+    def test_multibyte_character_split_between_tokens(self):
+        text = "a≤b"  # "≤" is three bytes in UTF-8
+        enc = "≤".encode()
+        spans = tokcost.byte_spans_to_char_spans(text, [b"a", enc[:2], enc[2:] + b"b"])
+        self.assertEqual(spans, [(0, 1), (1, 2), (1, 3)])
+        # Both tokens touching "≤" count towards its cost.
+        class Fixed(tokcost.Tokeniser):
+            id = "fixed"
+
+            def spans(self, t):
+                return spans
+
+        self.assertEqual(tokcost.cost(Fixed(), text, 1, 2), 2)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_repo_candidates_load(self):
+        c = tokcost.load_candidates(HERE / "candidates.toml")
+        kinds = {i.kind for i in c.items}
+        self.assertEqual(kinds, set(tokcost.KINDS))
+        self.assertIn("\t", c.layout_sample)
+        self.assertEqual(set(c.layout_styles), {"tab", "two_spaces", "four_spaces"})
+        words = [w for i in c.items for w in i.words()]
+        self.assertEqual(len(words), len(set(words)), "a word is listed twice")
+
+    def test_repo_panel_loads(self):
+        panel = tokcost.load_panel(HERE / "panel.toml")
+        self.assertGreaterEqual(len(panel), 5)
+
+    def write(self, text):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "f.toml"
+        p.write_text(text, "utf-8")
+        return p
+
+    def test_context_needs_exactly_one_slot(self):
+        p = self.write(
+            '[contexts.names]\nbad = "{} {}"\n[contexts.keywords]\na = "{}"\n'
+            '[contexts.operators]\na = "{}"\n'
+        )
+        with self.assertRaisesRegex(tokcost.SetupError, "exactly once"):
+            tokcost.load_candidates(p)
+
+    def test_panel_rejects_unknown_kind(self):
+        p = self.write('[[tokeniser]]\nid = "x"\nkind = "sentencepiece"\n')
+        with self.assertRaisesRegex(tokcost.SetupError, "kind must be"):
+            tokcost.load_panel(p)
+
+    def test_panel_rejects_missing_fields(self):
+        p = self.write('[[tokeniser]]\nid = "x"\nkind = "hf"\nrepo = "a/b"\n')
+        with self.assertRaisesRegex(tokcost.SetupError, "missing file"):
+            tokcost.load_panel(p)
+
+    def test_panel_rejects_duplicate_ids(self):
+        p = self.write(
+            '[[tokeniser]]\nid = "x"\nkind = "tiktoken"\nencoding = "a"\n'
+            '[[tokeniser]]\nid = "x"\nkind = "tiktoken"\nencoding = "b"\n'
+        )
+        with self.assertRaisesRegex(tokcost.SetupError, "duplicate"):
+            tokcost.load_panel(p)
+
+    def test_reindent_only_touches_leading_tabs(self):
+        self.assertEqual(tokcost.reindent("a\n\tb\tc\n\t\td", "  "), "a\n  b\tc\n    d")
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(tempfile.mkdtemp())
+        (self.cache / "hf" / "x").mkdir(parents=True)
+        self.file = self.cache / "hf" / "x" / "tokenizer.json"
+        self.file.write_text("{}", "utf-8")
+        self.panel = [{"id": "x", "kind": "hf", "repo": "a/b", "file": "tokenizer.json"}]
+        self.lock = self.cache / "lock.json"
+
+    def write_lock(self, **entry):
+        base = {"kind": "hf", "repo": "a/b", "revision": "abc", "file": "hf/x/tokenizer.json",
+                "sha256": tokcost.sha256_file(self.file)}
+        base.update(entry)
+        self.lock.write_text(json.dumps({"x": base}), "utf-8")
+
+    def test_no_lock_means_fetch_first(self):
+        with self.assertRaisesRegex(tokcost.SetupError, "fetch"):
+            tokcost.load_tokenisers(self.panel, self.cache, self.lock, None)
+
+    def test_hash_mismatch_is_reported(self):
+        self.write_lock(sha256="0" * 64)
+        toks, notes = tokcost.load_tokenisers(self.panel, self.cache, self.lock, None)
+        self.assertEqual(toks, [])
+        self.assertIn("doesn't match the hash", notes[0])
+
+    def test_repo_changed_in_panel(self):
+        self.write_lock(repo="c/d")
+        toks, notes = tokcost.load_tokenisers(self.panel, self.cache, self.lock, None)
+        self.assertIn("fetch again", notes[0])
+
+    def test_unfetched_entry_is_noted(self):
+        self.lock.write_text("{}", "utf-8")
+        toks, notes = tokcost.load_tokenisers(self.panel, self.cache, self.lock, None)
+        self.assertEqual(notes, ["x: not fetched"])
+
+    def test_missing_tiktoken_cache_never_downloads(self):
+        panel = [{"id": "t", "kind": "tiktoken", "encoding": "cl100k_base"}]
+        self.lock.write_text(json.dumps({"t": {"kind": "tiktoken", "encoding": "cl100k_base",
+                                              "cache_files": {"abc": "0" * 64}}}), "utf-8")
+        toks, notes = tokcost.load_tokenisers(panel, self.cache, self.lock, None)
+        self.assertEqual(toks, [])
+        self.assertIn("cache missing", notes[0])
+
+
+class ScoreTests(unittest.TestCase):
+    def setUp(self):
+        self.toks = [FakeTokeniser("three", 3), FakeTokeniser("six", 6)]
+        self.scores = tokcost.score_items(candidates(), self.toks)
+
+    def by_word(self, word):
+        return next(s for s in self.scores if s.word == word)
+
+    def test_worst_case_over_contexts_and_tokenisers(self):
+        length = self.by_word("length")
+        self.assertEqual(length.worst("three"), 2)
+        self.assertEqual(length.worst("six"), 1)
+        self.assertEqual(length.worst_all(), 2)
+
+    def test_problems_list_only_candidates(self):
+        probs = tokcost.problems(self.scores)
+        # "length" and "return" are alternatives, so only ":=" is a problem.
+        self.assertEqual(len(probs), 1)
+        self.assertIn("`:=`", probs[0])
+        self.assertIn("three (spaced)", probs[0])
+
+    def test_cheaper_alternative_is_flagged(self):
+        c = candidates(items=[tokcost.Item("names", "count", "length", ["len"])])
+        scores = tokcost.score_items(c, self.toks)
+        alts = tokcost.cheaper_alternatives(scores)
+        self.assertEqual(len(alts), 1)
+        self.assertIn("`len`", alts[0])
+
+    def test_layout_counts_whole_sample(self):
+        layout = tokcost.score_layout(candidates(), self.toks)
+        self.assertEqual(set(layout), {"tab", "four"})
+        self.assertEqual(layout["tab"]["three"], 3)
+
+    def test_report_escapes_pipes_in_tables(self):
+        c = candidates(items=[tokcost.Item("operators", "or", "||")])
+        text = tokcost.report(tokcost.score_items(c, self.toks), {}, self.toks, [])
+        self.assertIn("`\\|\\|`", text)
+
+    def run_score(self, check):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = tokcost.run_score(candidates(), self.toks, [], check, None)
+        return code, out.getvalue()
+
+    def test_check_fails_when_a_candidate_is_multi_token(self):
+        code, out = self.run_score(check=True)
+        self.assertEqual(code, 1)
+        self.assertIn("## Names", out)
+
+    def test_without_check_exit_is_zero(self):
+        self.assertEqual(self.run_score(check=False)[0], 0)
+
+    def test_check_passes_when_everything_is_one_token(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = tokcost.run_score(
+                candidates(), [FakeTokeniser("big", 10, ops=[":="])], [], True, None
+            )
+        self.assertEqual(code, 0, out.getvalue())
+
+    def test_json_output(self):
+        path = Path(tempfile.mkdtemp()) / "r.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            tokcost.run_score(candidates(), self.toks, ["x: not fetched"], False, path)
+        data = json.loads(path.read_text("utf-8"))
+        self.assertEqual(data["tokenisers"], ["three", "six"])
+        self.assertEqual(data["not_measured"], ["x: not fetched"])
+        self.assertEqual(len(data["items"]), 5)
+
+    def test_no_tokenisers_is_a_setup_error(self):
+        with self.assertRaisesRegex(tokcost.SetupError, "not fetched"):
+            tokcost.run_score(candidates(), [], ["x: not fetched"], False, None)
+
+
+try:
+    import tokenizers
+except ModuleNotFoundError:
+    tokenizers = None
+
+
+@unittest.skipIf(tokenizers is None, "tokenizers package not installed")
+class RealTokenizerFileTests(unittest.TestCase):
+    """Train a tiny byte-level BPE locally and load it the way `score` does."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+        tok = Tokenizer(models.BPE())
+        tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        tok.decoder = decoders.ByteLevel()
+        trainer = trainers.BpeTrainer(
+            vocab_size=300, initial_alphabet=pre_tokenizers.ByteLevel.alphabet()
+        )
+        tok.train_from_iterator([" len(xs) n := len(xs)"] * 50, trainer)
+        cls.dir = Path(tempfile.mkdtemp())
+        cls.path = cls.dir / "tokenizer.json"
+        tok.save(str(cls.path))
+
+    def test_learned_word_is_one_token_unknown_word_is_more(self):
+        tok = tokcost.HFTokeniser("tiny", self.path)
+        text, s, e = tokcost.fill("  n := {}(xs)", "len")
+        self.assertEqual(tokcost.cost(tok, text, s, e), 1)
+        text, s, e = tokcost.fill("  n := {}(xs)", "lngth")
+        self.assertGreater(tokcost.cost(tok, text, s, e), 1)
+
+    def test_spans_cover_the_text(self):
+        tok = tokcost.HFTokeniser("tiny", self.path)
+        text = "  n := len(xs)"
+        spans = tok.spans(text)
+        self.assertEqual("".join(text[s:e] for s, e in spans), text)
+
+    def test_loaded_through_lock(self):
+        cache = self.dir
+        lock = cache / "lock.json"
+        lock.write_text(json.dumps({"tiny": {
+            "kind": "hf", "repo": "a/b", "revision": "abc", "file": "tokenizer.json",
+            "sha256": tokcost.sha256_file(self.path)}}), "utf-8")
+        panel = [{"id": "tiny", "kind": "hf", "repo": "a/b", "file": "tokenizer.json"}]
+        toks, notes = tokcost.load_tokenisers(panel, cache, lock, None)
+        self.assertEqual(notes, [])
+        self.assertEqual([t.id for t in toks], ["tiny"])
+
+
+class CliTests(unittest.TestCase):
+    def test_score_without_lock_exits_2(self):
+        d = Path(tempfile.mkdtemp())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = tokcost.main(["--lock", str(d / "none.json"), "--cache", str(d), "score"])
+        self.assertEqual(code, 2)
+        self.assertIn("run `fetch` first", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

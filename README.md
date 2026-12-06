@@ -1,2 +1,74 @@
 # daj-vml
 A programming language designed from the ground up for use by LLM and faultless execution
+
+Nothing's implemented yet. Right now this is design docs plus a couple of small tools for checking ideas.
+
+## What's in here
+
+- `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
+- `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
+- `tools/run_checks.py` runs all the local checks.
+
+You need Python 3.11 or newer.
+
+## Running the checks
+
+This checks the docs (links, anchors, tables, line endings) and runs the tokcost tests. The tests don't download anything.
+
+Windows (PowerShell):
+
+```powershell
+python tools\run_checks.py
+```
+
+Linux:
+
+```bash
+python3 tools/run_checks.py
+```
+
+It prints one line per check and a summary, and exits non-zero if anything failed.
+
+## Measuring token costs
+
+tokcost compares candidate names against a panel of tokenisers from the main model families (OpenAI, Llama, Qwen, Mistral, Gemma, DeepSeek). The panel is in `tools/tokcost/panel.toml` and the things being measured are in `tools/tokcost/candidates.toml`. Edit either one to try other ideas.
+
+`fetch` is the only step that goes online. It downloads the tokeniser files (a few MB each) into `tools/tokcost/.cache/`, which isn't committed, and writes `panel.lock.json` with the exact revision and hash of each one. After that, `score` and `show` run offline and check the files against the lock first.
+
+Some of the Hugging Face repos are gated (Llama and Gemma at least). To include those you have to accept the model's licence on its Hugging Face page and log in with `hf auth login`. Anything it can't get is skipped with a message, and the rest still works.
+
+### Setup
+
+Windows (PowerShell):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r tools\tokcost\requirements.txt
+python tools\tokcost\tokcost.py fetch
+```
+
+Linux:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r tools/tokcost/requirements.txt
+python3 tools/tokcost/tokcost.py fetch
+```
+
+### Using it
+
+The commands are the same on both. Use `python` on Windows and `python3` on Linux, with `\` or `/` in the path to match.
+
+```
+python tools/tokcost/tokcost.py score                  # report as markdown tables
+python tools/tokcost/tokcost.py score --json out.json  # also save everything to a file
+python tools/tokcost/tokcost.py score --check          # exit 1 if any candidate isn't one token everywhere
+python tools/tokcost/tokcost.py show "n := len(xs)"    # see how each tokeniser splits some text
+python tools/tokcost/tokcost.py --only qwen,o200k score
+```
+
+`show` understands `\t` and `\n` in the text, so you can check indentation too.
+
+A name's cost is the number of tokens that overlap it. If a tokeniser lumps the space or bracket in front into the same token, that still counts as one. The report gives the worst case for each candidate across all the places it gets used (after `:=`, at the start of a line, in an import list and so on). It ends with two lists: the candidates that aren't a single token everywhere, and any alternatives that would have been cheaper.
