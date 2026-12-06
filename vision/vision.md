@@ -4,16 +4,14 @@ Status: draft vision, December 2026. Nothing here is implemented yet.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
-The vision is split into three documents:
+The vision is split into four documents:
 
 | Document | Covers |
 |-|-|
 | **This overview** | Who DAJ is for, the thesis, the confidence model, how the pieces fit, the combined roadmap. |
 | [language.md](language.md) | The DAJ language itself: semantics, types, capabilities, verification, GPU, toolchain, trusted base, agent tooling. Everything a program needs, whatever kind of program it is. |
 | [platform.md](platform.md) | Building whole applications on DAJ: the designer–LLM workflow, application architecture, UI, persistence, recovery, access rules, testing, module discovery. Mostly libraries and tools, built on a small set of core language features. |
-
-The previous single-file vision is kept at
-[archive/vision-before-split-2026-12-06.md](archive/vision-before-split-2026-12-06.md).
+| [training.md](training.md) | Teaching DAJ to a local model: a LoRA adapter trained on one consumer GPU from data the toolchain produces and checks, and how it's evaluated. |
 
 ---
 
@@ -207,7 +205,8 @@ patch code is grounds to rethink the design.
 
 0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
    operational semantics. Candidate notations compared on model generation
-   and edit tasks, with token costs across tokenisers. Draft reference card.
+   and edit tasks, with token costs across tokenisers. Core naming table
+   measured the same way (language.md section 5.5). Draft reference card.
    Paired text-patch and structured-edit tasks defined. *Exit: grammar
    frozen for v0; card within budget.*
 1. **Front end, interpreter and tests.** Parser, name resolution, type,
@@ -260,3 +259,12 @@ patch code is grounds to rethink the design.
 7. **Hardening.** Proof certificates, independent Core checker, translation
    validation for more rewrites, mechanised Core semantics, evaluation of
    the candidate wasm2c path.
+
+**Training track.** Alongside the phases, a local model learns DAJ
+([training.md](training.md)). It starts after phase 1 with data that
+type-checks, moves to verified data and repair pairs after phase 2, and adds
+expert iteration and then reinforcement learning from phase 3. *Exit for the
+first main adapter: on held-out tasks, a local model with the adapter and no
+reference card completes more verified tasks than the same base model with
+the card, using fewer tokens, and finishes the sorting repair trials
+without human help.*

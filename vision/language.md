@@ -5,7 +5,8 @@ Status: draft vision, December 2026. Nothing here is implemented yet.
 This document describes the DAJ language: what every DAJ program gets,
 whatever it does. For who DAJ is for, the thesis and the roadmap, see the
 [overview](vision.md). For how whole applications are built on DAJ, see
-[platform.md](platform.md).
+[platform.md](platform.md), and for teaching DAJ to a local model, see
+[training.md](training.md).
 
 Two decisions shape the language:
 
@@ -248,7 +249,8 @@ ASCII forms. Compare it with other encodings on the same generation, repair
 and change tasks across tokeniser families. Verified completion within
 budget decides; token count breaks ties. If a longer form gives models enough
 structure to finish more often, prefer it. Familiarity to a human reader
-carries no weight in that decision.
+carries no weight in that decision. The same applies to names (see
+[5.5](#55-names-are-chosen-for-token-cost)).
 3. **LL(1) and unambiguous.** Every construct is identified by its first
 token or two. Compile-time parameters use `[ ]`, so `<` is only ever a
 comparison. Statements end at a newline; indentation is never significant.
@@ -379,6 +381,98 @@ verified revision remains intact.
 - **The rules are small and published.** Every canonicalisation rule has a
   stable code and an entry in the reference, so a model can learn them, and
   each error cites the rule it enforces.
+
+### 5.5 Names are chosen for token cost
+
+Models read and write in tokens, not characters. Every name DAJ itself fixes,
+keywords and core library names, is paid for in every program, every
+interface view, every prompt and every training example. Those names are
+chosen to be cheap. Names in user code are the author's choice, limited only
+by the casing rule.
+
+**Short means few tokens, not few characters.** A name counts as short if
+it's a single token in the tokenisers models actually use, in the positions
+where it actually appears: after a space, after `(`, after `.`, at the start
+of a line. Character count is a poor guide. Tokenisers trained on code
+already encode common words like `return` or `length` as one token, while an
+invented abbreviation like `lngth` can split into three. Shortening a
+familiar word can save nothing, and a made-up short form can cost more.
+
+**The rules:**
+
+1. **Frequent names are single tokens.** Core names are ranked by how often
+   they appear in a DAJ corpus: the standard library, examples, benchmark
+   programs and, later, generated programs. The cost of a naming table is
+   the sum, over every name, of its frequency times its token count in
+   context. The most frequent concepts get names that are a single token in
+   every tokeniser measured.
+2. **Guessable beats terse.** A model that guesses a name wrong pays a repair
+   round, which costs far more than one token. Every core name is a common
+   English word or an abbreviation programmers already use (`len`, `min`,
+   `max`, `abs`, `cmp`). There are no invented abbreviations. If a common word
+   is ambiguous, a clearer one wins: `filter` doesn't say whether matches are
+   kept or removed, and `keep` does.
+3. **One word per concept, across the whole library.** `len` for the size of
+   every collection, `get` for every lookup that might find nothing, `has`
+   for every membership test. No mix of `size`, `count` and `length`. This is
+   the one-way rule applied to vocabulary.
+4. **Single words, not compounds.** Core names avoid compounds like
+   `to_text` or `split_lines`, where each part usually costs a token. Imports
+   are explicit and nothing is overloaded, so the module already says which
+   `split` is meant: the name doesn't have to.
+5. **Near misses get a patch.** The compiler knows the usual names for each
+   concept in other languages (`length`, `size`, `contains`, `append`) and
+   answers with the DAJ name as a mechanical fix: *no function `length`;
+   DAJ calls this `len`*. The alternatives are never accepted, so there's
+   still one way to write it, but a miss costs one cheap round. The table of
+   known misses is published and grows from benchmark failures.
+6. **A small, fixed prelude.** An import line for `len`, `get` and `push` in
+   every file would cost tokens in every file. The most frequent core names
+   (roughly those on the reference card) are always in scope. The prelude is
+   fixed by the language version, listed on the card, and libraries can't add
+   to it, so a name still resolves from the file and the card alone.
+   Everything else is imported explicitly. Because shadowing is banned,
+   prelude names act as reserved words: nobody can call a variable `max`.
+   That's a real cost, and it's the reason the prelude stays small.
+7. **Layout and punctuation count too.** The canonical format's indentation,
+   operator spacing and line breaking are chosen on measured token cost,
+   since they're paid on every line. For example, tabs vs four spaces for
+   indentation is measured, not picked by taste. Multi-character operators
+   (`:=`, `->`, `=>`) must each be a single token.
+
+**Token count is still the tie-breaker.** As in [5.1](#51-principles), the
+measure is verified completions within budget. A naming table that saves
+tokens but lowers verified completion loses. The study runs in phase 0 on
+the same paired tasks as the syntax study. It reports tokens per verified
+completion, including repair rounds, rather than tokens per program, and it
+covers several tokeniser families using locally stored tokeniser files.
+Keywords are measured the same way: `ret` saves nothing if `return` is
+already one token, so it only stays if models handle it at least as well.
+
+**Names freeze with the grammar.** Once models are trained on DAJ, renaming a
+core function means retraining, so the naming table freezes with the v0
+grammar. Until then, churn is cheap. Definitions are identified by the hash
+of their Core form ([15.2](#152-content-addressed-code)), so a rename doesn't
+change what anything is. Training data is kept in Core form and re-rendered
+with the current names ([training.md](training.md)). Any later rename ships
+with a mechanical migration.
+
+A first sketch of the core vocabulary. These are candidates for the study,
+not decisions:
+
+|Concept|Candidate|Rejected alternatives|
+|-|-|-|
+|Number of elements|`len`|`length`, `size`, `count`|
+|Lookup that might find nothing (gives `?V`)|`get`|`find`, `lookup`, `at`|
+|Insert or replace|`put`|`set`, `insert`|
+|Membership|`has`|`contains`, `includes`|
+|Remove an entry|`del`|`remove`, `erase`|
+|Add to the end / take from the end|`push`, `pop`|`append`, `add`|
+|Keep matching elements|`keep` (the `filter` in [10.1](#101-combinators) is the case in question)|`filter`, `where`, `select`|
+|Transform / aggregate|`map`, `reduce`, `scan`|`transform`, `fold`, `aggregate`|
+|Smallest / largest / total|`min`, `max`, `sum`|`minimum`, `maximum`, `total`|
+|Sort a copy|`sort`|`order_by`, `sort_by`|
+|Text|`split`, `join`, `trim`|`explode`, `strip`, `split_text`|
 
 ## 6. Types and data
 
@@ -1382,6 +1476,12 @@ capability rules and access policies. For the same contract and assumptions,
 callers get the same guarantees. Trust in the host primitives in layer 0
 remains explicit.
 
+Layer 1 names follow the token rules in
+[5.5](#55-names-are-chosen-for-token-cost): single-token, guessable, one word
+per concept. Its most frequent names make up the prelude. Layer 2 libraries
+are encouraged to follow the same rules, and `daj review` reports compound or
+inconsistent names in public interfaces, but they aren't errors there.
+
 For example, a library can provide an operation that consumes the next `n`
 bytes of a buffer. Its contract can guarantee that success returns exactly
 `n` bytes and advances the cursor by `n`, while short input leaves the cursor
@@ -1423,6 +1523,10 @@ passes verification is, by construction, well-typed, memory-safe and
 consistent with its contract. Paired with its contracts, examples,
 diagnostics and repair history, that's unusually high-quality training data.
 The single stored format means the corpus has exactly one style.
+
+The first step towards that doesn't need a frontier lab: a LoRA adapter
+trained on a local GPU, on data produced and checked by the DAJ toolchain.
+[training.md](training.md) sets out the plan.
 
 ### 16.2 Structured diagnostics
 
@@ -1659,4 +1763,12 @@ variable; `while` loops have no name. Is "restructure into a function and
 16. **Keyword growth.** The application features took the keyword list from
 about forty to about fifty. Could any of them (`cap`, `model`, `spec`,
 `impl`) become library-level declarations instead?
-17. **Name.** "DAJ" is a working name.
+17. **Prelude size.** Which core names are always in scope? Each one saves an
+import in many files but becomes a reserved word (see
+[5.5](#55-names-are-chosen-for-token-cost)). Measure the trade-off on real
+programs.
+18. **Familiar vs DAJ-specific keywords.** Where a familiar word like `return`
+is already a single token, a DAJ-specific short form like `ret` saves nothing
+for current models, though it may matter for a future DAJ-trained tokeniser.
+Which side wins, and does a LoRA on an existing model change the answer?
+19. **Name.** "DAJ" is a working name.
