@@ -148,6 +148,8 @@ class Item:
     concept: str
     candidate: str
     alternatives: list[str] = field(default_factory=list)
+    # Names of the contexts this item appears in; None means all of its kind.
+    contexts: list[str] | None = None
 
     def words(self):
         return [self.candidate, *self.alternatives]
@@ -177,12 +179,21 @@ def load_candidates(path: Path) -> Candidates:
         for entry in data.get(kind, []):
             if "candidate" not in entry:
                 raise SetupError(f"{path.name}: a [[{kind}]] entry has no candidate")
+            where = entry.get("contexts")
+            if where is not None:
+                unknown = [c for c in where if c not in ctx]
+                if unknown or not where:
+                    raise SetupError(
+                        f"{path.name}: {kind} `{entry['candidate']}` lists unknown contexts "
+                        f"{unknown or '(none)'}; known: {', '.join(ctx)}"
+                    )
             items.append(
                 Item(
                     kind,
                     entry.get("concept", entry["candidate"]),
                     entry["candidate"],
                     list(entry.get("alternatives", [])),
+                    list(where) if where is not None else None,
                 )
             )
     layout = data.get("layout", {})
@@ -216,10 +227,10 @@ def fetch(panel: list[dict], cache: Path, lock_path: Path, only: set[str] | None
             continue
         try:
             lock[e["id"]] = (fetch_tiktoken if e["kind"] == "tiktoken" else fetch_hf)(e, cache)
-            print(f"fetched {e['id']}")
+            print(f"fetched {e['id']}", flush=True)
         except Exception as err:  # report and carry on with the rest
             failed += 1
-            print(f"skipped {e['id']}: {explain_fetch_error(e, err)}", file=sys.stderr)
+            print(f"skipped {e['id']}: {explain_fetch_error(e, err)}", file=sys.stderr, flush=True)
     lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", "utf-8", newline="\n")
     return failed
 
@@ -356,6 +367,8 @@ def score_items(cands: Candidates, toks: list[Tokeniser]) -> list[Score]:
             for tok in toks:
                 costs[tok.id] = {}
                 for ctx, template in cands.contexts[item.kind].items():
+                    if item.contexts is not None and ctx not in item.contexts:
+                        continue
                     text, s, e = fill(template, word)
                     costs[tok.id][ctx] = cost(tok, text, s, e)
             scores.append(Score(item, word, costs))
@@ -369,6 +382,28 @@ def score_layout(cands: Candidates, toks: list[Tokeniser]) -> dict[str, dict[str
         style: {tok.id: len(tok.spans(reindent(cands.layout_sample, indent))) for tok in toks}
         for style, indent in cands.layout_styles.items()
     }
+
+
+def starts_lines(item: Item, cands: Candidates) -> bool:
+    """Can this item begin an indented line? True if one of its contexts
+    puts it straight after leading whitespace."""
+    ctx = cands.contexts[item.kind]
+    names = item.contexts if item.contexts is not None else list(ctx)
+    return any(re.match(r"[ \t]+\{\}", ctx[n]) for n in names)
+
+
+def line_start_splits(cands: Candidates, toks: list[Tokeniser]) -> dict[str, dict[str, list[str]]]:
+    """For each indentation style, the line-starting candidates each tokeniser
+    splits into more than one token when they follow that indentation."""
+    words = sorted({i.candidate for i in cands.items if starts_lines(i, cands)})
+    out = {}
+    for style, indent in cands.layout_styles.items():
+        out[style] = {}
+        for tok in toks:
+            out[style][tok.id] = [
+                w for w in words if cost(tok, *fill(indent + SLOT + " x", w)) > 1
+            ]
+    return out
 
 
 def problems(scores: list[Score]) -> list[str]:
@@ -406,7 +441,7 @@ def md_cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def report(scores, layout, toks, notes) -> str:
+def report(scores, layout, toks, notes, splits=None) -> str:
     ids = [t.id for t in toks]
     lines = [f"Tokenisers: {', '.join(ids)}"]
     lines += [f"Not measured: {n}" for n in notes]
@@ -440,6 +475,21 @@ def report(scores, layout, toks, notes) -> str:
         ]
         for style, per in layout.items():
             lines.append(f"|{style}|" + "|".join(str(per[t]) for t in ids) + "|")
+    if splits:
+        lines += [
+            "",
+            "How many line-starting candidates split into more than one token",
+            "straight after each style of indentation:",
+            "",
+            "|Style|" + "|".join(ids) + "|",
+            "|-|" + "|".join("-" for _ in ids) + "|",
+        ]
+        for style, per in splits.items():
+            lines.append(f"|{style}|" + "|".join(str(len(per[t])) for t in ids) + "|")
+        for style, per in splits.items():
+            split_words = sorted({w for ws in per.values() for w in ws})
+            if split_words:
+                lines.append(f"\n{style} splits: " + ", ".join(f"`{w}`" for w in split_words))
     probs = problems(scores)
     lines += ["", "## Candidates that aren't a single token everywhere", ""]
     lines += [f"- {p}" for p in probs] or ["None."]
@@ -450,7 +500,7 @@ def report(scores, layout, toks, notes) -> str:
     return "\n".join(lines) + "\n"
 
 
-def results_json(scores, layout, toks, notes) -> dict:
+def results_json(scores, layout, toks, notes, splits=None) -> dict:
     return {
         "tokenisers": [t.id for t in toks],
         "not_measured": notes,
@@ -465,6 +515,7 @@ def results_json(scores, layout, toks, notes) -> dict:
             for s in scores
         ],
         "layout": layout,
+        "line_start_splits": splits or {},
         "problems": problems(scores),
     }
 
@@ -475,10 +526,11 @@ def run_score(cands, toks, notes, check, json_path):
         raise SetupError("no tokenisers loaded: " + ("; ".join(notes) or "panel is empty"))
     scores = score_items(cands, toks)
     layout = score_layout(cands, toks)
-    sys.stdout.write(report(scores, layout, toks, notes))
+    splits = line_start_splits(cands, toks)
+    sys.stdout.write(report(scores, layout, toks, notes, splits))
     if json_path:
         Path(json_path).write_text(
-            json.dumps(results_json(scores, layout, toks, notes), indent=2) + "\n",
+            json.dumps(results_json(scores, layout, toks, notes, splits), indent=2) + "\n",
             "utf-8",
             newline="\n",
         )

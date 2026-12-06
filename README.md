@@ -33,7 +33,7 @@ It prints one line per check and a summary, and exits non-zero if anything faile
 
 tokcost compares candidate names against a panel of tokenisers from the main model families (OpenAI, Llama, Qwen, Mistral, Gemma, DeepSeek). The panel is in `tools/tokcost/panel.toml` and the things being measured are in `tools/tokcost/candidates.toml`. Edit either one to try other ideas.
 
-`fetch` is the only step that goes online. It downloads the tokeniser files (a few MB each) into `tools/tokcost/.cache/`, which isn't committed, and writes `panel.lock.json` with the exact revision and hash of each one. After that, `score` and `show` run offline and check the files against the lock first.
+`fetch` is the only step that goes online. It downloads the tokeniser files into `tools/tokcost/.cache/`, which isn't committed. The five ungated ones came to about 28 MB in all, 2–9 MB each. It also writes `panel.lock.json` with the exact revision and hash of each one. That file is committed, so everyone measures against the same files. After that, `score` and `show` run offline and check the files against the lock first.
 
 Some of the Hugging Face repos are gated (Llama and Gemma at least). To include those you have to accept the model's licence on its Hugging Face page and log in with `hf auth login`. Anything it can't get is skipped with a message, and the rest still works.
 

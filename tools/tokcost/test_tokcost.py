@@ -126,6 +126,29 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(tokcost.SetupError, "exactly once"):
             tokcost.load_candidates(p)
 
+    def test_entry_contexts_must_exist(self):
+        p = self.write(
+            '[contexts.names]\na = "{}"\n[contexts.keywords]\nline = "{}"\n'
+            '[contexts.operators]\na = "{}"\n'
+            '[[keywords]]\ncandidate = "ret"\ncontexts = ["line", "nowhere"]\n'
+        )
+        with self.assertRaisesRegex(tokcost.SetupError, "unknown contexts.*nowhere"):
+            tokcost.load_candidates(p)
+
+    def test_entry_contexts_cannot_be_empty(self):
+        p = self.write(
+            '[contexts.names]\na = "{}"\n[contexts.keywords]\nline = "{}"\n'
+            '[contexts.operators]\na = "{}"\n'
+            '[[keywords]]\ncandidate = "ret"\ncontexts = []\n'
+        )
+        with self.assertRaisesRegex(tokcost.SetupError, "unknown contexts"):
+            tokcost.load_candidates(p)
+
+    def test_repo_keywords_all_say_where_they_appear(self):
+        c = tokcost.load_candidates(HERE / "candidates.toml")
+        missing = [i.candidate for i in c.items if i.kind == "keywords" and not i.contexts]
+        self.assertEqual(missing, [])
+
     def test_panel_rejects_unknown_kind(self):
         p = self.write('[[tokeniser]]\nid = "x"\nkind = "sentencepiece"\n')
         with self.assertRaisesRegex(tokcost.SetupError, "kind must be"):
@@ -219,6 +242,32 @@ class ScoreTests(unittest.TestCase):
         alts = tokcost.cheaper_alternatives(scores)
         self.assertEqual(len(alts), 1)
         self.assertIn("`len`", alts[0])
+
+    def test_item_contexts_limit_where_it_is_measured(self):
+        c = candidates(items=[tokcost.Item("names", "count", "length", contexts=["import"])])
+        (score,) = tokcost.score_items(c, self.toks)
+        self.assertEqual(set(score.costs["three"]), {"import"})
+
+    def test_tab_that_swallows_word_start_is_reported(self):
+        class TabGlue(FakeTokeniser):
+            def __init__(self):
+                super().__init__("glue")
+                self._re = re.compile(r"\t\w{0,2}|\s*(?:\w{1,3}|[^\w\s])")
+
+        splits = tokcost.line_start_splits(candidates(), [TabGlue()])
+        # Only the keyword "ret" can start a line in the test candidates.
+        self.assertEqual(splits["tab"]["glue"], ["ret"])
+        self.assertEqual(splits["four"]["glue"], [])
+        text = tokcost.report([], {}, [TabGlue()], [], splits)
+        self.assertIn("tab splits: `ret`", text)
+
+    def test_starts_lines_follows_item_contexts(self):
+        c = candidates()
+        c.contexts["keywords"]["top"] = "{} x"
+        self.assertTrue(tokcost.starts_lines(tokcost.Item("keywords", "r", "ret"), c))
+        self.assertFalse(
+            tokcost.starts_lines(tokcost.Item("keywords", "s", "spec", contexts=["top"]), c)
+        )
 
     def test_layout_counts_whole_sample(self):
         layout = tokcost.score_layout(candidates(), self.toks)

@@ -5,9 +5,11 @@
 # mostly the words other languages use, which is also the list of near
 # misses the compiler should recognise (language.md section 5.5).
 #
-# Every item is measured in each context of its kind. `{}` marks where the
-# item goes. The cost is the number of tokens overlapping the item, and the
-# report shows the worst case over the contexts.
+# Every item is measured in each context of its kind, or only in the ones
+# its `contexts` list names, so a keyword is only measured where it can
+# actually appear. `{}` marks where the item goes. The cost is the number of
+# tokens overlapping the item, and the report shows the worst case over the
+# contexts measured.
 #
 # Source the candidates from vision/language.md section 5.5 and the keyword
 # list in 5.2. These are candidates for the study, not decisions.
@@ -23,7 +25,7 @@ contract = "  post {}(r) == n"
 line_start = "  {} x"
 mid_line = "  x := a {} b"
 after_brace = "  } {} {"
-file_start = "{} orders"
+top_level = "{} orders"   # column 0: a top-level declaration
 
 [contexts.operators]
 spaced = "  x {} y"
@@ -154,166 +156,216 @@ alternatives = ["strip"]
 
 [[keywords]]
 candidate = "spec"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "impl"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "use"
 alternatives = ["import"]
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "grant"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "type"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "valid"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "it"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "with"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "opaque"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "once"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "cap"
 alternatives = ["capability"]
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "model"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "kernel"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "var"
 alternatives = ["let", "mut"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "if"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "else"
+contexts = ["after_brace"]
 
 [[keywords]]
 candidate = "while"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "for"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "in"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "each"
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "case"
 alternatives = ["match", "switch"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "ret"
 alternatives = ["return"]
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "break"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "next"
 alternatives = ["continue"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "try"
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "atomic"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "and"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "or"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "not"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "all"
 alternatives = ["forall"]
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "any"
 alternatives = ["exists"]
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "is"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "pre"
 alternatives = ["requires"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "post"
 alternatives = ["ensures"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "changes"
 alternatives = ["modifies"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "emits"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "inv"
 alternatives = ["invariant"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "measure"
 alternatives = ["decreases"]
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "example"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "lemma"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "ghost"
+contexts = ["top_level", "line_start"]
 
 [[keywords]]
 candidate = "assert"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "by"
+contexts = ["mid_line"]
 
 [[keywords]]
 candidate = "check"
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "test"
+contexts = ["top_level"]
 
 [[keywords]]
 candidate = "par"
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "scope"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "spawn"
+contexts = ["line_start"]
 
 [[keywords]]
 candidate = "shared"
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "group"
+contexts = ["line_start", "mid_line"]
 
 # --- Operators ----------------------------------------------------------------
 # Unicode alternatives are here to show what they'd cost, not as proposals.
