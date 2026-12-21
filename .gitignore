@@ -9,3 +9,8 @@ tools/tokcost/.cache/
 tools/stage0/.runs/
 __pycache__/
 .venv/
+
+# Local API credentials
+.env
+.env.*
+!.env.example
