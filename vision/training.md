@@ -1,6 +1,6 @@
 # DAJ: training a local model
 
-Status: draft vision, December 2026. Nothing here is implemented yet.
+Status: draft vision, December 2026. The Stage 0 evaluation kit is available. Training and formal verification are future work.
 
 This document describes how to teach DAJ to a local model: a LoRA adapter on
 an open-weight model, trained on one consumer GPU from data that the DAJ
@@ -176,6 +176,18 @@ and a distribution are installed, everything else runs as a normal user.
 
 ## 7. Evaluation
 
+Start with the [Stage 0 kit](../tools/stage0/README.md) before training.
+Run the same base model with each card, a fresh conversation per attempt
+and fixed budgets. Record the model revision, quantisation, context,
+hardware, decoding settings and kit fingerprint. Compare provisional
+first answers, disagreements and cost including failures. A repair task
+here is a single answer to a supplied faulty program. It doesn't measure
+an interactive repair session.
+
+The 40 public development tasks, practice submissions and answer keys
+stay out of training. Use separate unseen tasks for adapter evaluation.
+Never turn a Stage 0 reader's pass into a verified training label.
+
 Every adapter is scored on the held-out tasks against the same baselines:
 
 |Setup|What it shows|
@@ -219,7 +231,7 @@ starting once there's something to check data with:
 
 |After|Training work|
 |-|-|
-|Phase 0: core spec and syntax study|No training yet. Measure names and notation. Prepare the Rust-style card and the original baseline for the same base models.|
+|Phase 0: core spec and syntax study|No training yet. Run paired source trials with the two Stage 0 cards. Reserve claims about verified completion for phase 2.|
 |Phase 1: front end and interpreter|Data that type-checks and passes its examples. A first small adapter for syntax and names, plus notation experiments with paired adapters on re-rendered data.|
 |Phase 2: verifier|Verified data and verifier-driven repair pairs. The main adapter. The sorting repair trials rerun with it.|
 |Phase 3 onwards|Programs that run under the host, platform libraries, tool-use transcripts. Expert iteration, then reinforcement learning.|

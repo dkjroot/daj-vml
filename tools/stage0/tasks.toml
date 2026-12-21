@@ -1,0 +1,463 @@
+[max]
+kind = "write"
+level = "easy"
+rules = "R3"
+ask = "Return the greater value."
+source = '''
+fn greater(a: i32, b: i32) -> r: i32
+  post r >= a and r >= b
+  post r == a or r == b'''
+
+[between]
+kind = "write"
+level = "easy"
+rules = "R3"
+ask = "Decide inclusive membership, even for reversed bounds."
+source = '''
+fn inside(x: u32, lo: u32, hi: u32) -> r: bool
+  post r == (lo <= x and x <= hi)'''
+
+[mid]
+kind = "write"
+level = "medium"
+rules = "R3"
+ask = "Compute the lower midpoint."
+source = '''
+fn mid(lo: u32, hi: u32) -> r: u32
+  pre lo <= hi
+  post r == (lo + hi) / 2'''
+
+[percent]
+kind = "write"
+level = "medium"
+rules = "R4 R5"
+ask = "Validate a percentage."
+source = '''
+type Percent = u32 valid it <= 100
+type Problem = range
+fn percent(x: u32) -> r: Percent ! Problem
+  post r is ok(v) => u32(v) == x
+  post r is err(range) => x > 100'''
+
+[divide]
+kind = "write"
+level = "easy"
+rules = "R3 R5"
+ask = "Divide or signal absence."
+source = '''
+fn divide(x: u32, d: u32) -> r: ?u32
+  post r is none => d == 0
+  post r is some(q) => d != 0 and q == x / d'''
+
+[swap]
+kind = "write"
+level = "easy"
+rules = "R4"
+ask = "Swap the two fields."
+source = '''
+type Pair = {x: i32, y: i32} valid true
+fn swap(p: Pair) -> r: Pair
+  post r.x == p.y and r.y == p.x'''
+
+[first]
+kind = "write"
+level = "medium"
+rules = "R4 R5"
+ask = "Return the first element if present."
+source = '''
+fn head[n](xs: [n]i32) -> r: ?i32
+  post r is none => n == 0
+  post r is some(v) => n > 0 and v == xs[0]'''
+
+[maximum]
+kind = "write"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Find a maximum with a while loop."
+source = '''
+fn maximum[n](xs: [n]i32) -> r: i32
+  pre n > 0
+  post contains(xs, r)
+  post all j in 0..n: xs[j] <= r'''
+
+[search]
+kind = "write"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Implement binary search with a shrinking half-open interval. Any match suffices."
+source = '''
+fn find[n](xs: [n]i32, key: i32) -> r: ?u32
+  pre sorted(xs)
+  post r is some(i) => i < n and xs[i] == key
+  post r is none => not contains(xs, key)'''
+
+[clamp]
+kind = "spec"
+level = "medium"
+rules = "R3 R6"
+ask = "Write the exact postconditions for clipping x to the inclusive interval [lo, hi]. Bounds are ordered by the given precondition."
+source = '''
+fn clip(x: i32, lo: i32, hi: i32) -> r: i32
+  pre lo <= hi'''
+
+[locate]
+kind = "spec"
+level = "hard"
+rules = "R4 R5 R6"
+ask = "Specify the earliest matching index in an unsorted array, or none when absent."
+source = "fn locate[n](xs: [n]i32, x: i32) -> r: ?u32"
+
+[sorting]
+kind = "spec"
+level = "hard"
+rules = "R4 R6"
+ask = "Specify a nondecreasing permutation of the input."
+source = "fn sort[n](xs: [n]i32) -> r: [n]i32"
+
+[safeadd]
+kind = "spec"
+level = "medium"
+rules = "R3 R5 R6"
+ask = "Specify exact unsigned addition or none precisely on overflow."
+source = "fn add(a: u32, b: u32) -> r: ?u32"
+
+[reverse]
+kind = "spec"
+level = "medium"
+rules = "R4 R6"
+ask = "Specify reversal at every position."
+source = "fn reverse[n](xs: [n]i32) -> r: [n]i32"
+
+[absence]
+kind = "explain"
+level = "easy"
+rules = "R5 R6"
+ask = "Explain the allowed results for [4,4] with x=4 and with x=7. Does the spec require a match to be reported?"
+source = '''
+fn seek[n](xs: [n]i32, x: i32) -> r: ?u32
+  post r is some(i) => i < n and xs[i] == x'''
+
+[bounds]
+kind = "explain"
+level = "medium"
+rules = "R3 R4 R6"
+ask = "Explain why the contract is safe and state the result for n=0."
+source = '''
+fn agrees[n](xs: [n]u32, i: u32) -> r: bool
+  post r == (i < n and xs[i] == i)'''
+
+[propagate]
+kind = "explain"
+level = "medium"
+rules = "R5"
+ask = "Explain both failure paths and the success value."
+source = '''
+type Issue = lost | busy
+fn forward(x: u32 ! Issue) -> r: u32 ! Issue {
+  let v = try x;
+  ok(v / 2)
+}'''
+
+[copies]
+kind = "explain"
+level = "easy"
+rules = "R2 R4"
+ask = "Give the result for [3,5] and explain whether the input changes."
+source = '''
+fn read(xs: [2]u32) -> r: u32 {
+  let mut ys = xs;
+  ys[0] = 9;
+  xs[0] + ys[0]
+}'''
+
+[sorted]
+kind = "audit"
+level = "medium"
+rules = "R6"
+ask = "Does this guarantee a sorted permutation? Give a counterexample and the missing condition."
+source = '''
+fn sort[n](xs: [n]u32) -> r: [n]u32
+  post sorted(r)
+  post all i in 0..n: contains(r, xs[i])'''
+
+[empty]
+kind = "audit"
+level = "medium"
+rules = "R4 R6"
+ask = "Can a total implementation satisfy the contract? Give a witness and a repair that admits empty input."
+source = '''
+fn pick[n](xs: [n]i32) -> r: i32
+  post contains(xs, r)'''
+
+[mean]
+kind = "audit"
+level = "hard"
+rules = "R3 R6"
+ask = "Does the implementation meet this contract on every input? Give a counterexample and a safe expression."
+source = '''
+fn half(a: u32, b: u32) -> r: u32
+  post r == (a + b) / 2
+{
+  (a + b) / 2
+}'''
+
+[duplicates]
+kind = "audit"
+level = "medium"
+rules = "R4 R6"
+ask = "Does this guarantee the first index? Justify and describe the smallest missing guarantee."
+source = '''
+fn find[n](xs: [n]u32, k: u32) -> r: ?u32
+  post r is none => not contains(xs, k)
+  post r is some(i) => i < n and xs[i] == k'''
+
+[last]
+kind = "repair"
+level = "easy"
+rules = "R3 R4"
+ask = "Repair the body to return the last element."
+source = '''
+fn last[n](xs: [n]u32) -> r: u32
+  pre n > 0
+  post r == xs[n - 1]
+{
+  xs[n]
+}'''
+
+[zero]
+kind = "repair"
+level = "medium"
+rules = "R5"
+ask = "Repair the body. Neither error can be dropped or conflated."
+source = '''
+type Issue = lost | busy
+fn rescue(x: u32 ! Issue) -> r: u32 ! Issue
+  post x is ok(v) => r == ok(v)
+  post x is err(lost) => r == ok(0)
+  post x is err(busy) => r == err(busy)
+{
+  match x {
+    ok(v) => ok(v),
+    err(lost) => ok(0),
+  }
+}'''
+
+[limit]
+kind = "repair"
+level = "medium"
+rules = "R3 R5"
+ask = "Repair the body to avoid arithmetic failure and return absence at the upper limit."
+source = '''
+fn inc(x: u32) -> r: ?u32
+  post r is some(y) => y == x + 1
+  post r is none => x == 4294967295
+{
+  let y = x + 1;
+  if x == 4294967295 { none } else { some(y) }
+}'''
+
+[progress]
+kind = "repair"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Repair this linear search. Keep a while loop."
+source = '''
+fn has[n](xs: [n]i32, k: i32) -> r: bool
+  post r == contains(xs, k)
+{
+  let mut i: u32 = 0;
+  while i <= n
+    inv i <= n
+    inv all j in 0..i: xs[j] != k
+    measure n - i
+  {
+    if xs[i] == k { return true; }
+    i = i + 1;
+  }
+  false
+}'''
+
+[prefix]
+kind = "repair"
+level = "hard"
+rules = "R3 R4 R5"
+ask = "Repair a one-byte length-prefixed decoder. Return the first payload byte only when the entire declared nonempty payload fits. Extra bytes are allowed."
+source = '''
+fn decode[n](xs: [n]u8) -> r: ?u8
+  post r is some(v) => n >= 2 and xs[0] > 0 and u32(xs[0]) < n and v == xs[1]
+  post r is none => n == 0 or xs[0] == 0 or u32(xs[0]) >= n
+{
+  if u32(xs[0]) <= n { some(xs[1]) } else { none }
+}'''
+
+[clear]
+kind = "proof"
+level = "medium"
+rules = "R4 R7"
+ask = "Supply the missing clauses."
+source = '''
+fn clear[n](xs: [n]u32) -> r: [n]u32
+  post all j in 0..n: r[j] == 0
+{
+  let mut ys = xs;
+  let mut i: u32 = 0;
+  while i < n
+    <gap>
+  {
+    ys[i] = 0;
+    i = i + 1;
+  }
+  ys
+}'''
+
+[backwards]
+kind = "proof"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Supply the missing clauses."
+source = '''
+fn reverse[n](xs: [n]i32) -> r: [n]i32
+  post all j in 0..n: r[j] == xs[n - 1 - j]
+{
+  let mut ys = xs;
+  let mut i: u32 = 0;
+  while i < n
+    <gap>
+  {
+    ys[i] = xs[n - 1 - i];
+    i = i + 1;
+  }
+  ys
+}'''
+
+[count]
+kind = "proof"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Supply clauses. In this task hits(xs,k,i) is a logic-only count of k at positions strictly below i, defined for i <= n."
+source = '''
+fn tally[n](xs: [n]i32, k: i32) -> r: u32
+  post r == count(xs, k)
+{
+  let mut i: u32 = 0;
+  let mut c: u32 = 0;
+  while i < n
+    <gap>
+  {
+    if xs[i] == k { c = c + 1; }
+    i = i + 1;
+  }
+  c
+}'''
+
+[lower]
+kind = "proof"
+level = "hard"
+rules = "R3 R4 R7"
+ask = "Supply clauses for this lower bound search."
+source = '''
+fn lower[n](xs: [n]u32, k: u32) -> r: u32
+  pre sorted(xs)
+  post r <= n
+  post all j in 0..r: xs[j] < k
+  post all j in r..n: xs[j] >= k
+{
+  let mut lo: u32 = 0;
+  let mut hi = n;
+  while lo < hi
+    <gap>
+  {
+    let mid = lo + ((hi - lo) / 2);
+    if xs[mid] < k { lo = mid + 1; } else { hi = mid; }
+  }
+  lo
+}'''
+
+[member]
+kind = "reuse"
+level = "easy"
+rules = "R5 R8"
+ask = "Use catalogue v1. seek(xs,k) returns ?u32, some matching index if present, otherwise none. present(xs,k) requires sorted input and returns bool membership."
+source = '''
+fn member[n](xs: [n]i32, k: i32) -> r: bool
+  post r == contains(xs, k)'''
+
+[earliest]
+kind = "reuse"
+level = "hard"
+rules = "R4 R5 R8"
+ask = "Catalogue v1 for sorted arrays. find(xs,k) returns any matching index or none. lower(xs,k) returns the first index with value >= k or n. Compose the earliest exact match."
+source = '''
+fn earliest[n](xs: [n]i32, k: i32) -> r: ?u32
+  pre sorted(xs)
+  post r is none => not contains(xs, k)
+  post r is some(i) => i < n and xs[i] == k and (all j in 0..i: xs[j] != k)'''
+
+[order]
+kind = "reuse"
+level = "medium"
+rules = "R4 R8"
+ask = "Catalogue v1. arrange(xs) returns a sorted permutation, unique(xs) returns a bool indicating whether there are no repeats, flip(xs) reverses positions. Return a descending permutation."
+source = '''
+fn descending[n](xs: [n]i32) -> r: [n]i32
+  post all j in 1..n: r[j - 1] >= r[j]
+  post all i in 0..n: count(r, xs[i]) == count(xs, xs[i])'''
+
+[fetch]
+kind = "reuse"
+level = "medium"
+rules = "R5 R8"
+ask = "Catalogue v1. read(id) returns u32 ! Issue. On success it yields a raw code. normalize(x) returns the canonical u32 for any raw code. Forward errors unchanged. In postconditions raw(id) is the logic model of read."
+source = '''
+type Issue = lost | busy
+fn fetch(id: u32) -> r: u32 ! Issue
+  post raw(id) is ok(v) => r == ok(normalize(v))
+  post raw(id) is err(lost) => r == err(lost)
+  post raw(id) is err(busy) => r == err(busy)'''
+
+[insert]
+kind = "reuse"
+level = "hard"
+rules = "R4 R7 R8"
+ask = "Use insertion sort. Catalogue v1. insert(ys,i) requires i<n and a sorted prefix of length i. Returns a permutation with its first i+1 entries sorted. ordered(a,k) means the first k entries are sorted (k <= n), same(a,b) means a permutation, both logic only."
+source = '''
+fn insertion[n](xs: [n]i32) -> r: [n]i32
+  post ordered(r, n)
+  post same(r, xs)'''
+
+[mask]
+kind = "parallel"
+level = "easy"
+rules = "R9"
+ask = "Use a required parallel map to mark values above t."
+source = '''
+fn mask[n](xs: [n]u32, t: u32) -> r: [n]bool
+  post all j in 0..n: r[j] == (xs[j] > t)'''
+
+[zip]
+kind = "parallel"
+level = "medium"
+rules = "R3 R9"
+ask = "Use a required parallel zipped map to compute absolute differences."
+source = '''
+fn difference[n](xs: [n]u32, ys: [n]u32) -> r: [n]u32
+  post all j in 0..n: (xs[j] >= ys[j] => r[j] == xs[j] - ys[j]) and (xs[j] < ys[j] => r[j] == ys[j] - xs[j])'''
+
+[mirror]
+kind = "parallel"
+level = "medium"
+rules = "R3 R4 R9"
+ask = "Use required parallel index generation to reverse the input."
+source = '''
+fn mirror[n](xs: [n]i32) -> r: [n]i32
+  post all j in 0..n: r[j] == xs[n - 1 - j]'''
+
+[hist]
+kind = "parallel"
+level = "hard"
+rules = "R3 R4 R9"
+ask = "Give the kernel body. Output h is explicitly zeroed. For logic only, bins(xs,j) counts bytes whose widened value equals j."
+source = '''
+kernel histogram[n](xs: [n]u8) -> h: [256]u32
+  each i in 0..n
+  post all j in 0..256: h[j] == bins(xs,j)'''

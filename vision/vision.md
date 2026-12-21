@@ -1,6 +1,6 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. Nothing here is implemented yet.
+Status: draft vision, December 2026. The Stage 0 kit runs today. The DAJ compiler and verifier are still proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -184,9 +184,27 @@ when a whole class of promises can't otherwise be expressed or checked.**
 Each phase ends with something measurable. Language work comes first;
 platform work builds on it.
 
-**First demonstration: a local model takes a spec through proof repair.**
+**Stage 0 is ready for a source-only trial.** The [evaluation kit](../tools/stage0/README.md)
+lets us ask a model for DAJ before we have a compiler. Its frozen subset
+and 40 tasks cover writing and repairing code, writing and reading specs,
+finding weak promises, filling proof gaps, reusing components and describing
+parallel work in code. Rust-style DAJ leads. The original notation is the
+paired comparison.
+
+Calibrate the examiner on separate practice answers first. Each blind
+packet carries the actual card, question, submission, scoring rules,
+reference answer and boundary cases. Ask for a second reading in a fresh
+context. Preserve disagreement and uncertainty. A reader can miss a bug
+or reject a valid proof. No Stage 0 result counts as a successful type
+check, test or verification.
+
+Keep the raw attempts. When a later tool supports a task, check the same
+answer again against the frozen contract. Record conflicts with the
+original judgement in both directions. Keep unsupported cases separate.
+
+**First verifier demonstration: a local model takes a spec through proof repair.**
 Use capable models while developing the parser, interpreter, verifier and
-diagnostics. Before evaluating a local model, establish on known cases that
+diagnostics. Before scoring verified repairs, establish on known cases that
 the toolchain can check a standalone spec, identify a failed proof
 obligation and accept a sound repair. This needs only the subset exercised
 by the module.
@@ -222,9 +240,10 @@ patch code is grounds to rethink the design.
    operational semantics. Start with Rust-style DAJ and compare it with
    the original notation on generation, repair and edit tasks, counting tokens
    across tokenisers. Measure the core naming table the same way
-   (language.md section 5.5). Draft the reference card and paired text
-   and structured edit tasks. *Exit: both spellings of the trial programs
-   mapped to the same Core, with each card within budget.*
+   (language.md section 5.5). Extend the Stage 0 card to the full trial
+   grammar and define paired text and structured edit tasks. *Exit: both
+   spellings of the trial programs mapped to the same Core, with each card
+   within budget.*
 1. **Front end, interpreter and tests.** Parser, name resolution, type,
    plane, ownership and capability checks, layout normalisation, structured
    diagnostics, Core interpreter running `example` clauses and `test`

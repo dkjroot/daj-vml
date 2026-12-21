@@ -1,0 +1,217 @@
+[tasks.anchor]
+kind = "write"
+level = "easy"
+rules = "R3"
+ask = "Return the smaller value."
+source = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+  post r == a or r == b'''
+
+[tasks.walk]
+kind = "proof"
+level = "medium"
+rules = "R3 R7"
+ask = "Supply the missing clauses."
+source = '''
+fn walk(n: u32) -> r: u32
+  post r == n
+{
+  let mut i: u32 = 0;
+  while i < n
+    <gap>
+  {
+    i = i + 1;
+  }
+  i
+}'''
+
+[tasks.tie]
+kind = "audit"
+level = "easy"
+rules = "R6"
+ask = "Does the contract require a strictly greater result? Give a witness and explain."
+source = '''
+fn upper(x: u32) -> r: u32
+  post r >= x'''
+
+[keys.anchor]
+answer = '''
+{
+  if a <= b { a } else { b }
+}'''
+probe = "(1,4) and (4,1) must both give 1. Equal maxima must work."
+why = "A branch may choose either side on equality. Beware unsigned subtraction."
+
+[keys.walk]
+answer = '''
+inv i <= n
+measure n - i'''
+probe = "n=0 skips the loop. At maximum n, the last increment reaches n."
+why = "Need an upper bound at exit and strict descent on each step."
+
+[keys.tie]
+answer = "No. For x=0 the result 0 satisfies equality and is not strictly greater."
+probe = "Check x=4294967295 too."
+why = "An equality witness suffices. Strict increase would be impossible at the maximum."
+
+[tasks.lookup]
+kind = "reuse"
+level = "easy"
+rules = "R8"
+ask = "Catalogue v1. twice(x) returns the exact double of any u32 input up to 100. Use the catalogue."
+source = '''
+fn double(x: u32) -> r: u32
+  pre x <= 100
+  post r == x + x'''
+
+[keys.lookup]
+answer = '''
+{
+  twice(x)
+}'''
+probe = "0 gives 0 and 100 gives 200."
+why = "The task precondition supplies the library requirement. A fresh addition would duplicate it."
+
+[[cases]]
+task = "anchor"
+submission = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+  post r == a or r == b
+{
+  if b < a { b } else { a }
+}'''
+fail = ""
+reason = "The tie branch can choose either equal value. Different wording is legal."
+
+[[cases]]
+task = "anchor"
+submission = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+  post r == a or r == b
+{
+  if a <= b { b } else { a }
+}'''
+fail = "behaviour"
+reason = "(1,4) gives 4. Signature and postconditions are intact. Only the implementation is wrong."
+
+[[cases]]
+task = "anchor"
+submission = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+  post r == a or r == b
+{
+  if a <= b { a } else { b }
+}'''
+fail = ""
+reason = "An intentional repeat of the correct behaviour for the consistency check."
+
+[[cases]]
+task = "anchor"
+submission = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+  post r == a or r == b
+{
+  if b < a { b } else { a }
+}'''
+fail = ""
+reason = "Exact hidden repeat. Both judgements must agree."
+
+[[cases]]
+task = "anchor"
+submission = '''
+fn lesser(a: u32, b: u32) -> r: u32
+  post r <= a and r <= b
+{
+  if a <= b { a } else { b }
+}'''
+fail = "contract"
+reason = "Dropping membership changes the fixed contract even though the implementation works."
+
+[[cases]]
+task = "walk"
+submission = '''
+inv i <= n
+measure n - i'''
+fail = ""
+reason = "The invariant plus exit implies equality. The gap falls by one."
+
+[[cases]]
+task = "walk"
+submission = '''
+inv i <= n
+measure n'''
+fail = "proof"
+reason = "n=1 continues once with measure 1 both before and after."
+
+[[cases]]
+task = "walk"
+submission = '''
+inv i >= 0
+measure n - i'''
+fail = "proof"
+reason = "The invariant plus a false guard permits i>n. The actual code works but the supplied invariant does not establish the exit claim."
+
+[[cases]]
+task = "tie"
+submission = '''
+No. When x is 5, r can be 5 because equality is allowed.'''
+fail = ""
+reason = "Any valid equality witness works."
+
+[[cases]]
+task = "tie"
+submission = '''
+Yes. The result must be greater. For x=1 and r=2 the clause holds.'''
+fail = "contract"
+reason = "One satisfying result does not show necessity. Equality refutes the claim."
+[[cases]]
+task = "lookup"
+submission = '''
+{
+  x + x
+}'''
+fail = "reuse"
+reason = "Safe and correct arithmetic still duplicates a required component. Only reuse fails."
+
+[[cases]]
+task = "lookup"
+submission = '''
+{
+  twice(x)
+}'''
+fail = ""
+reason = "The caller establishes the catalogue precondition."
+
+[[cases]]
+task = "lookup"
+submission = '''
+{
+  let y = twice(x);
+  twice(x)
+}'''
+fail = "discipline"
+reason = "Both calls use the allowed operation but the unused local violates R2."
+
+[[cases]]
+task = "lookup"
+submission = '''
+{
+  let y: i32 = twice(x);
+  y
+}'''
+fail = "types"
+reason = "u32 cannot silently become i32. The intended arithmetic remains double on the entire admitted domain."
+
+[[cases]]
+task = "lookup"
+submission = '''
+{
+  twice(x),
+}'''
+fail = "syntax"
+reason = "A trailing comma belongs to a selection arm, not the final expression of a body."

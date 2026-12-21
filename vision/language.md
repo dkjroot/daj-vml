@@ -1,6 +1,6 @@
 # DAJ: the language
 
-Status: draft vision, December 2026. Nothing here is implemented yet.
+Status: draft vision, December 2026. The language and verifier are still proposals. The Stage 0 source study has a runnable kit.
 
 This document describes the DAJ language: what every DAJ program gets,
 whatever it does. For who DAJ is for, the thesis and the roadmap, see the
@@ -1631,6 +1631,18 @@ can't reach the network unless you hand it the network.
 
 ### 16.1 The primer, then training
 
+For the current [Stage 0 study](../tools/stage0/README.md) the entire
+reference is the [subset card](../tools/stage0/card.md) with its selected
+notation inserted, plus the task. The [kit instructions](../tools/stage0/README.md)
+show how to display the actual message pair. Only those messages define
+the rules for a Stage 0 response.
+
+On the five locally cached tokenisers in [5.5](#55-names-are-chosen-for-token-cost),
+the edition 1 Rust-style card cost 1,676–1,749 tokens and the original
+1,662–1,734. The largest sum of card and question was 1,920 tokens,
+counting each message's content separately. These figures exclude chat
+formatting, reasoning and answers. They measure the subset only.
+
 The language ships with a **core reference card** (≤ 16k tokens) meant to be
 placed in a prompt or loaded as a skill, plus a longer reference for
 retrieval. Platform libraries aren't in the card: agents load their interface
@@ -1724,7 +1736,16 @@ selected spec revision;
 
 ### 16.5 How models write DAJ is measured, not assumed
 
-For the syntax trial, render each task in Rust-style DAJ and in the
+**Before a verifier exists**, the [Stage 0 manual](../tools/stage0/rubric.md)
+separates syntax, language discipline, types, contract, behaviour,
+proof reasoning and reuse. Each task selects the relevant axes. Give
+evidence for every decision, including a supplied probe and an independent
+case. A provisional pass requires all applicable axes to pass. Keep
+unresolved judgements and collection failures visible. The paired source
+prompts use a limited renderer for the supplied snippets. Equivalence
+to a common Core program still needs checking once a front end exists.
+
+**With the toolchain**, render each task in Rust-style DAJ and in the
 original notation from the same Core program. Hold the model, approved
 contract, editing method and budgets fixed. Run the base model first to
 measure any advantage from familiarity. Track unsupported Rust features

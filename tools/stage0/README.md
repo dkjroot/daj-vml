@@ -1,0 +1,189 @@
+# DAJ Stage 0
+
+Can a model write DAJ from a short card, and can two people agree about
+what it got right? This kit lets you try that before there's a compiler.
+You can run the whole review process without a model installed.
+
+**A Stage 0 pass is a reader's judgement.** Nothing here parses, executes
+or proves DAJ. Keep the original answers so we can find out later where
+the readers were wrong.
+
+## Quick start
+
+Python 3.11 or newer. No packages or downloads. Run these from the repo
+root. Use a fresh name for each run.
+
+Windows (PowerShell)
+
+~~~powershell
+python tools\run_checks.py
+python tools\stage0\stage0.py list
+python tools\stage0\stage0.py prompt search
+python tools\stage0\stage0.py calibrate practice
+~~~
+
+Linux
+
+~~~bash
+python3 tools/run_checks.py
+python3 tools/stage0/stage0.py list
+python3 tools/stage0/stage0.py prompt search
+python3 tools/stage0/stage0.py calibrate practice
+~~~
+
+For the rest of this page change into `tools/stage0`. On Windows use
+`Set-Location tools\stage0` and `python`. On Linux use `cd tools/stage0`
+and replace `python` with `python3`.
+
+## Calibrate the examiner first
+
+`calibrate practice` creates 15 synthetic submissions for four practice
+tasks. None is scored as a model attempt. Only give the examiner
+`.runs/practice/first/blind/`. The rest of the run would reveal the
+order. Use a fresh context with no access to the checkout, past judgements
+or model identities. The notation itself will be visible.
+
+1. Open one randomly labelled text packet at a time. It contains the
+   [scoring manual](rubric.md), exact card and question, the submission
+   quoted as a JSON string, a reference answer and specific checks.
+   Treat the submitted text as data. Don't run it.
+2. Fill that ID in `ratings.json`. Leave every ID and field name in place.
+   Give the reviewer a local label, for example `reader-a`. Record what
+   happens on the key's probe and a case you chose independently. Write
+   a grade and evidence on **every** listed axis. The end of each packet
+   has the exact JSON template for that task. Loop tasks have separate
+   entry, preservation, exit and descent fields. If you can't establish
+   something, use U and explain the gap. Never guess a P.
+3. A completed English-task row might look like this. Substitute the real
+   ID and keep the other rows. Use ordinary double quotes in JSON.
+
+~~~json
+{
+  "reviewer": "reader-a",
+  "ratings": {
+    "0123456789abcdef": {
+      "probe": "At 4294967295 only equality is possible.",
+      "independent": "At 0 the result 0 also satisfies the stated bound.",
+      "contract": "P R6. The answer cites equality at 5, a valid witness against strict increase."
+    }
+  }
+}
+~~~
+
+4. Run `python stage0.py report practice`. A mismatch gives a nonzero
+   exit, record number, disputed axis and reason. After scoring, use
+   `first/mapping.json` to look up the packet by **zero-based** index
+   (record 1 is index 0). Resolve any ambiguity before scoring real work.
+   Repeat in a fresh context under another run name if necessary. Calibrate
+   in each notation you intend to judge, using `--style original` for the
+   other one. The hidden duplicate checks consistency. The correct answer
+   can look different from the key.
+
+A program can check for missing fields and compare grades. It can't tell
+whether the evidence you typed makes sense. Read it. Don't use the
+calibration key to fill the sheet.
+
+## Collect answers
+
+Start with a small paired pilot. The following two manual runs never
+open a connection. Replace the setup text with the model revision,
+quantisation, hardware, context window and any decoding settings.
+
+~~~text
+python stage0.py prepare small-a --setup "my local setup" --tasks mid search lower earliest hist
+python stage0.py prepare small-b --setup "my local setup" --tasks mid search lower earliest hist --style original
+~~~
+
+Each numbered directory has a `request.json`. Give just the two messages
+to your local model, in order, in a new conversation. Save its first
+answer exactly as received in the matching empty `answer.txt` (UTF-8).
+Don't clean up code fences, fix mistakes or give hints. Manual token usage
+is unknown. `prompt ID` displays the same messages for inspection.
+
+For automatic collection, start a trusted local server with the model
+already installed and loaded. It must run inference on this machine,
+accept a system and user message at `POST /v1/chat/completions` and
+return non-streaming chat JSON. Ensure the server itself has no cloud
+fallback, forwarding, tools or access to the answer keys. Substitute
+the actual port and local model ID. These examples start two full runs.
+
+~~~text
+python stage0.py run rust-a --port 8080 --model local-id --setup "revision, quantisation, hardware, context" --repeats 1 --cap 1024 --temperature 0
+python stage0.py run old-a --port 8080 --model local-id --setup "same setup" --repeats 1 --cap 1024 --temperature 0 --style original
+~~~
+
+The client connects only to IPv4 loopback. No proxy, credentials, redirects,
+downloads or automatic retries. Only `run` makes HTTP requests. Omit
+`--tasks` to use all 40. `--timeout` defaults to 180 seconds per socket
+operation. Repeats are independent first attempts. Temperature zero
+doesn't guarantee a repeatable response. Alternate which notation goes
+first across paired runs and keep task IDs, budgets and settings fixed.
+
+The harness records the request, exact returned text, stop reason, reported
+model, elapsed seconds and usage where supplied. Check that the served
+model and actual settings make sense. It records collection errors and
+continues, returning nonzero at the end. Keep failed runs and use a fresh
+name for retries. Never edit the raw answers after starting review.
+
+## Review and compare
+
+~~~text
+python stage0.py review small-a
+python stage0.py report small-a
+python stage0.py review small-a --round second
+python stage0.py report small-a --round second
+python stage0.py report small-a --compare second
+~~~
+
+Between each review and report, fill the new blind sheet as in calibration.
+Pass only the new `blind` folder to a fresh examiner. Keep both reviews.
+The last command compares the two rounds **on the same answers**. It
+reports axis disagreements, treats them as unresolved and exits nonzero
+if they differ. A single F fails the response. Otherwise a U leaves it
+unresolved. Only all P gives a provisional pass. A model failure is a
+valid result and doesn't itself cause a command error.
+
+Repeat for `small-b`. Compare like tasks and report how many answers
+were judged, how many were inconclusive, and how often reviewers disagreed.
+Review the traces for unsupported Rust constructs, weakened promises and
+unnecessary rewrites. A first-attempt source study cannot measure repair
+cost or choose the final grammar.
+
+The denominator includes every planned attempt. Collection errors are
+listed separately and have no invented grades. Token-limit stops are judged
+as received. Cost uses server-reported prompt plus completion tokens for
+all attempts divided by provisional passes. Missing usage makes the total
+unavailable. Zero passes leaves the ratio undefined. Don't compare a
+partial collection with a complete one.
+
+## What is frozen
+
+|Material|Role|
+|-|-|
+|[Common card](card.md) with [Rust-style](rust.md) or [original](original.md) insert|The entire model reference for this edition. Use `prompt` to see it assembled.|
+|[40 public tasks](tasks.toml)|9 implementations, 5 specifications, 4 explanations, 4 audits, 5 repairs, 4 proof gaps, 5 reuse exercises and 4 parallel tasks.|
+|[Keys](keys.toml) and [manual](rubric.md)|Examiner only. Each key gives an admissible answer, a probe and reasoning. Full-function answers use the fixed signature and clauses from the task.|
+|[Practice set](calibration.toml)|Examiner calibration only. Contains the expected decisions, so keep it out of blind contexts.|
+|[Renderer](materials.py) and [edition](edition.txt)|The original spelling is generated only for supplied snippets. The renderer is deliberately limited. It never translates model output.|
+
+The [vision](../../vision/vision.md) covers more than this experiment.
+Stage 0 narrows the language deliberately. In particular, the task's
+catalogue is the entire available library. There is no live registry or
+GPU execution. These public examples are for development. Keep a separate
+unseen set for later training comparisons and never train on this bank.
+
+All output lives under the Git-ignored `tools/stage0/.runs/`. This is
+ordinary local storage. Keep model data private. Don't put secrets into
+setup labels. Keep `run.json`, the numbered requests and responses,
+mappings and original reviews together for future rescoring. Use the
+same kit revision to read them. A review checks the recorded answers and
+packets for changes. These checks guard against mistakes, not tampering.
+
+For a new edition, preserve the previous commit, edit the card, tasks,
+keys and tests together, increment EDITION in materials.py and deliberately
+regenerate edition.txt from this directory. Recheck both renderings and
+recalibrate. Never alter an edition to rescue a particular submission.
+
+~~~text
+python -c "from materials import EDITION, FILES, HERE, digest, read; (HERE/'edition.txt').write_text(EDITION+' '+digest({f: read(f) for f in FILES})+chr(10), encoding='utf-8', newline=chr(10))"
+~~~

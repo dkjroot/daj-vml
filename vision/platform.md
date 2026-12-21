@@ -1,6 +1,6 @@
 # DAJ: the application platform
 
-Status: draft vision, December 2026. Nothing here is implemented yet.
+Status: draft vision, December 2026. The application platform is still a proposal.
 
 This document describes how whole applications are built on DAJ: the
 designer–LLM workflow, application architecture, UI, persistence, external
@@ -336,6 +336,13 @@ evidence for its observed case. An unproved mandatory access rule still
 blocks release whatever the tests say.
 
 ## 9. Module discovery and registration
+
+The [Stage 0 evaluation kit](../tools/stage0/README.md) tests the decision
+to reuse a component before there is a registry. Each reuse exercise
+supplies its entire catalogue. For instance, `earliest` distinguishes
+any matching position from the first match. A reader checks the chosen
+contract, caller obligations and the steps that close the gap. This
+cannot establish search quality, registration or enforcement at release.
 
 DAJ provides a module discovery service and a small discovery skill an LLM
 can load on demand. The skill searches by the task the agent needs to perform
