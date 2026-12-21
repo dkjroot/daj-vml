@@ -58,8 +58,10 @@ describe ─► draft spec ─► explain + decisions ─► preview ─► appr
    including the awkward cases: slow services, lost replies, restarts.
 5. **Approve.** `daj approve` records the spec revision the designer signed
    off.
-6. **Implement and verify.** The LLM writes `impl` modules and repairs them
-   until `daj verify` reports conformance to the approved revision.
+6. **Implement and verify.** Resolve each required component against the
+   library ([section 9](#9-module-discovery-and-registration)). The LLM
+   writes and repairs only the missing parts until `daj verify` reports
+   conformance to the approved revision.
 7. **Test and release.** End-to-end tests with simulated services cover what
    the spec only partly describes. The release report says what was proved,
    under which assumptions, and what was only tested.
@@ -343,25 +345,50 @@ capabilities and exact revision. The agent requests the full interface only
 for promising candidates. A search hit is a lead; the selected contract must
 satisfy the calling code's obligations.
 
-When a piece of work has a reusable contract, the skill guides the agent to
-search first:
+**Reuse is a release requirement.** Every component a release uses must
+resolve to a registered revision, including components private to the
+application. The unit of reuse is a behaviour with a contract another
+caller can rely on. Local steps within a proof can stay together.
 
-1. **Reuse.** Import a verified module directly if its contract suffices.
-2. **Compose.** Otherwise prefer a composition of existing verified modules
-   that meets the full requested contract, verified as a module in its own
-   right. Sorting keys before passing them to a duplicate checker can
-   establish its sorted-input precondition; if the result must identify the
-   first duplicate in the *original* input, the composition must also prove
-   it reports the right original position.
-3. **Write.** If composition can't meet the full contract, write and verify a
-   new implementation against it.
+1. **Reuse.** Start with the required contract. Check the local index for
+   that contract and search for other candidates that could satisfy it.
+   The caller must establish the candidate's preconditions. Every outcome
+   it allows must meet the caller's requirements, including errors, changes,
+   capabilities and where the code can run. If a verified match exists,
+   import its exact revision.
+2. **Compose.** If there is a gap, use existing parts to close it. Verify
+   the composition against its own contract, register it and import it.
+   The next caller can use that contract without opening the parts.
+3. **Extend the library.** Write new code only for the remaining behaviour.
+   Record the gap, verify the new component and register it before its
+   first use. A genuinely different implementation of the same operation
+   belongs under the existing contract. For instance, a GPU implementation
+   can serve a deployment the host-only version can't.
 
-In either of the last two cases, register the verified module's interface and
-revision in the configured registry and import that revision as its first
-consumer. Application-specific code stays with the application. Local
-discovery and registration must work offline. Publishing private modules or
-sending project context to an external service requires the designer's
-authorisation.
+Take a sorted list with several entries for the same key. The
+[search example](language.md#4-the-language-at-a-glance) lets a caller
+answer “is it there?” straight away. It can't promise the first match.
+Suppose the library already has a lower bound operation. It returns the
+first position whose key is at least the requested key, or the length
+of the list. Call it, check the position is in bounds and then compare
+the key there. That gives a first-match search even with duplicates.
+Register the resulting first-match operation once. Both the server and
+the UI can then import it. On `[2, 2, 5]`, a result of index 1 for key 2
+satisfies the original search contract and fails the new one.
+
+**What can the tools enforce?** Check new registrations against a pinned
+snapshot of the configured library. Require a record of the search,
+selected revisions and outstanding differences. Reject renamed copies
+by normalised Core identity and reject a new standalone definition when
+the same contract already has a usable implementation. Check any proposed
+substitution by proof. Flag plausible matches that remain unresolved.
+A search with no hits says only what that search found. The tools can't
+guarantee that nobody anywhere has written equivalent code or that no
+combination of existing components could do the job.
+
+Local discovery and registration must work offline. Publishing private
+modules or sending project context to an external service requires the
+designer's authorisation.
 
 ## 10. Hard problems and honest risks
 

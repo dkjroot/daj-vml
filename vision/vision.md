@@ -42,9 +42,14 @@ application code belongs in DAJ. A small trusted host supplies primitives
 such as drawing, receiving input, storing bytes and opening an authorised
 connection.
 
+The server and UI use the same language and can import the same verified
+component. The first target for both is Wasm, with WGSL for GPU work.
+A separate native target would need a measured benefit and the same
+guarantees. Nobody has to write a second implementation for the browser.
+
 ## 2. The thesis
 
-Three economic facts drive every decision:
+Three ideas drive the design.
 
 1. **Code is cheap, trust is expensive.** An LLM can write a thousand lines in
 seconds. Working out whether those lines are safe and correct is the slow,
@@ -53,13 +58,17 @@ machines: the type checker, the verifier and the sandbox.
 2. **Context is the scarce resource.** An agent can only reason about what fits
 in its window. The language should let an agent understand a module from its
 *interface and contracts alone*, without reading implementations.
-3. **No model has ever seen this language.** Whatever we design, it starts with
-zero training data. The whole language must be teachable from a short primer
-placed in the prompt and/or discoverable by skills. The syntax is efficient and
-concise, and training of LLMs directly on daj-vml code is anticipated in future,
-so don't compromise the design purity just to re-use syntax and concepts simply because they are
-easy for existing LLMs to understand. Do not re-use existing syntax from other
-languages that might contravene existing IP.
+3. **Reuse is mandatory.** Start with small verified components. A
+composition has its own contract, proof and entry in the library, so the
+next agent can use the whole thing without loading its parts. The same rule
+applies at every scale, from reading a byte to recovering an interrupted
+order. [Module discovery](platform.md#9-module-discovery-and-registration)
+sets out what the tools can enforce.
+
+A model may already know how to write a loop in Rust. It still needs to
+learn what DAJ allows in that loop and how to prove it correct. A restricted
+existing syntax is a candidate. Keep the primer short, respect existing IP
+and pick one spelling for each construct.
 
 Human readability belongs at the design interface. A compact or unfamiliar
 source form earns its place if models use it to deliver correct changes more
@@ -204,11 +213,12 @@ patch code is grounds to rethink the design.
 **Phases:**
 
 0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
-   operational semantics. Candidate notations compared on model generation
-   and edit tasks, with token costs across tokenisers. Core naming table
-   measured the same way (language.md section 5.5). Draft reference card.
-   Paired text-patch and structured-edit tasks defined. *Exit: grammar
-   frozen for v0; card within budget.*
+   operational semantics. Compare the draft notation with a restricted
+   Rust-style candidate on model generation and edit tasks, with token costs
+   across tokenisers. Measure the core naming table the same way
+   (language.md section 5.5). Draft the reference card and paired text
+   and structured edit tasks. *Exit: both spellings of the trial programs
+   mapped to the same Core, with each card within budget.*
 1. **Front end, interpreter and tests.** Parser, name resolution, type,
    plane, ownership and capability checks, layout normalisation, structured
    diagnostics, Core interpreter running `example` clauses and `test`
@@ -218,9 +228,13 @@ patch code is grounds to rethink the design.
    measured.*
 2. **Verifier.** Safety obligations, validation rules, contracts, frames
    over capability models, counterexamples, vacuity checks, standalone
-   specs and `daj explain`, verification cache. Run the sorting
-   demonstration as soon as the subset works. *Exit: ≥ 95% of safety
-   obligations auto-discharged on the benchmark set; two different sort
+   specs and `daj explain`, verification cache and a local index of verified
+   components. Run the sorting demonstration as soon as the subset works.
+   *Exit: a second consumer reuses the registered sort, a renamed copy is
+   caught, and a request for a stronger guarantee exposes the missing proof.
+   One v0 grammar selected by verified completions within budget, with
+   token cost breaking ties. ≥ 95% of safety obligations auto-discharged
+   on the benchmark set. Two different sort
    algorithms verified against one approved spec revision; the three repair
    trials scored; a rename verified within its frame and a version whose
    helper also clears the document body rejected; text patches benchmarked

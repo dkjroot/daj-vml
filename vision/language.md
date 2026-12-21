@@ -10,15 +10,13 @@ whatever it does. For who DAJ is for, the thesis and the roadmap, see the
 
 Two decisions shape the language:
 
-* **Targets are WebAssembly (CPU) and WGSL (GPU) only.** No LLVM or native
-backend. Native execution on PCs comes from mature Wasm runtimes that
-compile Wasm to machine code, and GPU execution from WebGPU.
-* **DAJ is built on Wasm and WGSL**, not a dialect of any existing
-programming language. Its execution model and types come from those two
-standards, but it only exposes what it can keep safe and verifiable: the
-security and verification requirements always win. Its syntax is designed
-from scratch for LLMs, on the assumption that models will eventually be
-trained directly on DAJ code.
+* **Start with WebAssembly (CPU) and WGSL (GPU).** The server and browser
+UI share the Wasm target. Native execution on PCs comes from Wasm runtimes
+that compile Wasm to machine code, and GPU execution from WebGPU.
+* **Core DAJ defines what programs mean.** The types and execution model
+draw on Wasm and WGSL. The source notation can use a subset of an existing
+language wherever its rules fit. Every accepted construct must have a
+specified translation to Core, including its safety and proof obligations.
 
 Where something is still open, it says so in
 [Open questions](#20-open-questions).
@@ -239,11 +237,13 @@ hidden allocation anywhere in that function.
 
 ### 5.1 Principles
 
-1. **Designed for DAJ, not borrowed.** The grammar doesn't imitate any one
-existing language. Individual notations are chosen on merit: mathematical
-notation where it's universal (`all`, `=>`, chained comparisons),
-Wasm/WGSL naming where DAJ is exposing their concepts, and fresh choices
-everywhere else.
+1. **A closed grammar.** Compare the notation below with a candidate using
+a restricted subset of Rust syntax for executable code and DAJ's own
+clauses for contracts, effects and GPU work. The front end accepts only
+listed forms. There is no pass-through to a Rust compiler, crate or macro.
+Where a familiar spelling would suggest the wrong behaviour, change the
+spelling or leave it out. For instance, try `&mut` for an exclusive loan
+limited to one call ([6.1](#61-mutable-value-semantics)).
 2. **Measure the whole editing task.** The initial candidate uses regular
 ASCII forms. Compare it with other encodings on the same generation, repair
 and change tasks across tokeniser families. Verified completion within
@@ -271,6 +271,27 @@ restrict generation to syntactically valid DAJ. Later: type-directed
 constrained decoding through the compiler's query server.
 8. **No macros, no metaprogramming.** Compile-time evaluation of pure
 functions covers the legitimate uses (constant tables, sizes).
+
+**What would familiarity cost?** For a first comparison, take `find` in
+[section 4](#4-the-language-at-a-glance), from the function name through
+the closing brace, including contracts and examples. Strip comments and
+trailing spaces, use LF between lines and omit the final newline. In the
+second version add `fn`, use `let mut` and `let` with `=` and a terminating
+semicolon for the three bindings, and replace `case`, arm colons and `ret`
+with `match`, ` =>` and `return`, adding a comma after each arm. Keep the
+types, proofs and layout fixed.
+
+|Spelling|cl100k|o200k|Qwen|Tekken|DeepSeek|
+|-|-|-|-|-|-|
+|Draft|223|223|228|232|227|
+|Only change `ret` to `return`|223|223|228|232|227|
+|Rust-style declarations and control flow|227|227|232|236|231|
+
+These are token counts from the pinned panel in [5.5](#55-names-are-chosen-for-token-cost)
+for one example. Both versions are DAJ proposals. The four tokens would
+easily pay for themselves if the familiar form saved a repair round.
+Include cases where familiar habits lead a model astray, such as trying
+to store a loan or silently discard an error.
 
 ### 5.2 The whole grammar at a glance
 
@@ -446,9 +467,9 @@ familiar word can save nothing, and a made-up short form can cost more.
 
 **Token count is still the tie-breaker.** As in [5.1](#51-principles), the
 measure is verified completions within budget. A naming table that saves
-tokens but lowers verified completion loses. The study runs in phase 0 on
-the same paired tasks as the syntax study. It reports tokens per verified
-completion, including repair rounds, rather than tokens per program, and it
+tokens but lowers verified completion loses. The study starts in phase 0 and uses
+the same paired tasks as the syntax study through phase 2. It reports
+tokens per verified completion, including repair rounds, rather than tokens per program, and it
 covers several tokeniser families using locally stored tokeniser files.
 `tools/tokcost` in this repository does the tokeniser side: it scores the
 candidate names, keywords, operators and indentation styles against a pinned
@@ -1017,7 +1038,7 @@ tests).
 |-|-|-|
 |**0: Construction**|Type safety, memory safety, capability safety, no data races, definite initialisation, every type has a validation rule, no default values, block scoping with no shadowing, canonical form, every result consumed, `once` values used exactly once, exhaustive matching (no wildcards on errors), no truthiness.|Always. Guaranteed by the type system; nothing to prove.|
 |**1: Safety obligations**|Array bounds, overflow, division by zero, float finiteness, extracting from `none` or `err`, type validation rules at every construction, update and conversion, arena handle validity, termination, frames, guarded-data flow, kernel race freedom and barrier uniformity.|Always. Discharged automatically by SMT, or the code must change, add an annotation, or use an explicit `check`.|
-|**2: Contracts**|`pre`, `post`, and the promises of a spec ([9.5](#95-specs-and-implementations)).|Opt-in for helpers; mandatory for every operation a spec declares. Once written they must be proven.|
+|**2: Contracts**|`pre`, `post`, and the promises of a spec ([9.5](#95-specs-and-implementations)).|Mandatory for every exported operation and application entry point. Private helpers can be checked as part of their caller's proof. Any separate contract must be proved.|
 |**3: Lemmas and ghost code**|`lemma`, `assert … by { … }`, `ghost` bindings and functions.|When the solver needs help. Ghost code is erased.|
 
 Aim for automatic proofs in routine code, using the declared types, approved
@@ -1097,12 +1118,13 @@ each satisfies the determinism pillar, and a conformance test accepts either.
 If a caller needs a particular tie-breaker, the contract must state it.
 Observing the same choice on every run adds no promise to the contract.
 
-* Changing a function's implementation re-verifies only that function.
+* Changing a verified component's implementation rechecks that component,
+including any private helpers covered by its proof.
 * Verification results are cached, keyed by a content hash of (contract,
-body, callee contracts, verifier version).
-* An agent can rewrite an implementation for speed and the cache tells it
-instantly whether anything downstream needs rechecking (it doesn't, if the
-contract didn't change).
+body including any inlined helpers, callee contracts, verifier version).
+* An implementation change can leave callers' proofs intact when the
+contract and assumptions they rely on stay the same. A changed private
+helper used directly in a proof invalidates that proof.
 
 ### 8.6 Proof stability
 
@@ -1287,9 +1309,15 @@ sort[T: Ord](xs: []T) -> r: []T {
 }
 ```
 
-- A spec may be wholly declarative: it defines which outcomes are correct
-  without choosing an algorithm. Given the spec alone, DAJ checks names and
-  types, looks for contradictions and vacuous promises, and checks examples.
+- A spec can define the correct outcomes without choosing an algorithm.
+  Every component specifies the inputs it accepts, permitted results and
+  errors, observable changes, required capabilities and any assumptions it
+  relies on. The spec can deliberately allow a choice. For example, if
+  several entries match, [`find`](#4-the-language-at-a-glance) may return
+  any matching index. A consumer that needs the first one must establish
+  a stronger guarantee.
+- Given the spec alone, DAJ checks names and types, looks for contradictions
+  and vacuous promises, and checks examples.
 - Each spec revision is identified by its content hash. `daj approve
   sorting` records an approved revision. An `impl` module must implement
   every declaration in the spec, and `daj verify` reports conformance against
@@ -1559,10 +1587,12 @@ worst produce a wrong answer, not an escape.
 |1: Verified standard library|Collections, text, maths, encodings, parsing combinators, linear-time regex, typed templates.|DAJ, fully verified. Kept small on purpose.|
 |2: Platform and application libraries|UI, stores, adapters, policies, domain logic ([platform.md](platform.md)).|DAJ, verified like any other code.|
 
-Bundled and independently distributed DAJ code face the same verifier,
-capability rules and access policies. For the same contract and assumptions,
-callers get the same guarantees. Trust in the host primitives in layer 0
-remains explicit.
+Only the audited host modules in Layer 0 may use unsafe memory access
+where a primitive requires it. Their interfaces and assumptions are part
+of the trusted base. DAJ source has no way to opt in. Naming a package
+`core`, registering it or bundling it with the compiler grants no privilege.
+All DAJ dependencies face the same verifier, capability rules and access
+policies as the application.
 
 Layer 1 names follow the token rules in
 [5.5](#55-names-are-chosen-for-token-cost): single-token, guessable, one word
@@ -1718,8 +1748,7 @@ A runtime check counts as a runtime check in both reports.
 
 ## 17. Non-goals
 
-* Being a dialect of, or source-compatible with, any existing programming
-language.
+* Compatibility with an entire existing language or its package ecosystem.
 * Optimising source for human reading or hand editing. The human-facing
 design tools explain behaviour, alternatives, examples and changes in plain
 English ([platform.md](platform.md)).
@@ -1731,15 +1760,14 @@ ever demand it, VIR keeps the door open, but it's not planned.
 * FFI from user code. New host functionality goes into Layer 0 or a
 capability provided by the embedder.
 * Dynamic loading, reflection, `eval` or runtime code generation.
-* Lean-style proofs of everything. DAJ aims to be far more trustworthy than
-existing languages for LLM-built software, with a floor that holds for every
-program; it doesn't require a full functional specification of every
-behaviour.
+* Inferring the designer's intent or proving that an external service
+will honour its promises. Release builds require proof of the behaviour
+specified at each component boundary, subject to the stated assumptions.
 * A large standard library. If it's not small and verified, it doesn't go in.
 
 ## 18. Prior art to learn from
 
-These projects inform the *semantics*; none of them is a syntax template.
+These projects offer ideas for both semantics and notation.
 
 |Project|What we learn from it|
 |-|-|
@@ -1761,10 +1789,9 @@ These projects inform the *semantics*; none of them is a syntax template.
 
 ## 19. Hard problems and honest risks
 
-* **Training data.** A new language with an original syntax has none. The
-primer and the verified corpus are the plan, but early first-attempt rates
-will lag mainstream languages until models are trained on DAJ. That's an
-accepted cost of not being a dialect of something else.
+* **Training data.** Familiar syntax may help with first attempts or prompt
+models to use features outside the accepted subset. Measure both effects
+on the same tasks, with the primer and later with the verified corpus.
 * **The stretch performance targets on Wasm.** The known headwinds: Wasm
 compiled ahead of time often runs 1.1–2× slower than native, Wasm SIMD is
 128 bits wide where native code can use 256 or 512, core Wasm has no scalar
