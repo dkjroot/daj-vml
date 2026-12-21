@@ -12,7 +12,8 @@ TOOLS = Path(__file__).resolve().parent
 
 CHECKS = [
     ("vision docs", [sys.executable, str(TOOLS / "check_docs.py")], TOOLS),
-    ("Stage 0 kit", [sys.executable, "-m", "unittest", "-q", "test_stage0", "test_examiner"], TOOLS / "stage0"),
+    ("Stage 0 kit", [sys.executable, "-m", "unittest", "-q", "test_stage0", "test_examiner",
+                     "test_hosted", "test_paired"], TOOLS / "stage0"),
     ("tokcost tests", [sys.executable, "-m", "unittest", "-q", "test_tokcost"], TOOLS / "tokcost"),
 ]
 

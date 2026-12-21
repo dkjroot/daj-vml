@@ -244,6 +244,53 @@ all attempts divided by provisional passes. Missing usage makes the total
 unavailable. Zero passes leaves the ratio undefined. Don't compare a
 partial collection with a complete one.
 
+## Hosted writers (optional)
+
+You can collect a first attempt from OpenAI or Gemini. This sends the
+card and selected questions to the named service and can cost money.
+It doesn't send the key to the questions, local attempts, earlier messages
+or any files. There's no web search, code execution or automatic fallback.
+Use `OPENAI_API_KEY` or `GEMINI_API_KEY` in your process environment.
+The commands don't load a dotenv file. Don't put keys in setup labels,
+command arguments or the repository.
+
+From this directory, use `python` on Windows and `python3` on Linux.
+These are separate, paid examples. Run `python hosted.py --help` for
+supported model names. The model must match the destination.
+
+~~~text
+python hosted.py sol-a --send-to openai --model gpt-6.2-sol --style rust --tasks mid search --max-calls 2
+python hosted.py sol-b --send-to openai --model gpt-6.2-sol --style original --tasks mid search --max-calls 2
+python hosted.py flash-a --send-to gemini --model gemini-3.8-flash --style rust --tasks mid search --max-calls 2
+~~~
+
+Each task gets one fresh request with low reasoning, provider default
+sampling and a 2,048-token output budget including reasoning. Change
+the latter with `--cap` (1 to 8,192). Reasoning and sampling settings
+aren't interchangeable across providers. The writer checks the request
+limit before sending anything. It stops on the first transport or response
+error. Keep the partial run and use a new name for another attempt.
+A length stop counts as an attempt even if reasoning used the whole budget.
+Hosted attempts use the usual review and calibration procedure.
+
+## Paired results
+
+After both reviews, compare one complete run per notation offline.
+
+~~~text
+python paired.py sol-a sol-b
+python paired.py small-a small-b --round first
+~~~
+
+The default round is `auto`. The comparison joins by task and repeat,
+checks that writer settings and plans match, and refuses incomplete runs.
+Use the same examiner settings and corresponding calibration for each
+notation. Check who actually served the requests. The tool can't identify
+a changed checkpoint behind a stable alias. P/F means a Rust-style pass
+and an Original failure. P/U is unresolved. Review individual decisions
+as well as totals. Provider usage includes reasoning where reported.
+Elapsed times include network and queueing.
+
 ## What is frozen
 
 |Material|Role|

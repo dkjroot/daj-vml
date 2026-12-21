@@ -1,12 +1,12 @@
 # daj-vml
 A programming language designed from the ground up for use by LLM and faultless execution
 
-There's no DAJ compiler yet. You can already try the language on a local model and see how it gets on.
+There's no DAJ compiler yet. You can already try the language on a local or hosted model and see how it gets on.
 
 ## What's in here
 
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
-- The [Stage 0 kit](tools/stage0/README.md) has 40 tasks, two versions of the language card and blind marking by hand or by a separate model. Start there if you want to try a model or see how you'd mark the answers.
+- The [Stage 0 kit](tools/stage0/README.md) has 40 tasks, two versions of the language card and blind marking by hand or by a separate model. You can [compare the two versions](tools/stage0/README.md#paired-results) task by task. Start there if you want to try a model or see how you'd mark the answers.
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
 - `tools/run_checks.py` runs all the local checks.
 

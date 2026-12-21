@@ -1,4 +1,4 @@
-"""Local collection. No URL, redirects, proxy discovery or credentials."""
+"""Persist Stage 0 attempts. Local chat never uses proxies, redirects or credentials."""
 import http.client
 import json
 import math
@@ -59,8 +59,10 @@ def local_chat(port, request, timeout):
 
 
 def start(kit, folder, mode, style, names, setup, model=None, port=None,
-          cap=1024, temperature=0.0, repeats=1, timeout=180):
-    if not math.isfinite(temperature) or not 0 <= temperature <= 2:
+          cap=1024, temperature=0.0, repeats=1, timeout=180, *, writer=None):
+    if (mode == "hosted") != (writer is not None):
+        raise ValueError("hosted mode requires an explicit writer")
+    if writer is None and (not math.isfinite(temperature) or not 0 <= temperature <= 2):
         raise ValueError("temperature outside 0..2")
     if min(cap, repeats, timeout) < 1 or not setup.strip():
         raise ValueError("provide setup and positive limits")
@@ -84,6 +86,8 @@ def start(kit, folder, mode, style, names, setup, model=None, port=None,
         item.mkdir()
         request = dict(messages=kit.messages(name, style), temperature=temperature,
                        max_tokens=cap, model=model, stream=False)
+        if writer:
+            request["provider_request"] = writer.payload(request["messages"], cap)
         save(item / "request.json", request)
         if mode == "prepare":
             (item / "answer.txt").touch()
@@ -96,18 +100,24 @@ def start(kit, folder, mode, style, names, setup, model=None, port=None,
         else:
             before = time.monotonic()
             try:
-                result = local_chat(port, request, timeout)
+                if writer:
+                    result = writer.send(request["provider_request"], timeout)
+                else:
+                    result = local_chat(port, request, timeout)
             except (OSError, http.client.HTTPException, ValueError, TypeError,
                     KeyError, IndexError, AttributeError) as exc:
                 # Never echo arbitrary server output or model text to the console.
                 reason = type(exc).__name__
-                if str(exc).startswith("local server returned HTTP "):
+                if str(exc).startswith(("local server returned HTTP ", "hosted writer HTTP ")):
                     reason = str(exc)
                 result = dict(error=reason, tokens=None)
                 print(f"{name} attempt {repeat}: {reason}")
                 failures += 1
             result["seconds"] = round(time.monotonic() - before, 3)
         save(item / "response.json", result)
+        if writer and failures:
+            print("Hosted collection stopped. This run is incomplete.")
+            return failures
     print(f"{mode}: {len(plan)} records in {folder}, {failures} collection errors")
     return failures
 
