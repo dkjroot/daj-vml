@@ -1,0 +1,185 @@
+# Trying DAJ on a small program
+
+The quickest way to see what this does is to run binary search, change
+the input and try it again. Both spellings go through the same checker
+and interpreter. This is a Python reference implementation for part of
+the [Stage 0 language](../stage0/card.md). There is no code generator.
+
+## Run it
+
+Start at the repository root with Python 3.11 or later. The basic checks,
+parser and interpreter only need the standard library.
+
+Windows (PowerShell)
+
+~~~powershell
+python tools\core\daj.py compare tools\core\examples\search.daj tools\core\examples\search.original.daj
+python tools\core\daj.py check tools\core\examples\search.daj
+python tools\core\daj.py run tools\core\examples\search.daj tools\core\examples\search.json
+python tools\core\daj.py run tools\core\examples\sort.daj tools\core\examples\sort.json
+~~~
+
+Linux
+
+~~~bash
+python3 tools/core/daj.py compare tools/core/examples/search.daj tools/core/examples/search.original.daj
+python3 tools/core/daj.py check tools/core/examples/search.daj
+python3 tools/core/daj.py run tools/core/examples/search.daj tools/core/examples/search.json
+python3 tools/core/daj.py run tools/core/examples/sort.daj tools/core/examples/sort.json
+~~~
+
+Search returns `{"some": 2}`. Index 1 would also satisfy this contract.
+Try a missing key and you'll get `null`. Try an unsorted array and you'll
+get a precondition failure. Sorting `[3, 1, 3]` returns `[1, 3, 3]`.
+
+Pass `--style original` to read the other notation. Input files are UTF-8
+JSON objects keyed by parameter name. The interpreter infers `n` from the
+array arguments and checks their lengths agree. Options are `null` or
+objects with one key, `some`. The interpreter copies values, bounds every
+executable integer intermediate and checks guards before reads. Clause
+arithmetic uses mathematical integers. Division truncates towards zero.
+Only the selected branches run. A return from inside a loop goes straight
+to the postconditions.
+
+## What the commands establish
+
+| Command | Evidence |
+|---|---|
+| `parse FILE` | A common tree in JSON. Comments, layout, redundant grouping and source positions are omitted from this view. |
+| `compare RUST_FILE ORIGINAL_FILE` | Structural equality of the trees. Different algorithms can still have the same behaviour. |
+| `check FILE` | Scope, binding discipline, scalar and array types, clause types and permitted operations in the supported subset. |
+| `run FILE INPUT` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
+| `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
+
+Diagnostics use one-based lines and columns. For an assembled repair or
+proof gap, positions refer to the reconstructed function. The default
+execution budget is 10,000 units of work. Change it with `--fuel`.
+Resource limits, unimplemented features and solver timeouts are
+inconclusive. Single-file checks use exit code 1 for a rejected program
+or an open obligation, 2 for usage errors and inconclusive checks.
+`compare` returns 1 for different trees.
+
+### Scope
+
+* The parser accepts both notations for all 32 code tasks, including
+  catalogue declarations, kernel syntax and fragments. The other eight
+  tasks ask for English. The paired reference tree tests compare the full
+  programs after attaching the fixed scaffolds.
+* Static checking currently handles 20 reference tasks. It covers a
+  single function or contract, fixed arrays, bool, i32, u32, u8, options,
+  conditionals, local mutation, loops and quantified clauses. Five of
+  these tasks ask only for postconditions. A well-typed postcondition
+  can still be much too weak.
+* Records, refined types, results, selection, catalogue linking and
+  parallel work are outside the executable subset. Parsing a construct
+  makes no promise that it can be checked or run. There is no GPU backend.
+* The standalone checker recognises `hits` (prefix count), `ordered`
+  (sorted prefix) and `same` (equal multisets). Replay restricts these
+  task-specific predicates to the appropriate questions.
+* Some choices are provisional. Both branches after an `if` must be
+  braced. An initialiser like `let mut i = 0;` has no expected bounded
+  type here. Write `let mut i: u32 = 0;`. The parser uses R3 precedence,
+  so `a + b / 2` has a unique tree. It doesn't decide whether that layout
+  satisfies the card's advice on mixed arithmetic. Use `a + (b / 2)`.
+  The [frozen card](../stage0/card.md) and the independent reader's grades
+  stay separate from these implementation choices.
+
+## Optional symbolic checking
+
+Install the pinned solver into a project virtual environment. The
+installation downloads a wheel. Proof and regression checks run offline.
+
+Windows (PowerShell)
+
+~~~powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r tools\core\requirements-proof.txt
+.venv\Scripts\python tools\run_checks.py --with-proof
+.venv\Scripts\python tools\core\daj.py prove tools\core\examples\sort.daj --length 3
+.venv\Scripts\python tools\core\sort_lab.py baseline
+~~~
+
+Linux
+
+~~~bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tools/core/requirements-proof.txt
+.venv/bin/python tools/run_checks.py --with-proof
+.venv/bin/python tools/core/daj.py prove tools/core/examples/sort.daj --length 3
+.venv/bin/python tools/core/sort_lab.py baseline
+~~~
+
+The translation in [proof.py](proof.py) uses Z3 integer expressions
+and separate range checks at executable operations. It first looks for
+an admitted input. For each loop it checks the invariant on entry, gives
+every modified variable an arbitrary value of its declared type, assumes
+the invariants, and checks the guard. On the continuing path it checks
+one arbitrary iteration for safety, preservation and strict descent of
+a nonnegative measure. On the exit path it uses the invariants and false
+guard. Early returns must establish the postconditions too.
+
+**The array length is fixed, the elements are symbolic.** For instance,
+length three in the sort example covers every triple of i32 values,
+subject to the correctness of the translation and solver. It says
+nothing about length four. This tool has no proof certificate checker.
+Neither the translator nor its agreement with the interpreter has been
+formally verified. A successful result is experimental evidence.
+
+Use lengths 0 through 8, one per invocation. The supported proof fragment
+includes bounded scalar parameters, one shared array size, flat numeric
+arrays, numeric option results, direct local updates, branching, while
+loops and clauses over subranges of the selected indices. Array literals
+and general conditional subexpressions are outside this fragment. A
+quantifier that could exceed the selected domain leaves an open domain
+check. The default time budget is 15 seconds per proof. Use
+`--timeout-ms` to change it. A solver witness can describe a loop state
+allowed by a weak invariant that no real execution reaches. A preservation
+or descent failure includes the state before and after the step.
+
+### Try a repair
+
+`sort_lab.py baseline` checks the [sorting function](examples/sort.daj)
+against nine inputs and lengths 0 through 5. It tests three deliberately
+faulty versions too. One changes a repeated value, another leaves the
+input unchanged and the third drops the sorted-prefix invariant. The
+third still passes every example. This is why there's a separate check
+on the proof. With a fixed array length the first control changes a
+value in place to break multiplicity.
+
+For an optional local trial, start a trusted chat server on loopback.
+From the repo root use the virtual environment's Python as above. Change
+the example port, model and setup label to match your server. The
+following arguments are the same on Windows and Linux.
+
+~~~text
+python tools/core/sort_lab.py local first --model local-chat --port 8011 --setup "local revision and settings" --rounds 2
+~~~
+
+Each call starts fresh with only the card, task, candidate and diagnostics.
+The response must preserve the header. The third case also fixes the
+executable tree. A trial only starts after the controls pass. It stops
+each case on success or after the requested one to three attempts.
+An unsuccessful model attempt is data. Results, requests and responses
+stay under ignored `tools/core/.runs/`. No model-generated host code runs.
+
+## Replay a Stage 0 run
+
+Run these from the root, using `python3` on Linux. Substitute an existing
+run and review label. The first command only parses and type checks.
+
+~~~text
+python tools/core/daj.py replay small-a --review auto
+python tools/core/daj.py replay small-a --examples --prove-through 4 --json
+~~~
+
+This uses the matching frozen kit, checks fragment boundaries and fixed
+headers, and reconstructs the function without editing the raw answer.
+`--examples` enables the independent finite input grids for 15 tasks.
+`--prove-through N` tries the optional solver for scalar functions and
+each shape from zero to N with a four-second budget per shape. Empty
+input domains are listed as vacuous and never counted as discharged.
+The first failing or unsupported obligation stops that submission.
+English, unsupported and missing answers are reported separately.
+Replay returns 1 if any submission has a diagnostic other than English
+or unsupported. Read the coverage counts before interpreting a zero exit.
+It never alters the stored source grades.

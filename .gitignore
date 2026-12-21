@@ -7,6 +7,7 @@ agent_docs/
 tools/tokcost/.cache/
 # Private prompts, model submissions and review sheets
 tools/stage0/.runs/
+tools/core/.runs/
 __pycache__/
 .venv/
 

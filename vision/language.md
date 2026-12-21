@@ -1,6 +1,6 @@
 # DAJ: the language
 
-Status: draft vision, December 2026. The language and verifier are still proposals. The Stage 0 source study has a runnable kit.
+Status: draft vision, December 2026. The full language remains a proposal. The Stage 0 kit and [reference subset](../tools/core/README.md) are runnable.
 
 This document describes the DAJ language: what every DAJ program gets,
 whatever it does. For who DAJ is for, the thesis and the roadmap, see the
@@ -1742,15 +1742,25 @@ selected spec revision;
 
 ### 16.5 How models write DAJ is measured, not assumed
 
-**Before a verifier exists**, the [Stage 0 manual](../tools/stage0/rubric.md)
+**For source-only review**, the [Stage 0 manual](../tools/stage0/rubric.md)
 separates syntax, language discipline, types, contract, behaviour,
 proof reasoning and reuse. Each task selects the relevant axes. Give
 evidence for every decision, including a boundary case and a second
 case chosen by the examiner. A provisional pass requires all applicable
 axes to pass. Keep unresolved judgements and collection failures visible.
-The paired source
-prompts use a limited renderer for the supplied snippets. Equivalence
-to a common Core program still needs checking once a front end exists.
+The paired source prompts use a limited renderer for supplied snippets.
+The reference front end parses each notation independently. Tests
+compare the reconstructed trees for the 32 code tasks, including
+fixed scaffolds. Equality here covers syntax and binding names. It
+doesn't establish equivalence after elaboration into the proposed
+explicitly typed Core.
+
+Track ambiguous rules separately from implementation errors. Two
+examples are the parenthesisation of mixed arithmetic with unambiguous
+precedence and the type of a bare literal without an expected type.
+The prototype applies operator precedence and requests an annotation
+when it cannot infer a bounded numeric type. These behaviours are
+provisional until the next independently examined card revision.
 
 **With the toolchain**, render each task in Rust-style DAJ and in the
 original notation from the same Core program. Hold the model, approved

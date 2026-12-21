@@ -1,6 +1,6 @@
 # DAJ: training a local model
 
-Status: draft vision, December 2026. The Stage 0 evaluation kit is available. Training and formal verification are future work.
+Status: draft vision, December 2026. The Stage 0 kit and a limited symbolic checker are available. Training remains future work.
 
 This document describes how to teach DAJ to a local model: a LoRA adapter on
 an open-weight model, trained on one consumer GPU from data that the DAJ
@@ -190,6 +190,11 @@ an interactive repair session.
 The 40 public development tasks, practice submissions and answer keys
 stay out of training. Use separate unseen tasks for adapter evaluation.
 Never turn a Stage 0 reader's pass into a verified training label.
+The same holds for passing concrete examples and the [fixed-length
+proof experiment](../tools/core/README.md#optional-symbolic-checking).
+Keep the program, contract, selected lengths, tool version and unresolved
+obligations together. A proof for a handful of lengths leaves the
+general contract open.
 
 Every adapter is scored on the held-out tasks against the same baselines:
 

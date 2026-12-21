@@ -1,0 +1,125 @@
+"""Small, offline DAJ reference front end. See README.md for its limits."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from checker import check
+from parser import parse
+from runtime import run
+from tree import Diagnostic
+
+
+def distinct(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate input key")
+    return dict(pairs)
+
+
+def source(path):
+    with path.open("rb") as f:
+        data = f.read(262145)
+    if len(data) > 262144:
+        raise ValueError("source file too large")
+    return data.decode("utf-8-sig")
+
+
+def attempt_report(args):
+    from replay import replay
+    from collection import RUNS
+    from materials import Kit
+    from stage0 import label
+    from collections import Counter
+
+    folder = RUNS / label(args.run)
+    rows = replay(Kit(), folder, label=label(args.review) if args.review else None,
+                  execute=args.examples, through=args.prove_through)
+    if args.json:
+        print(json.dumps(rows))
+    else:
+        for i, row in enumerate(rows, 1):
+            detail = row.get("code", "")
+            if "line" in row:
+                detail += f" at {row['line']}:{row['column']}"
+            if row["examples"]:
+                detail += f" {row['examples']} examples passed"
+            if "closed" in row:
+                detail += f" closed {row['closed']} vacuous {row['vacuous']}"
+                if "open" in row:
+                    detail += f" open {row['open']}"
+            if "grades" in row:
+                detail += " | reader " + " ".join(f"{k}={v}" for k, v in row["grades"].items())
+            print(f"{i:3} {row['name']:<12} {row['stage']:<10} {detail}".rstrip())
+        totals = Counter(row.get("code", row["stage"]) for row in rows)
+        print(f"{len(rows)} submissions. " + ", ".join(f"{k} {n}" for k, n in sorted(totals.items())))
+        print("Diagnostics are for this prototype. Finite examples cannot establish a proof.")
+    return int(any(row.get("code") not in (None, "ENGLISH", "UNSUPPORTED") for row in rows))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("parse", "check", "run", "prove"):
+        p = sub.add_parser(command)
+        p.add_argument("path", type=Path)
+        p.add_argument("--style", choices=("rust", "original"), default="rust")
+        if command == "prove":
+            p.add_argument("--length", type=int, help="one exact array length from 0 to 8")
+            p.add_argument("--timeout-ms", type=int, default=15000)
+        if command == "run":
+            p.add_argument("inputs", type=Path, help="UTF-8 JSON object of parameter values")
+            p.add_argument("--fuel", type=int, default=10000)
+    p = sub.add_parser("compare")
+    p.add_argument("rust", type=Path)
+    p.add_argument("original", type=Path)
+    p = sub.add_parser("replay")
+    p.add_argument("run", help="Stage 0 run name")
+    p.add_argument("--review", help="show source grades from this review round")
+    p.add_argument("--examples", action="store_true", help="run finite checks on supported tasks")
+    p.add_argument("--prove-through", type=int, choices=range(9), help="try each shape from zero through N")
+    p.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "replay":
+            return attempt_report(args)
+        if args.command == "compare":
+            same = parse(source(args.rust)) == parse(source(args.original), "original")
+            print("Identical syntax trees." if same else "Different syntax trees.")
+            return int(not same)
+        module = parse(source(args.path), args.style)
+        if args.command == "parse":
+            print(json.dumps(module.data(), indent=2))
+        elif args.command == "check":
+            check(module)
+            print("Static checks passed. No proof attempted.")
+        elif args.command == "prove":
+            from proof import prove
+            count = prove(module, length=args.length, timeout_ms=args.timeout_ms)
+            scope = "scalar inputs" if args.length is None else f"length {args.length} only"
+            print(f"Z3 discharged {count} obligations for {scope}. Experimental translation.")
+        elif args.command == "run":
+            inputs = json.loads(source(args.inputs), object_pairs_hook=distinct)
+            print(json.dumps(run(module, inputs, fuel=args.fuel)))
+        return 0
+    except Diagnostic as exc:
+        issue = dict(code=exc.code, line=exc.at.line, column=exc.at.column, message=exc.message)
+        if hasattr(exc, "before"):
+            issue["before"] = exc.before
+        if hasattr(exc, "witness"):
+            issue["state"] = exc.witness
+        print(json.dumps(issue), file=sys.stderr)
+        return 2 if exc.code in ("UNSUPPORTED", "LIMIT", "FUEL", "UNKNOWN", "DOMAIN") else 1
+    except ModuleNotFoundError as exc:
+        if exc.name != "z3":
+            raise
+        print("Install tools/core/requirements-proof.txt to enable prove.", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError, IndexError, argparse.ArgumentTypeError,
+            RecursionError) as exc:
+        print(f"Cannot read input or run ({type(exc).__name__}). Check the path, format and edition.",
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

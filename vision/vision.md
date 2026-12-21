@@ -1,6 +1,6 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit runs today. The DAJ compiler and verifier are still proposals.
+Status: draft vision, December 2026. The Stage 0 kit and a [small reference implementation](../tools/core/README.md) run today. A production compiler and general verifier remain proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -211,9 +211,23 @@ Do this again when a compiler exists, especially when the tool and the
 reader disagree. No Stage 0 judgement counts as a successful type check,
 test or verification.
 
-Keep the raw attempts. When a later tool supports a task, check the same
+Audit repeated submissions as well as calibration cases. If an examiner
+gives different decisions for byte-for-byte identical answers to the
+same question in the same notation, mark the disputed axes unresolved
+on every copy. Keep the raw and adjusted counts together. A perfect
+calibration can still be followed by inconsistent live grading.
+
+Keep the raw attempts. When a tool supports a task, check the same
 answer again against the frozen contract. Record conflicts with the
 original judgement in both directions. Keep unsupported cases separate.
+
+**The first executable experiment covers a small subset.** The
+[reference front end](../tools/core/README.md) builds matching trees
+from the paired reference programs. It checks and interprets some of
+them. Its optional solver reasons about every admitted element value
+at a selected length. The [sorting exercise](../tools/core/README.md#try-a-repair)
+keeps concrete tests, solver scope and model attempts separate.
+The full demonstration below still needs a proof for arbitrary lengths.
 
 **First verifier demonstration: a local model takes a spec through proof repair.**
 Use capable models while developing the parser, interpreter, verifier and

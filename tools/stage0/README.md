@@ -4,9 +4,11 @@ Can a model write DAJ from a short card, and can two people agree about
 what it got right? This kit lets you try that before there's a compiler.
 You can run the whole review process without a model installed.
 
-**A Stage 0 pass is a reader's judgement.** Nothing here parses, executes
-or proves DAJ. Keep the original answers so we can find out later where
-the readers were wrong.
+**A Stage 0 pass is a reader's judgement.** The examiner never
+runs the submission. Keep the original answers. The separate
+[reference tools](../core/README.md#replay-a-stage-0-run) can replay a
+run, with optional concrete examples and symbolic checks. Keep the
+independent decisions even when a tool disagrees.
 
 ## Quick start
 
@@ -290,6 +292,24 @@ a changed checkpoint behind a stable alias. P/F means a Rust-style pass
 and an Original failure. P/U is unresolved. Review individual decisions
 as well as totals. Provider usage includes reasoning where reported.
 Elapsed times include network and queueing.
+
+## Check grading consistency
+
+Identical answers to the same task in the same notation should receive
+the same grades. Audit any number of completed runs offline, with repeats
+and either notation included.
+
+~~~text
+python consistency.py sol-a sol-b flash-a --round auto
+~~~
+
+The default round is `auto`. Use `--round first` for manual reviews.
+The audit compares exact answer text within the same edition, task and
+notation. Each differing axis is treated as U on every copy of the answer
+for the adjusted result. Other axes retain their recorded grades.
+It reports raw and adjusted provisional outcomes by run and exits
+nonzero if it finds a disagreement or incomplete run. It keeps the original
+reviews for inspection and prints only aggregate counts and metadata.
 
 ## What is frozen
 
