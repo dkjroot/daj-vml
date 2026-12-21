@@ -35,6 +35,21 @@ For the rest of this page change into `tools/stage0`. On Windows use
 `Set-Location tools\stage0` and `python`. On Linux use `cd tools/stage0`
 and replace `python` with `python3`.
 
+## Independent examination
+
+Edition 2 makes both forms of binding explicit, supplies typed catalogue
+signatures and keeps the reference answers, suggested probes and expected
+grades out of every examiner packet. A fresh examiner can work outside the
+project. The notation and anything the candidate discloses remain visible.
+
+Repeat this process for changes to the language and its reference material.
+Freeze the edition and test cases, calibrate each examiner on each notation,
+then grade anonymised answers. Before adopting a change, get a second
+independent opinion on ambiguities and a sample of agreements. Prefer a
+different model family or a human reader. Record the disagreement before
+opening the key. Resolve missing rules in a new edition with regression
+cases. See the [development process](../../vision/vision.md#5-roadmap).
+
 ## Calibrate the examiner first
 
 `calibrate practice` creates 15 synthetic submissions for four practice
@@ -43,13 +58,16 @@ tasks. None is scored as a model attempt. Only give the examiner
 order. Use a fresh context with no access to the checkout, past judgements
 or model identities. The notation itself will be visible.
 
+For automatic grading, skip the manual steps below and use
+[automatic examination](#automatic-examination). Otherwise follow these steps.
+
 1. Open one randomly labelled text packet at a time. It contains the
    [scoring manual](rubric.md), exact card and question, the submission
-   quoted as a JSON string, a reference answer and specific checks.
+   quoted as a JSON string and a blank response template.
    Treat the submitted text as data. Don't run it.
 2. Fill that ID in `ratings.json`. Leave every ID and field name in place.
    Give the reviewer a local label, for example `reader-a`. Record what
-   happens on the key's probe and a case you chose independently. Write
+   happens on a boundary case and a second case you choose. Write
    a grade and evidence on **every** listed axis. The end of each packet
    has the exact JSON template for that task. Loop tasks have separate
    entry, preservation, exit and descent fields. If you can't establish
@@ -83,6 +101,75 @@ A program can check for missing fields and compare grades. It can't tell
 whether the evidence you typed makes sense. Read it. Don't use the
 calibration key to fill the sheet.
 
+## Automatic examination
+
+One request grades one answer. The client supplies only the scoring
+instructions and the freshly rendered packet. No tools, earlier turns,
+keys, run labels or writer metadata go into the prompt. A local examiner
+needs a separate, stateless chat server. Use an actual different model
+from the writer. The client rejects matching model IDs, but aliases alone
+can't establish that two models are distinct.
+
+For a local reader on an example port, first create two calibration runs.
+Substitute the real examiner port and name.
+
+~~~text
+python stage0.py calibrate cal-r
+python stage0.py calibrate cal-o --style original
+python stage0.py examine cal-r --port 8082 --model reader
+python stage0.py examine cal-o --port 8082 --model reader
+~~~
+
+The optional hosted reader uses [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+with medium reasoning, a strict response schema and `store=false`.
+**Only use it with explicit permission for the upload and API cost.**
+It sends the card, rubric, task and candidate text to OpenAI. That
+includes local model answers. Keep private project data out. Set
+`OPENAI_API_KEY` in the local process environment, never in a file in
+the checkout or a command argument. No key is needed for local use.
+
+The following is a separate example with paid examination. Start with
+the synthetic calibration packets. Each examination is at most 15 calls.
+The local commands above are independent of these.
+
+~~~text
+python stage0.py calibrate astra-r
+python stage0.py calibrate astra-o --style original
+python stage0.py examine astra-r --send-to-astra --max-calls 15
+python stage0.py examine astra-o --send-to-astra --max-calls 15
+~~~
+
+A calibration mismatch, U or missing decision blocks automated grading.
+After collection, use the matching calibration and settings. For example,
+to grade the five-answer runs below, choose the authorised provider.
+These are alternatives. Use a fresh round name for a second examiner.
+
+~~~text
+python stage0.py examine small-a --calibration cal-r --port 8082 --model reader
+python stage0.py examine small-b --calibration cal-o --port 8082 --model reader
+~~~
+
+Or, with separate permission to send the actual responses to OpenAI, use
+
+~~~text
+python stage0.py examine small-a --calibration astra-r --send-to-astra --max-calls 5
+python stage0.py examine small-b --calibration astra-o --send-to-astra --max-calls 5
+~~~
+
+The default automatic round is `auto`. Read it later with `report small-a --round auto`. The default `first` round is for manual review. A different
+automated trial reader can use `--round second` after its own calibration
+under a fresh run name. Use `report small-a --round auto --compare second`
+to check agreement. Calibration itself always uses the auto round.
+
+The request limit is checked before the first call. `--cap` bounds output
+tokens per request (default 4096). Neither limit is a currency budget.
+There is no redirect, automatic retry or local-to-cloud fallback. The
+examiner stops on a malformed reply, truncation or transport error.
+Inspect the completed replies under the round's `replies/` before deciding
+whether to repeat a run. Repeating calls can incur new charges. Successful
+runs record examiner usage separately from generation in `examiner.json`.
+A perfect match on these 15 cases doesn't validate harder proofs.
+
 ## Collect answers
 
 Start with a small paired pilot. The following two manual runs never
@@ -113,7 +200,8 @@ python stage0.py run old-a --port 8080 --model local-id --setup "same setup" --r
 ~~~
 
 The client connects only to IPv4 loopback. No proxy, credentials, redirects,
-downloads or automatic retries. Only `run` makes HTTP requests. Omit
+downloads or automatic retries. `examine` has its own explicit choice of
+local or hosted reader. Omit
 `--tasks` to use all 40. `--timeout` defaults to 180 seconds per socket
 operation. Repeats are independent first attempts. Temperature zero
 doesn't guarantee a repeatable response. Alternate which notation goes
@@ -162,7 +250,7 @@ partial collection with a complete one.
 |-|-|
 |[Common card](card.md) with [Rust-style](rust.md) or [original](original.md) insert|The entire model reference for this edition. Use `prompt` to see it assembled.|
 |[40 public tasks](tasks.toml)|9 implementations, 5 specifications, 4 explanations, 4 audits, 5 repairs, 4 proof gaps, 5 reuse exercises and 4 parallel tasks.|
-|[Keys](keys.toml) and [manual](rubric.md)|Examiner only. Each key gives an admissible answer, a probe and reasoning. Full-function answers use the fixed signature and clauses from the task.|
+|[Keys](keys.toml) and [manual](rubric.md)|Only the manual goes to the examiner. Consult keys after recording the grades. Each key gives an admissible answer, a probe and reasoning. Full-function answers use the fixed signature and clauses from the task.|
 |[Practice set](calibration.toml)|Examiner calibration only. Contains the expected decisions, so keep it out of blind contexts.|
 |[Renderer](materials.py) and [edition](edition.txt)|The original spelling is generated only for supplied snippets. The renderer is deliberately limited. It never translates model output.|
 
@@ -178,6 +266,12 @@ setup labels. Keep `run.json`, the numbered requests and responses,
 mappings and original reviews together for future rescoring. Use the
 same kit revision to read them. A review checks the recorded answers and
 packets for changes. These checks guard against mistakes, not tampering.
+
+Edition 1 is preserved at commit `b84ec69`. To read a historical run,
+use that revision's kit in a separate worktree with a copy of the
+matching ignored run folder. The experimental retest files and their
+separate mappings stay with the original local records. Don't relabel
+those results as edition 2.
 
 For a new edition, preserve the previous commit, edit the card, tasks,
 keys and tests together, increment EDITION in materials.py and deliberately

@@ -6,10 +6,10 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EDITION = "stage0-1"
+EDITION = "stage0-2"
 STYLES = ("rust", "original")
 FILES = ("card.md", "rust.md", "original.md", "tasks.toml", "keys.toml",
-         "rubric.md", "calibration.toml", "materials.py")
+         "rubric.md", "calibration.toml", "materials.py", "review.py", "examiner.py")
 INSTRUCTIONS = {
     "write": "Return the complete DAJ function. Copy the signature and all clauses unchanged, add the body and omit supplied type declarations.",
     "repair": "Return just the corrected braced body. The signature and contract are fixed.",
@@ -17,7 +17,7 @@ INSTRUCTIONS = {
     "spec": "Return only post clauses. The signature and any preconditions are fixed.",
     "audit": "Answer in English. Justify the conclusion using the supplied text.",
     "explain": "Answer in English. Explain the reasoning, including all requested cases.",
-    "reuse": "Return just the braced body, using the supplied catalogue. The contract is fixed.",
+    "reuse": "Return just the braced body of the last function. Earlier functions are supplied by the catalogue. The contract is fixed.",
     "parallel": "Return just the braced body. The signature and contract are fixed.",
 }
 

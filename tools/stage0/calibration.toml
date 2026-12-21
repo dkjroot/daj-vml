@@ -59,8 +59,12 @@ why = "An equality witness suffices. Strict increase would be impossible at the 
 kind = "reuse"
 level = "easy"
 rules = "R8"
-ask = "Catalogue v1. twice(x) returns the exact double of any u32 input up to 100. Use the catalogue."
+ask = "Catalogue v1. Use the catalogue."
 source = '''
+fn twice(x: u32) -> r: u32
+  pre x <= 100
+  post r == x + x
+
 fn double(x: u32) -> r: u32
   pre x <= 100
   post r == x + x'''

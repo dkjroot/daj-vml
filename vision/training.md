@@ -179,7 +179,10 @@ and a distribution are installed, everything else runs as a normal user.
 Start with the [Stage 0 kit](../tools/stage0/README.md) before training.
 Run the same base model with each card, a fresh conversation per attempt
 and fixed budgets. Record the model revision, quantisation, context,
-hardware, decoding settings and kit fingerprint. Compare provisional
+hardware, decoding settings and kit fingerprint. Keep the answer model
+separate from the examiner. Use [independent examination](vision.md#5-roadmap)
+for every change to the material. Calibrate with the same model, notation
+and settings that will grade the trial. Compare provisional
 first answers, disagreements and cost including failures. A repair task
 here is a single answer to a supplied faulty program. It doesn't measure
 an interactive repair session.
@@ -217,7 +220,10 @@ with the card should be able to finish them with the adapter.
 - **Local by default.** Data generation, training, evaluation and inference
   all run on the local machine. Using a remote model to generate training
   data, or a remote service to train, happens only if the user explicitly
-  authorises it, and the provenance record says so.
+  authorises it, and the provenance record says so. Hosted examination
+  also needs permission to send the task, card, rubric and answer, even
+  if the answer came from a local model. Never send the key or credentials
+  as part of a prompt.
 - **User projects stay out.** A user's own DAJ programs never enter the
   corpus unless that user opts in.
 - **Licences are tracked.** The base model's licence decides whether an

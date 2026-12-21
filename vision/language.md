@@ -310,7 +310,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Function|`fn name[T: Ord, n](a: T, b: &[n]T) -> r: T ! E`|
 |Contract clauses|`pre`, `post`, `changes`, `emits`, `example`; `old(e)` for the value before the call|
 |Kernel|`kernel name[n](…) -> …  each i in 0..n { … }`|
-|Bindings|`let x = e;`, `let mut x: T = e;`, `x = e;`|
+|Bindings|`let x = e;`, `let x: T = e;`, `let mut x = e;`, `let mut x: T = e;`. Assign with `x = e;`.|
 |Optional / result types|`?T`, `T ! E`, and `!E` for "nothing, or an error"|
 |Error sets|`type ConfigError = ReadError \| syntax(line: LineNo) valid true`; map with `try e else f`|
 |Record update|`{p with nickname: none}`|
@@ -1638,10 +1638,16 @@ show how to display the actual message pair. Only those messages define
 the rules for a Stage 0 response.
 
 On the five locally cached tokenisers in [5.5](#55-names-are-chosen-for-token-cost),
-the edition 1 Rust-style card cost 1,676–1,749 tokens and the original
-1,662–1,734. The largest sum of card and question was 1,920 tokens,
+the edition 2 Rust-style card cost 1,711–1,786 tokens and the original
+1,694–1,768. The largest sum of card and question was 1,997 tokens,
 counting each message's content separately. These figures exclude chat
 formatting, reasoning and answers. They measure the subset only.
+
+Edition 2 states both typed and inferred forms for immutable and mutable
+bindings. Every supplied catalogue operation has a signature. A guarantee
+about possible values alone cannot tell the caller which type is returned.
+The [independent examination process](vision.md#5-roadmap) applies to the
+card, the examples and the formal rules together.
 
 The language ships with a **core reference card** (≤ 16k tokens) meant to be
 placed in a prompt or loaded as a skill, plus a longer reference for
@@ -1739,9 +1745,10 @@ selected spec revision;
 **Before a verifier exists**, the [Stage 0 manual](../tools/stage0/rubric.md)
 separates syntax, language discipline, types, contract, behaviour,
 proof reasoning and reuse. Each task selects the relevant axes. Give
-evidence for every decision, including a supplied probe and an independent
-case. A provisional pass requires all applicable axes to pass. Keep
-unresolved judgements and collection failures visible. The paired source
+evidence for every decision, including a boundary case and a second
+case chosen by the examiner. A provisional pass requires all applicable
+axes to pass. Keep unresolved judgements and collection failures visible.
+The paired source
 prompts use a limited renderer for the supplied snippets. Equivalence
 to a common Core program still needs checking once a front end exists.
 

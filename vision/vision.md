@@ -191,12 +191,25 @@ finding weak promises, filling proof gaps, reusing components and describing
 parallel work in code. Rust-style DAJ leads. The original notation is the
 paired comparison.
 
-Calibrate the examiner on separate practice answers first. Each blind
-packet carries the actual card, question, submission, scoring rules,
-reference answer and boundary cases. Ask for a second reading in a fresh
-context. Preserve disagreement and uncertainty. A reader can miss a bug
-or reject a valid proof. No Stage 0 result counts as a successful type
-check, test or verification.
+**Independent examination is part of every language revision.** Before
+adopting a change to the rules, grammar, library contracts or reference
+card, give an independent reader a valid example, a counterexample and
+a boundary case that exercise the change. Ask what the published rules
+actually allow. The examiner gets the same information a programmer
+would have, the candidate answer and the rubric. Withhold project history,
+author identity, reference solutions, expected grades and earlier reviews.
+A fresh API request per answer can do this without a manual handover.
+
+Calibrate the examiner separately on each notation, using the exact kit
+edition and settings. Keep a second independent reading for disputed cases
+and a sample of agreements. A second run of the same model measures
+repeatability. For a decision about the language, include a different
+model family or a human reader. Compare against the hidden key only after
+recording judgements. If two readings are defensible, clarify the rule,
+add a regression and issue a fresh edition. Preserve the old results.
+Do this again when a compiler exists, especially when the tool and the
+reader disagree. No Stage 0 judgement counts as a successful type check,
+test or verification.
 
 Keep the raw attempts. When a later tool supports a task, check the same
 answer again against the frozen contract. Record conflicts with the

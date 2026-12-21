@@ -339,8 +339,10 @@ blocks release whatever the tests say.
 
 The [Stage 0 evaluation kit](../tools/stage0/README.md) tests the decision
 to reuse a component before there is a registry. Each reuse exercise
-supplies its entire catalogue. For instance, `earliest` distinguishes
-any matching position from the first match. A reader checks the chosen
+supplies its entire catalogue, including argument and result types.
+The reader must be able to check a call from that interface alone.
+For instance, `earliest` distinguishes any matching position from the
+first match. A reader checks the chosen
 contract, caller obligations and the steps that close the gap. This
 cannot establish search quality, registration or enforcement at release.
 

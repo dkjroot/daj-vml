@@ -1,4 +1,4 @@
-# DAJ Stage 0 · edition 1
+# DAJ Stage 0 · edition 2
 
 This is the whole language for this exercise. Treat every task as a fresh
 module. The task gives the only additional types and library operations

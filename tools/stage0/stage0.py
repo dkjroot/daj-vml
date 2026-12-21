@@ -4,6 +4,7 @@ import re
 import sys
 
 from collection import RUNS, start
+from examiner import examine
 from materials import EDITION, STYLES, Kit
 from review import make_review, report
 
@@ -17,9 +18,9 @@ def label(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for verb in ("list", "prompt", "prepare", "run", "calibrate", "review", "report"):
+    for verb in ("list", "prompt", "prepare", "run", "calibrate", "review", "examine", "report"):
         p = commands.add_parser(verb)
-        if verb in ("prepare", "run", "calibrate", "review", "report"):
+        if verb not in ("list", "prompt"):
             p.add_argument("name", type=label, help="local run name")
         if verb in ("prompt", "prepare", "run", "calibrate"):
             p.add_argument("--style", choices=STYLES, default="rust")
@@ -37,6 +38,17 @@ def main(argv=None):
             p.add_argument("--timeout", type=int, default=180)
         if verb in ("review", "report"):
             p.add_argument("--round", type=label, default="first")
+        if verb == "examine":
+            target = p.add_mutually_exclusive_group(required=True)
+            target.add_argument("--port", type=int, help="examiner at 127.0.0.1 only")
+            target.add_argument("--send-to-astra", action="store_true",
+                                help="send this run's blind packets to OpenAI for paid grading")
+            p.add_argument("--model", help="local examiner model ID")
+            p.add_argument("--max-calls", type=int, help="request limit, required for Astra")
+            p.add_argument("--calibration", type=label, help="passed calibration run name")
+            p.add_argument("--round", type=label, default="auto")
+            p.add_argument("--timeout", type=int, default=180)
+            p.add_argument("--cap", type=int, default=4096, help="output tokens per call")
         if verb == "report":
             p.add_argument("--compare", type=label)
     args = parser.parse_args(argv)
@@ -53,6 +65,11 @@ def main(argv=None):
             print(msg["role"].upper(), msg["content"], sep="\n")
         return 0
     folder = RUNS / args.name
+    if args.command == "examine":
+        return int(examine(kit, folder, label=args.round, port=args.port, model=args.model,
+                           send_to_astra=args.send_to_astra, max_calls=args.max_calls,
+                           cap=args.cap, timeout=args.timeout,
+                           calibration=RUNS / args.calibration if args.calibration else None))
     if args.command == "review":
         make_review(kit, folder, args.round)
     elif args.command == "report":

@@ -11,9 +11,9 @@ LABEL = "Stage 0 source judgement only. No compiler, execution or proof result."
 
 
 def packet(kit, style, name, result, alias):
-    task, key = kit.lookup(name)
+    """The same key-free text goes to a manual or isolated API examiner."""
+    task, _ = kit.lookup(name)
     system, user = kit.messages(name, style)
-    reference = kit.reference(name, style)
     quoted = json.dumps(result["text"], ensure_ascii=False)
     return f"""# Review {alias}
 
@@ -31,22 +31,11 @@ def packet(kit, style, name, result, alias):
 
 {quoted}
 
-## Examiner only
+## Required response
 
-Priority rules for this task: {task['rules']}
-Axes: {', '.join(axes(task))}
-
-One admissible answer follows.
-
-{reference}
-
-Probe: {key['probe']}
-
-Reasoning to check: {key['why']}
-
-Return a JSON object for this ID. Use prose for the evidence fields and
-P, F or U followed by a space and your reasoning for the decision axes.
-Evidence fields: {', '.join(evidence(task))}
+Return only one JSON object with exactly these fields.
+Evidence fields (plain text): {', '.join(evidence(task))}
+Decision axes (P, F or U, a space and evidence): {', '.join(axes(task))}
 Template: {json.dumps(dict.fromkeys([*evidence(task), *axes(task)], ""))}
 """
 
@@ -55,7 +44,7 @@ def eligible(item):
     return "error" not in item[3]
 
 
-def make_review(kit, folder, label):
+def make_review(kit, folder, label, *, manual=True):
     manifest, items, fingerprint = records(kit, folder)
     indices = [i for i, item in enumerate(items) if eligible(item)]
     if not indices:
@@ -77,7 +66,8 @@ def make_review(kit, folder, label):
         sheet["ratings"][alias] = dict.fromkeys([*evidence(task), *axes(task)], "")
     save(out / "mapping.json", {"fingerprint": fingerprint, "mapping": mapping})
     save(packets / "ratings.json", sheet)
-    print(f"Review only {packets} ({len(indices)} packets). Fill ratings.json there.")
+    if manual:
+        print(f"Review only {packets} ({len(indices)} packets). Fill ratings.json there.")
 
 
 def read_review(kit, folder, label, items, fingerprint, style):
@@ -101,19 +91,24 @@ def read_review(kit, folder, label, items, fingerprint, style):
             raise ValueError(f"{alias}: packet modified")
         row = sheet["ratings"][alias]
         task, _ = kit.lookup(name)
-        fields = axes(task)
-        if set(row) != {*evidence(task), *fields}:
-            raise ValueError(f"{alias}: wrong axes or evidence fields")
-        for field in evidence(task):
-            if not isinstance(row[field], str) or not row[field].strip():
-                raise ValueError(f"{alias}: missing evidence for {field}")
-        grades[index] = {}
-        for field in fields:
-            value = row[field]
-            if (not isinstance(value, str) or value[:2] not in ("P ", "F ", "U ")
-                    or not value[2:].strip()):
-                raise ValueError(f"{alias}/{field}: expected P, F or U followed by evidence")
-            grades[index][field] = value[0]
+        grades[index] = validate_row(task, row, alias)
+    return grades
+
+
+def validate_row(task, row, alias):
+    fields = axes(task)
+    if not isinstance(row, dict) or set(row) != {*evidence(task), *fields}:
+        raise ValueError(f"{alias}: wrong axes or evidence fields")
+    for field in evidence(task):
+        if not isinstance(row[field], str) or not row[field].strip():
+            raise ValueError(f"{alias}: missing evidence for {field}")
+    grades = {}
+    for field in fields:
+        value = row[field]
+        if (not isinstance(value, str) or value[:2] not in ("P ", "F ", "U ")
+                or not value[2:].strip()):
+            raise ValueError(f"{alias}/{field}: expected P, F or U followed by evidence")
+        grades[field] = value[0]
     return grades
 
 
@@ -149,6 +144,7 @@ def report(kit, folder, label, compare=None):
     outcomes = Counter()
     by_axis = defaultdict(Counter)
     by_kind = defaultdict(Counter)
+    matches = 0
     for i, row in sorted(grades.items()):
         name, case, _, _ = items[i]
         status = outcome(row)
@@ -159,11 +155,14 @@ def report(kit, folder, label, compare=None):
         if practice:
             anchor = kit.cases[case]
             expected = {a: ("F" if a == anchor["fail"] else "P") for a in row}
+            matches += sum(row[a] == expected[a] for a in row)
             if expected != row:
                 issues += 1
                 diff = [a for a in row if row[a] != expected[a]]
                 print(f"Record {i+1} {name}: check {', '.join(diff)}. {anchor['reason']}")
     if practice:
+        total = sum(sum(counts.values()) for counts in by_axis.values())
+        print(f"Calibration decisions matching key: {matches}/{total}")
         print("Calibration needs review." if issues else "Calibration matched all anchors.")
         return bool(issues)
 

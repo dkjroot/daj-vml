@@ -17,13 +17,17 @@ def save(path, data):
 
 
 def load(path):
+    return parse_json(path.read_text(encoding="utf-8"))
+
+
+def parse_json(text):
     def distinct(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
             raise ValueError("duplicate JSON key")
         return result
 
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=distinct)
+    return json.loads(text, object_pairs_hook=distinct)
 
 
 def local_chat(port, request, timeout):

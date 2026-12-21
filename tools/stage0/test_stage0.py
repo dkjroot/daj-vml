@@ -107,7 +107,7 @@ class StageZero(unittest.TestCase):
                 packet = path.read_text(encoding="utf-8")
                 self.assertNotIn("secret-rig", packet)
                 self.assertIn(json.dumps(text), packet)
-                self.assertIn(self.kit.keys["search"]["why"], packet)
+                self.assertNotIn(self.kit.keys["search"]["why"], packet)
             with self.assertRaisesRegex(ValueError, "reviewer"):
                 stage0.main(["report", "trial"])
             self.fill(self.folder, "first")
