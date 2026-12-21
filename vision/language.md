@@ -8,15 +8,16 @@ whatever it does. For who DAJ is for, the thesis and the roadmap, see the
 [platform.md](platform.md), and for teaching DAJ to a local model, see
 [training.md](training.md).
 
-Two decisions shape the language:
+**Rust-style syntax leads the v0 design.** The examples and grammar
+below use that candidate. The [syntax study](#51-principles) keeps the
+original notation as a baseline until the model trials settle the choice.
 
 * **Start with WebAssembly (CPU) and WGSL (GPU).** The server and browser
 UI share the Wasm target. Native execution on PCs comes from Wasm runtimes
 that compile Wasm to machine code, and GPU execution from WebGPU.
 * **Core DAJ defines what programs mean.** The types and execution model
-draw on Wasm and WGSL. The source notation can use a subset of an existing
-language wherever its rules fit. Every accepted construct must have a
-specified translation to Core, including its safety and proof obligations.
+draw on Wasm and WGSL. Every accepted construct must have
+a specified translation to Core, including its safety and proof obligations.
 
 Where something is still open, it says so in
 [Open questions](#20-open-questions).
@@ -159,7 +160,7 @@ Wasm's `block`/`loop`/`br` one-to-one, which also keeps verification
 conditions simple.
 * **Multi-value returns.** Functions return several values natively
 (`-> q: u32, r: u32`), with no tuple allocation.
-* **Guaranteed tail calls** (Wasm 3.0). `ret f(x)` in tail position compiles
+* **Guaranteed tail calls** (Wasm 3.0). `return f(x);` in tail position compiles
 to `return_call`, so tail recursion runs in constant stack.
 * **Exception handling** is used internally to unwind a task when a `check`
 traps. It's never exposed as an exception mechanism.
@@ -182,33 +183,34 @@ preserve DAJ's guarantees. Until then it remains a research option.
 
 ## 4. The language at a glance
 
-A complete small program, to fix the feel before the details:
+Binary search in the leading notation. The proof clauses describe what
+the verifier will have to establish.
 
 ```daj
 # search.daj
 use std.order: sorted, contains, cmp
 
 ## Binary search over a sorted fixed-size array.
-find[n](xs: [n]i32, key: i32) -> r: ?u32
+fn find[n](xs: [n]i32, key: i32) -> r: ?u32
   pre sorted(xs)
   post r is some(i) => xs[i] == key
   post r is none => not contains(xs, key)
   example find([1, 3, 5, 7], 5) == some(2)
   example find([1, 3, 5, 7], 4) == none
 {
-  var lo: u32 := 0
-  var hi: u32 := n
+  let mut lo: u32 = 0;
+  let mut hi: u32 = n;
   while lo < hi
     inv lo <= hi <= n
     inv all j < lo: xs[j] < key
     inv all j in hi..n: xs[j] > key
     measure hi - lo
   {
-    mid := lo + (hi - lo) / 2       # overflow-free: proven
-    case cmp(xs[mid], key) {         # in bounds: proven, no runtime check emitted
-      lt: lo = mid + 1
-      gt: hi = mid
-      eq: ret some(mid)
+    let mid = lo + (hi - lo) / 2;
+    match cmp(xs[mid], key) {
+      lt => lo = mid + 1,
+      gt => hi = mid,
+      eq => return some(mid),
     }
   }
   none
@@ -217,17 +219,19 @@ find[n](xs: [n]i32, key: i32) -> r: ?u32
 
 Things to notice:
 
-* Top-level functions need no keyword:
-`name[compile-time params](params) -> results`. Square brackets hold compile-time parameters; lowercase ones
-(`n`) are sizes, uppercase ones are types.
+* `fn name[compile-time params](params) -> results` declares a function.
+Square brackets hold compile-time parameters. Lowercase ones (`n`) are
+sizes, uppercase ones are types.
 * The array length is part of the type, so `xs[mid]` is checked against `n`
 statically.
 * `pre` / `post` / `inv` / `measure` are proof obligations, erased at compile
 time. `example` clauses are concrete cases, checked against the contract on
 its own and run against the implementation.
 * Results can be named (`r`) and referred to in contracts.
-* `x := e` declares an immutable binding; `var x := e` a mutable one; `x = e`
-assigns. `lo <= hi <= n` is a chained comparison.
+* `let x = e;` declares an immutable binding and `let mut x = e;` a mutable
+one. `x = e;` assigns to an existing mutable binding.
+* `match` covers every possible result of `cmp`. A successful search
+returns early. The final expression `none` gives the result otherwise.
 * If the LLM had written `(lo + hi) / 2`, compilation fails with a structured
 diagnostic and a counterexample (see [16.2](#162-structured-diagnostics)).
 * There's no `unsafe`, no `null`, no exception, no lifetime annotation and no
@@ -237,25 +241,22 @@ hidden allocation anywhere in that function.
 
 ### 5.1 Principles
 
-1. **A closed grammar.** Compare the notation below with a candidate using
-a restricted subset of Rust syntax for executable code and DAJ's own
-clauses for contracts, effects and GPU work. The front end accepts only
-listed forms. There is no pass-through to a Rust compiler, crate or macro.
-Where a familiar spelling would suggest the wrong behaviour, change the
-spelling or leave it out. For instance, try `&mut` for an exclusive loan
+1. **A closed grammar.** Borrow `fn`, `let`, `mut`, `match`, `return` and
+ordinary control flow from Rust. DAJ defines its own types, contracts,
+proofs, capabilities and GPU constructs. The front end accepts only listed
+forms and translates them to Core DAJ. There is no pass-through to Rust
+code, crates or macros. In particular, `&` still means an exclusive loan
 limited to one call ([6.1](#61-mutable-value-semantics)).
-2. **Measure the whole editing task.** The initial candidate uses regular
-ASCII forms. Compare it with other encodings on the same generation, repair
-and change tasks across tokeniser families. Verified completion within
-budget decides; token count breaks ties. If a longer form gives models enough
-structure to finish more often, prefer it. Familiarity to a human reader
-carries no weight in that decision. The same applies to names (see
-[5.5](#55-names-are-chosen-for-token-cost)).
-3. **LL(1) and unambiguous.** Every construct is identified by its first
-token or two. Compile-time parameters use `[ ]`, so `<` is only ever a
-comparison. Statements end at a newline; indentation is never significant.
-Every block is delimited by braces (see [5.3](#53-blocks-and-scope)),
-because LLM edit tools mangle whitespace.
+2. **Measure the whole editing task.** Compare Rust-style DAJ with the
+original notation on the same generation, repair and change tasks. Choose
+the form that completes more verified tasks within budget. Break ties on
+total tokens per verified completion ([16.5](#165-how-models-write-daj-is-measured-not-assumed)).
+Use the same rule for [names](#55-names-are-chosen-for-token-cost).
+3. **LL(1) and unambiguous.** Compile-time parameters use `[ ]`, so `<`
+is only ever a comparison. Braces delimit blocks. Simple statements end
+in `;`. A block's final result expression has no semicolon. Declarations
+such as `use` and contract clauses such as `post` retain their line-based
+form. Indentation never changes meaning.
 4. **One stored format.** Text patches and structured edits converge on the
 same canonical source. Layout with a unique interpretation is normalised
 automatically (see [5.4](#54-the-compiler-is-opinionated)).
@@ -272,26 +273,26 @@ constrained decoding through the compiler's query server.
 8. **No macros, no metaprogramming.** Compile-time evaluation of pure
 functions covers the legitimate uses (constant tables, sizes).
 
-**What would familiarity cost?** For a first comparison, take `find` in
-[section 4](#4-the-language-at-a-glance), from the function name through
-the closing brace, including contracts and examples. Strip comments and
-trailing spaces, use LF between lines and omit the final newline. In the
-second version add `fn`, use `let mut` and `let` with `=` and a terminating
-semicolon for the three bindings, and replace `case`, arm colons and `ret`
-with `match`, ` =>` and `return`, adding a comma after each arm. Keep the
-types, proofs and layout fixed.
+**What does familiarity cost?** The [binary search example](#4-the-language-at-a-glance)
+costs four extra tokens on each of the five tokenisers in the
+[pinned panel](#55-names-are-chosen-for-token-cost). That's under 2% for
+this function. Whether it saves a repair round is still an open question.
 
 |Spelling|cl100k|o200k|Qwen|Tekken|DeepSeek|
 |-|-|-|-|-|-|
-|Draft|223|223|228|232|227|
-|Only change `ret` to `return`|223|223|228|232|227|
-|Rust-style declarations and control flow|227|227|232|236|231|
+|Rust-style DAJ (leading candidate)|227|227|232|236|231|
+|Original DAJ (baseline)|223|223|228|232|227|
+|Baseline with only `ret` changed to `return`|223|223|228|232|227|
 
-These are token counts from the pinned panel in [5.5](#55-names-are-chosen-for-token-cost)
-for one example. Both versions are DAJ proposals. The four tokens would
-easily pay for themselves if the familiar form saved a repair round.
-Include cases where familiar habits lead a model astray, such as trying
-to store a loan or silently discard an error.
+To reproduce the comparison, count from `fn find` through the closing
+brace, including contracts and examples. Strip comments and trailing
+spaces, use LF between lines and omit the final newline. For the original
+baseline remove `fn `, change `let mut lo` and `let mut hi` to `var lo`
+and `var hi`, and change `let mid` to `mid`. Use `:=` for all three
+bindings and drop their semicolons. Replace `match` with `case`, each
+arm's ` =>` with `:` and `return` with `ret`. Remove the arm commas.
+Keep types, contracts, proofs and layout fixed. The baseline is for
+experiments only. A released grammar accepts one spelling per construct.
 
 ### 5.2 The whole grammar at a glance
 
@@ -306,14 +307,14 @@ to store a loan or silently discard an error.
 |Opaque and use-once types|`opaque type VerifiedDoc = … valid …`, `once type Pending = … valid …`|
 |Capability interface (host or library)|`cap Store[K, V] model rows: Map[K, Row[V]] { …operations… }`|
 |Validate at runtime|`valid[T](e)`, giving `T ! Invalid[T]`|
-|Function|`name[T: Ord, n](a: T, b: &[n]T) -> r: T ! E`|
+|Function|`fn name[T: Ord, n](a: T, b: &[n]T) -> r: T ! E`|
 |Contract clauses|`pre`, `post`, `changes`, `emits`, `example`; `old(e)` for the value before the call|
 |Kernel|`kernel name[n](…) -> …  each i in 0..n { … }`|
-|Bindings|`x := e`, `var x: T := e`, `x = e`|
+|Bindings|`let x = e;`, `let mut x: T = e;`, `x = e;`|
 |Optional / result types|`?T`, `T ! E`, and `!E` for "nothing, or an error"|
 |Error sets|`type ConfigError = ReadError \| syntax(line: LineNo) valid true`; map with `try e else f`|
 |Record update|`{p with nickname: none}`|
-|Control|`if c { } else { }`, `while c { }`, `for i in 0..n { }`, `case e { pat: … }`, `ret e`, `break`, `next`|
+|Control|`if c { } else { }`, `while c { }`, `for i in 0..n { }`, `match e { pat => …, }`, `return e;`, `break;`, `continue;`|
 |Atomic block|`atomic &store { … }`|
 |Error propagation|`try e`|
 |Function value|`\x, y -> x * y` (always pure)|
@@ -325,9 +326,9 @@ to store a loan or silently discard an error.
 |Concurrency|`par(f(x), g(y))`, `scope { spawn f(a) }`|
 |Requirements on the compiler|`@host`, `@device`, `@shared` (plane), `@par` (must parallelise), `@notrap`|
 
-The complete keyword list is about fifty words: `spec impl use grant type
-valid it with opaque once cap model kernel var if else while for in each case
-ret break next try atomic and or not all any is pre post changes emits inv
+The proposed keywords are `spec impl use grant type
+valid it with opaque once cap model kernel fn let mut if else while for in each
+match return break continue try atomic and or not all any is pre post changes emits inv
 measure example lemma ghost assert by check test par scope spawn shared
 group`. Keeping it that small is part of the primer budget, and each
 addition has to justify itself against it.
@@ -340,10 +341,9 @@ inside expressions, or the reader guessing where something ends.
 - **Every block has braces.** Function bodies, `if` and `else` branches, loop
   bodies, kernels, `scope`, `atomic`, `test` and proof blocks all use
   `{ }`, even when they hold a single statement. So adding a second
-  statement can never silently change what's inside a branch. A `case` arm
-  is a single statement after its pattern or a braced block, with a
-  canonical choice between the two. A second unbraced statement can't sneak
-  in, because the next line must start a new arm.
+  statement can never silently change what's inside a branch. Each `match`
+  arm has a pattern, `=>`, one expression or braced block, and a comma.
+  Multiple statements in an arm need braces.
 - **Every variable is scoped to the block that declares it.** A binding is
   visible from its declaration to the closing brace of its block, and no
   further. There's no hoisting, no function-wide scope, no variable that
@@ -355,12 +355,12 @@ inside expressions, or the reader guessing where something ends.
 - **A bare `{ }` block is how you limit a scope** when a temporary should
   disappear early. It's the same construct as every other block.
 - **Captured values are read-only.** A function value can read immutable
-  bindings from its surroundings; it can never capture a `var`.
+  bindings from its surroundings. It cannot capture a `let mut` binding.
 - **Control leaves blocks only in visible ways:** reaching the closing brace,
-  `ret`, `break`, `next`, or `try` propagating an error. `break` and `next`
-  apply to the innermost loop. To leave an outer `for` loop, name it by its
-  loop variable: `break row` exits the loop over `row`. Shadowing is banned,
-  so that name is unique, and no separate label syntax is needed. It maps
+  `return`, `break`, `continue`, or `try` propagating an error.
+  `break` and `continue` apply to the innermost loop. To leave an outer
+  `for` loop, name its variable. `break row;` exits the loop over `row`.
+  The ban on shadowing makes the loop name unique. This maps
   directly onto Wasm's labelled `br`.
 
 ### 5.4 The compiler is opinionated
@@ -389,7 +389,7 @@ verified revision remains intact.
 
 |Written|Rejected because|Canonical form|
 |-|-|-|
-|`while i < n { …; i = i + 1 }` counting over a range|a range loop is `for`|`for i in 0..n { … }`|
+|`while i < n { …; i = i + 1; }` counting over a range|a range loop is `for`|`for i in 0..n { … }`|
 |`if c { true } else { false }`|redundant branch|`c`|
 |`check(e)` or `valid[T](e)` where the verifier can already prove `e` valid|a runtime check that can never fail|`e`|
 |`valid true` on a payload-free enum|nothing to validate|leave the rule off|
@@ -462,7 +462,7 @@ familiar word can save nothing, and a made-up short form can cost more.
    operator spacing and line breaking are chosen on measured token cost,
    since they're paid on every line. Indentation was measured rather than
    picked by taste, and the canonical format indents with spaces (see
-   below). Multi-character operators (`:=`, `->`, `=>`) must each be a single
+   below). Multi-character operators (`==`, `->`, `=>`) must each be a single
    token.
 
 **Token count is still the tie-breaker.** As in [5.1](#51-principles), the
@@ -475,8 +475,10 @@ covers several tokeniser families using locally stored tokeniser files.
 candidate names, keywords, operators and indentation styles against a pinned
 panel of tokenisers, offline once the files are fetched.
 
-**First measurements (December 2026).** The panel was OpenAI's cl100k and
-o200k, Qwen 2.5 Coder, Mistral's Tekken (Mistral Nemo) and DeepSeek V3, with
+**First measurements (December 2026).** These measurements used the
+original keyword list and sample programs. Rerun the position and layout
+checks on the Rust-style candidate before freezing the grammar.
+The panel was OpenAI's cl100k and o200k, Qwen 2.5 Coder, Mistral's Tekken (Mistral Nemo) and DeepSeek V3, with
 exact revisions pinned in `tools/tokcost/panel.lock.json`. Llama 3.1 and
 Gemma 3 are still to come; their repositories need a licence accepted first.
 
@@ -491,7 +493,7 @@ Gemma 3 are still to come; their repositories need a licence accepted first.
   words other verification languages use (`invariant`, `ensures`,
   `modifies`, `decreases`) take two or three, while DAJ's `inv`, `post`,
   `changes` and `measure` take one. Rules 4 and 1 hold up.
-- **ASCII operators win.** Every ASCII operator in the grammar is one token.
+- **ASCII operators win.** Every ASCII operator tested is one token.
   The Unicode versions cost more: `⇒` takes up to three tokens, `≤`, `≥` and
   `≠` up to two. `..<` takes two.
 - **Indent with spaces.** Most tokenisers merge a tab with the start of the
@@ -592,12 +594,12 @@ as if it were copied. Mutation is allowed, but only of things you own or were
 lent exclusively:
 
 ```daj
-push_all(xs: &[]i32, ys: []i32) {
-  for y in ys { push(&xs, y) }
+fn push_all(xs: &[]i32, ys: []i32) {
+  for y in ys { push(&xs, y); }
 }
 
-var acc: []i32 := []
-push_all(&acc, [1, 2, 3])   # `&` at the call site marks the exclusive loan
+let mut acc: []i32 = [];
+push_all(&acc, [1, 2, 3]);   # `&` at the call site marks the exclusive loan
 ```
 
 Parameters are read-only by default, or `&` for exclusive mutable access
@@ -686,7 +688,7 @@ type Booking     = {room: RoomId, start: Day, end: Day, guests: u8}
                    valid start < end and 1 <= guests <= 8
 type Shape       = circle(r: Len) | rect(w: Len, h: Len) valid true
 
-first[T](xs: NonEmpty[T]) -> T { xs[0] }   # no bounds obligation left to prove
+fn first[T](xs: NonEmpty[T]) -> T { xs[0] }   # no bounds obligation left to prove
 ```
 
 - A value is valid when its own rule holds **and** every component is valid.
@@ -759,7 +761,7 @@ running program; durable recovery is a platform concern
 
 ### 6.6 Algebraic data types and generics
 
-* Records, enums with payloads and exhaustive `case`. No inheritance, no
+* Records, enums with payloads and exhaustive `match`. No inheritance, no
 classes, no subtyping.
 * `?T` (optional, with `some(x)` and `none`) and `T ! E` (result, with
 `ok(x)` and `err(e)`), with `try` for propagation. No `null`, no
@@ -785,14 +787,14 @@ the lowest cost.
 **Unset can never be observed.** Definite initialisation is a compile-time
 rule: the compiler proves every variable, record field and array element is
 assigned before it's read. A record can only be built with every field
-given; an array needs a fill value or a generator. `var x: i32` with no
+given; an array needs a fill value or a generator. `let mut x: i32;` with no
 initialiser is allowed only if every path assigns it before use. So "unset"
 exists only while the compiler is checking the code, never as a runtime
 value.
 
 **Empty is opt-in, and stated in the type.** `i32` always holds an integer.
 `?i32` is either `none` or `some(n)`, and the integer can't be used until a
-`case` or `is` test has dealt with `none`. For collections, empty is a normal
+`match` or `is` test has dealt with `none`. For collections, empty is a normal
 value of `[]T`, distinct from an absent `?[]T`, and `NonEmpty[T]` rules it out
 when it mustn't happen.
 
@@ -800,16 +802,16 @@ when it mustn't happen.
 partial update that leaves some fields alone and clears others, form input,
 layered configuration, decoding JSON where a missing key and `null` mean
 different things), the standard library has a three-state type. Exhaustive
-`case` forces all three to be handled:
+`match` forces all three to be handled:
 
 ```daj
 type Field[T] = unset | empty | set(T) valid true
 
-apply(p: Profile, patch: ProfilePatch) -> Profile {
-  case patch.nickname {
-    unset:  p                                  # not mentioned: keep it
-    empty:  {p with nickname: none}            # explicitly cleared
-    set(n): {p with nickname: some(n)}
+fn apply(p: Profile, patch: ProfilePatch) -> Profile {
+  match patch.nickname {
+    unset => p,   # not mentioned: keep it
+    empty => {p with nickname: none},   # explicitly cleared
+    set(n) => {p with nickname: some(n)},
   }
 }
 ```
@@ -838,10 +840,10 @@ infinity (sensor readings, foreign file formats). An `ieee32` must be
 classified before it can be used as a number:
 
 ```daj
-case classify(reading) {        # reading: ieee32
-  nan:    ret err(sensor_fault)
-  inf(s): ret err(out_of_range(s))
-  fin(v): v                     # v: f32, guaranteed finite
+match classify(reading) {   # reading: ieee32
+  nan => return err(sensor_fault),
+  inf(s) => return err(out_of_range(s)),
+  fin(v) => v,   # v: f32, guaranteed finite
 }
 ```
 
@@ -857,7 +859,7 @@ are no exceptions, no panics and no `unwrap` in user code.
 
 - **Results must be consumed.** A value of type `T ! E` (or `!E`) can't be
   dropped. Calling a fallible function as a bare statement is a compile error.
-  The caller has to `case` on it, propagate it with `try`, or map it to its
+  The caller has to `match` on it, propagate it with `try`, or map it to its
   own error type. There's no "ignore" builtin. If doing nothing really is the
   right response, the code says so by naming the error and handling it with
   an empty block.
@@ -882,17 +884,17 @@ type ReadError   = not_found | denied | bad_utf8
 type LineNo      = u32 valid it >= 1
 type ConfigError = ReadError | syntax(line: LineNo) valid true   # includes every ReadError variant
 
-load_config(dir: Dir[read]) -> Config ! ConfigError {
-  text := try read_text(dir, "app.toml")   # ReadError fits in ConfigError
+fn load_config(dir: Dir[read]) -> Config ! ConfigError {
+  let text = try read_text(dir, "app.toml");   # ReadError fits in ConfigError
   parse_config(text)
 }
 
-start(host: Host) -> !AppError {
-  case load_config(config_dir(host)) {
-    ok(cfg):                run(cfg)
-    err(not_found):         run(defaults())
-    err(denied | bad_utf8): ret err(config_unreadable)
-    err(syntax(n)):         ret err(config_invalid(n))
+fn start(host: Host) -> !AppError {
+  match load_config(config_dir(host)) {
+    ok(cfg) => run(cfg),
+    err(not_found) => run(defaults()),
+    err(denied | bad_utf8) => return err(config_unreadable),
+    err(syntax(n)) => return err(config_invalid(n)),
   }
 }
 ```
@@ -925,8 +927,8 @@ returns a result.
 gets interpreted elsewhere:
 
 ```daj
-q    := sql"SELECT name FROM users WHERE id = {uid}"   # uid becomes a bound parameter
-page := html"<p>Hello, {name}</p>"                     # name is escaped for HTML
+let q = sql"SELECT name FROM users WHERE id = {uid}";   # uid becomes a bound parameter
+let page = html"<p>Hello, {name}</p>";   # name is escaped for HTML
 ```
 
 `Sql`, `Html`, `Url` and `Path` are distinct types. There's no function from
@@ -968,14 +970,14 @@ Capabilities say *whether* a function can touch something. Frames
 ### 7.2 Capabilities are typed and attenuable
 
 ```daj
-load_config(dir: Dir[read]) -> Config ! ConfigError {
-  text := try read_text(dir, "app.toml")   # can't escape `dir`, can't write
+fn load_config(dir: Dir[read]) -> Config ! ConfigError {
+  let text = try read_text(dir, "app.toml");   # can't escape `dir`, can't write
   parse_config(text)                        # pure
 }
 
-main(host: Host) -> !Error {
-  cfg  := try load_config(read_only(try subdir(host.fs, "config")))
-  http := only_host(https(host.net), "api.example.com")
+fn main(host: Host) -> !Error {
+  let cfg = try load_config(read_only(try subdir(host.fs, "config")));
+  let http = only_host(https(host.net), "api.example.com");
   run(cfg, http)
 }
 ```
@@ -1072,7 +1074,7 @@ signature.
 ### 8.3 Explicit runtime checks
 
 ```daj
-pct: Percent := check(raw_input)   # traps the task if raw_input > 100
+let pct: Percent = check(raw_input);   # traps the task if raw_input > 100
 ```
 
 `check` turns an obligation into a runtime test that traps safely on failure.
@@ -1160,10 +1162,10 @@ as an append-only **trace** of events.
 cap Store[K, V]
   model rows: Map[K, Row[V]]            # what the verifier thinks is stored
 {
-  get(s: Store[K, V], k: K) -> ?Row[V]
+  fn get(s: Store[K, V], k: K) -> ?Row[V]
     post r == lookup(s.rows, k)
 
-  put_if(s: &Store[K, V], k: K, expected: Version, v: V) -> !Conflict
+  fn put_if(s: &Store[K, V], k: K, expected: Version, v: V) -> !Conflict
     changes s.rows[k]
     post r is ok => s.rows[k] == {value: v, version: next(expected)}
     post r is err(conflict) => s.rows == old(s.rows)
@@ -1172,7 +1174,7 @@ cap Store[K, V]
 cap Broker
   model sent: []BrokerRequest           # trace: everything ever sent
 {
-  send(b: &Broker, req: BrokerRequest) -> Ack ! SendError
+  fn send(b: &Broker, req: BrokerRequest) -> Ack ! SendError
     changes b.sent
     post b.sent == append(old(b.sent), req)
 }
@@ -1197,7 +1199,7 @@ failure, and includes everything done by helpers and spawned tasks: a
 callee's frame must fit inside its caller's.
 
 ```daj
-rename(db: &Docs, id: DocId, title: Title) -> !RenameError
+fn rename(db: &Docs, id: DocId, title: Title) -> !RenameError
   changes db.docs[id].title, db.docs[id].modified, db.audit
   post r is ok => db.docs[id].title == title
   post r is ok => db.audit == append(old(db.audit), renamed(id, title))
@@ -1222,12 +1224,12 @@ one order") is a postcondition.
 commit together or not at all:
 
 ```daj
-rename(db: &Docs, id: DocId, seen: Version, title: Title) -> !RenameError
+fn rename(db: &Docs, id: DocId, seen: Version, title: Title) -> !RenameError
   changes db.docs[id].title, db.docs[id].modified, db.audit
 {
   atomic &db {
-    try set_title(&db, id, seen, title)        # fails with conflict if the version moved on
-    try append_audit(&db, renamed(id, title))
+    try set_title(&db, id, seen, title);   # fails with conflict if the version moved on
+    try append_audit(&db, renamed(id, title));
   }
 }
 ```
@@ -1256,9 +1258,9 @@ copied into a search result, a count of private documents, a log line chosen
 by a branch on private data. DAJ tracks this with **guarded data**:
 
 ```daj
-show(screen: &Screen, gate: &Gate[ReadDoc], viewer: User, d: Doc) -> !Denied {
-  decision := try decide(&gate, viewer, d.id)     # once value: a fresh decision
-  try release(&screen, viewer, d.body, decision)  # host rechecks at release time
+fn show(screen: &Screen, gate: &Gate[ReadDoc], viewer: User, d: Doc) -> !Denied {
+  let decision = try decide(&gate, viewer, d.id);   # once value: a fresh decision
+  try release(&screen, viewer, d.body, decision);   # host rechecks at release time
 }
 ```
 
@@ -1294,7 +1296,7 @@ contracts, frames, access rules and examples **without bodies**:
 ```daj
 spec sorting
 
-sort[T: Ord](xs: []T) -> r: []T
+fn sort[T: Ord](xs: []T) -> r: []T
   post sorted(r)
   post all v in xs: count(r, v) == count(xs, v)
   post len(r) == len(xs)
@@ -1304,7 +1306,7 @@ sort[T: Ord](xs: []T) -> r: []T
 ```daj
 impl sorting
 
-sort[T: Ord](xs: []T) -> r: []T {
+fn sort[T: Ord](xs: []T) -> r: []T {
   …
 }
 ```
@@ -1335,11 +1337,11 @@ of behaviour the spec only partly covers.
 
 ```daj
 test "duplicates survive sorting" {
-  assert sort([3, 1, 3]) == [1, 3, 3]
+  assert sort([3, 1, 3]) == [1, 3, 3];
 }
 
 test "a dropped broker reply is not resubmitted" {
-  broker := sim_broker(accept_then_drop_reply)
+  let broker = sim_broker(accept_then_drop_reply);
   …
 }
 ```
@@ -1378,11 +1380,11 @@ arrays, whose function arguments must be shared-plane:
 |`gen[n](f)`, `gen[m, n](f)`|Build an array from an index function.|
 
 ```daj
-saxpy[n](a: f32, x: [n]f32, y: [n]f32) -> [n]f32 {
+fn saxpy[n](a: f32, x: [n]f32, y: [n]f32) -> [n]f32 {
   map(x, y, \xi, yi -> a * xi + yi)
 }
 
-matmul[m, k, n](a: [m][k]f32, b: [k][n]f32) -> [m][n]f32 {
+fn matmul[m, k, n](a: [m][k]f32, b: [k][n]f32) -> [m][n]f32 {
   gen[m, n](\i, j -> dot(a[i], col(b, j)))
 }
 ```
@@ -1417,7 +1419,7 @@ features whose safety the verifier can prove:
 kernel histogram[n](xs: [n]u8) -> h: [256]u32
   each i in 0..n
 {
-  atomic_add(&h[xs[i]], 1)   # integer add commutes, so the result is deterministic
+  atomic_add(&h[xs[i]], 1);   # integer add commutes, so the result is deterministic
 }
 ```
 
@@ -1454,7 +1456,7 @@ anyway. `ieee32` values stay on the host plane.
 
 ## 11. Concurrency
 
-* **Fork-join for pure code**: `a, b := par(f(x), g(y))`. Deterministic.
+* **Fork-join for pure code**: `let (a, b) = par(f(x), g(y));`. Deterministic.
 * **Structured tasks for effectful code**: tasks live inside a `scope` and
 can't outlive it. They communicate only through channels that carry owned
 values. No locks, no atomics on the host plane, no shared memory. Shared
@@ -1463,8 +1465,8 @@ frames and atomic blocks ([section 9](#9-core-features-for-applications)).
 
 ```daj
 scope {
-  spawn fetch(tx, http)
-  spawn store(rx, dir)
+  spawn fetch(tx, http);
+  spawn store(rx, dir);
 }
 ```
 
@@ -1655,7 +1657,7 @@ where the fix is mechanical:
 ```json
 {
   "code": "E-OVERFLOW",
-  "span": { "file": "search.daj", "line": 20, "col": 12, "len": 13 },
+  "span": { "file": "search.daj", "line": 20, "col": 15, "len": 13 },
   "function": "find",
   "obligation": "lo + hi <= max(u32)",
   "counterexample": { "n": 4294967295, "lo": 2147483648, "hi": 4294967295 },
@@ -1721,6 +1723,18 @@ selected spec revision;
 * format code and return the canonical form.
 
 ### 16.5 How models write DAJ is measured, not assumed
+
+For the syntax trial, render each task in Rust-style DAJ and in the
+original notation from the same Core program. Hold the model, approved
+contract, editing method and budgets fixed. Run the base model first to
+measure any advantage from familiarity. Track unsupported Rust features
+separately, including attempts to store a loan or use a macro.
+
+Count tokens spent on the prompt and reference card, generated code,
+tool calls, diagnostics and repairs across **all attempts**, including
+failed ones. Divide by the number of verified completions. With no
+verified completions report the failure count and total spend, leaving
+the ratio undefined. Report first-attempt verification separately.
 
 Compare text patches with compiler-assisted structured edits. For the same
 change, one model run might patch a function body while another inserts a
@@ -1837,10 +1851,10 @@ the formal semantics; Lean allows mechanising the core). Leaning Rust for
 the toolchain with a Lean model of Core DAJ alongside.
 2. **Which SMT solver.** Z3 vs cvc5, or both with cross-checking. cvc5's
 proof production is attractive for hardening.
-3. **Exact notations.** The grammar above is a first proposal. Choices like
-`\` for function values, `#` for comments, `:=` for bindings and `T ! E`
-for results should be settled by the model tasks and token measurements in
-phases 0–2.
+3. **Exact notations.** Rust-style declarations and control flow lead the
+trial. Do models handle DAJ's `\` for function values, `#` for comments,
+`&` for exclusive loans and `T ! E` for results reliably alongside them?
+Test each choice on the paired tasks in phases 0–2.
 4. **64-bit types on the device plane.** Emulate `i64`/`u64` (and maybe
 `f64`) in WGSL at a visible cost, or keep them host-only?
 5. **Graphics shaders.** Should the device plane expose WGSL vertex and
@@ -1872,9 +1886,9 @@ handler functions applied with `try e else f`.
 deliberate cost. Check on real code that it stays small, and that rules are
 simple enough for the verifier to discharge construction obligations
 automatically.
-15. **Leaving nested `while` loops.** `break row` names a `for` loop by its
+15. **Leaving nested `while` loops.** `break row;` names a `for` loop by its
 variable; `while` loops have no name. Is "restructure into a function and
-`ret`" acceptable, or does `while` need a name too?
+`return`" acceptable, or does `while` need a name too?
 16. **Keyword growth.** The application features took the keyword list from
 about forty to about fifty. Could any of them (`cap`, `model`, `spec`,
 `impl`) become library-level declarations instead?
@@ -1884,9 +1898,8 @@ import in many files but becomes a reserved word (see
 programs.
 18. **Choosing single-token keywords.** The first measurements
 ([5.5](#55-names-are-chosen-for-token-cost)) leave two decisions. Which
-replacements for `opaque` and `ghost` (and the library's `stencil`)? And
-where a familiar word like `return` costs the same single token as `ret`,
-which one do models get right more often, with and without a DAJ LoRA? Both
-are settled by the phase 0 tasks, not by token counts. The panel also still
+replacements for `opaque` and `ghost` (and the library's `stencil`)? The
+trial starts with `return`. Compare its first-attempt success rate with
+`ret`, with and without a DAJ LoRA. The panel also still
 needs the Llama and Gemma tokenisers.
 19. **Name.** "DAJ" is a working name.

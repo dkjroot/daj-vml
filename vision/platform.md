@@ -128,7 +128,7 @@ This makes UI rules verifiable. "Releasing the marker only proposes a price
 and never submits" is a postcondition on `update`:
 
 ```daj
-update(m: Model, e: Event) -> next: Model, cmds: []Command
+fn update(m: Model, e: Event) -> next: Model, cmds: []Command
   post e is released and m.release_mode == propose
        => not any c in cmds: c is submit_change(_, _)
   post all o in next.orders: o.submitted and not o.resolved => o.pending

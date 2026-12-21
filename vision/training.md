@@ -123,12 +123,16 @@ training set is built.
 - **Notation changes don't throw data away.** Until the grammar freezes,
   names and notation will change. Re-rendering the corpus is cheap;
   regenerating and re-verifying it isn't.
-- **Notation can be tested by training.** Render the same corpus in two
-  candidate notations, or with two candidate naming tables, train a small
-  adapter on each, and compare verified completions on the held-out tasks.
-  That's the strongest evidence the syntax study in phase 0 can get, and it
-  feeds straight into the naming rules
-  ([language.md 5.5](language.md#55-names-are-chosen-for-token-cost)).
+- **Test the benefit of familiarity before training.** Start with the
+  Rust-style candidate. Render the same Core programs in the original
+  notation for comparison. Give the same base model a matching reference
+  card for each run. Record first-attempt success and how often it reaches
+  for Rust features that DAJ excludes.
+- **Repeat with paired adapters.** Train one small adapter per notation
+  on the same examples. Compare verified completions and total tokens per
+  success on the same held-out tasks once the verifier is available.
+  This separates what the model already knew from what it learned during
+  training. See the [trial design](language.md#165-how-models-write-daj-is-measured-not-assumed).
 - **Diagnostics are rendered the same way** from their structured form, so
   a reworded error message doesn't make old repair examples stale.
 
@@ -215,7 +219,7 @@ starting once there's something to check data with:
 
 |After|Training work|
 |-|-|
-|Phase 0: core spec and syntax study|No training yet. Tokeniser measurements for names and notation; choose candidate base models with the card.|
+|Phase 0: core spec and syntax study|No training yet. Measure names and notation. Prepare the Rust-style card and the original baseline for the same base models.|
 |Phase 1: front end and interpreter|Data that type-checks and passes its examples. A first small adapter for syntax and names, plus notation experiments with paired adapters on re-rendered data.|
 |Phase 2: verifier|Verified data and verifier-driven repair pairs. The main adapter. The sorting repair trials rerun with it.|
 |Phase 3 onwards|Programs that run under the host, platform libraries, tool-use transcripts. Expert iteration, then reinforcement learning.|

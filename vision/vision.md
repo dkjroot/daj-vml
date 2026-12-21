@@ -65,10 +65,16 @@ applies at every scale, from reading a byte to recovering an interrupted
 order. [Module discovery](platform.md#9-module-discovery-and-registration)
 sets out what the tools can enforce.
 
-A model may already know how to write a loop in Rust. It still needs to
-learn what DAJ allows in that loop and how to prove it correct. A restricted
-existing syntax is a candidate. Keep the primer short, respect existing IP
-and pick one spelling for each construct.
+**Rust-style syntax is the leading candidate for v0.** A model that
+already knows how to write a Rust loop may get the DAJ version right on
+its first attempt. In the [binary search comparison](language.md#51-principles)
+the Rust-style version cost just four extra tokens. Avoiding a single
+repair could save far more. We still need to test that with models.
+
+Use the Rust-style form for examples and the first primer. Keep the
+original notation as a benchmark. Both express the same Core DAJ rules
+for safety, verification and execution. Keep the primer short, respect
+existing IP and settle on one spelling for each construct.
 
 Human readability belongs at the design interface. A compact or unfamiliar
 source form earns its place if models use it to deliver correct changes more
@@ -213,8 +219,8 @@ patch code is grounds to rethink the design.
 **Phases:**
 
 0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
-   operational semantics. Compare the draft notation with a restricted
-   Rust-style candidate on model generation and edit tasks, with token costs
+   operational semantics. Start with Rust-style DAJ and compare it with
+   the original notation on generation, repair and edit tasks, counting tokens
    across tokenisers. Measure the core naming table the same way
    (language.md section 5.5). Draft the reference card and paired text
    and structured edit tasks. *Exit: both spellings of the trial programs
@@ -233,8 +239,8 @@ patch code is grounds to rethink the design.
    *Exit: a second consumer reuses the registered sort, a renamed copy is
    caught, and a request for a stronger guarantee exposes the missing proof.
    One v0 grammar selected by verified completions within budget, with
-   token cost breaking ties. ≥ 95% of safety obligations auto-discharged
-   on the benchmark set. Two different sort
+   total tokens per verified completion breaking ties. ≥ 95% of safety
+   obligations auto-discharged on the benchmark set. Two different sort
    algorithms verified against one approved spec revision; the three repair
    trials scored; a rename verified within its frame and a version whose
    helper also clears the document body rejected; text patches benchmarked
