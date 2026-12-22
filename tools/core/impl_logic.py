@@ -65,26 +65,33 @@ def _count(xs, key, end, visit):
     histogram = z3.Function("occurrences", xs.sort(), integer, integer, integer)
     # Counts lie in 0..end. Split the last item of an extended prefix
     # so a loop can prove a tally one element at a time.
-    if z3.is_add(end) and end.num_args() == 2 and z3.eq(end.arg(1), z3.IntVal(1)):
-        previous = end.arg(0)
-        return z3.If(end <= 0, 0, visit(xs, previous)
-                     + z3.If(xs[previous] == key, 1, 0))
+    if z3.is_add(end) and end.num_args() == 2:
+        for i in (1, 0):
+            if z3.eq(end.arg(i), z3.IntVal(1)):
+                previous = end.arg(1 - i)
+                return z3.If(end <= 0, 0, visit(xs, previous)
+                             + z3.If(xs[previous] == key, 1, 0))
     raw = histogram(xs, key, end)
     return z3.If(raw < 0, 0, z3.If(raw > end, end, raw))
 
 
-def membership_facts(clause, env, n):
+def permutation(clause, env, n):
     """Consequence of equal multiplicities over all keys of one full array.
 
     Counts on those distinct keys already sum to n. Both arrays have length
     n, so neither can contain a value absent from the other. Recognise only
     the full range and an actual element of one of the two counted arrays.
     """
+    if clause.op == "same":
+        a, b = clause.args
+        if a.op == b.op == "var":
+            return env[a.value], env[b.value]
+        return
     if clause.op != "all":
         return
     start, stop, predicate = clause.args
-    if (start.op != "integer" or start.value != "0" or stop.op != "var"
-            or not z3.eq(env[stop.value], n) or predicate.op != "=="):
+    full = stop.op == "len" or (stop.op == "var" and z3.eq(env[stop.value], n))
+    if start.op != "integer" or start.value != "0" or not full or predicate.op != "==":
         return
     left, right = predicate.args
     if left.op != "count" or right.op != "count":
@@ -96,7 +103,14 @@ def membership_facts(clause, env, n):
     base, index = key.args
     if base not in (a, b) or index.op != "var" or index.value != clause.value:
         return
-    for xs, ys in ((env[a.value], env[b.value]), (env[b.value], env[a.value])):
+    return env[a.value], env[b.value]
+
+
+def membership_facts(clause, env, n):
+    arrays = permutation(clause, env, n)
+    if arrays is None:
+        return
+    for xs, ys in (arrays, arrays[::-1]):
         i, j = z3.FreshInt(), z3.FreshInt()
         match = z3.Exists(j, z3.And(inside(j, n), xs[i] == ys[j]))
         yield z3.ForAll(i, z3.Implies(inside(i, n), match))

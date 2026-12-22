@@ -89,7 +89,8 @@ class Check:
             require(spec, other.name != spec.name and other.name not in self.imports,
                     "self import or duplicate component")
             require(spec, other.name not in {"some", "len", "u32", "sorted", "contains",
-                                             "count", "ordered", "same", "hits"},
+                                             "count", "ordered", "same", "hits",
+                                             "map", "atomic_add", "ok", "err"},
                     "import shadows a primitive")
             self.imports[other.name] = other
 
@@ -188,12 +189,12 @@ class Check:
 
 def validate(program: Program):
     spec = program.contract
-    validate_contract(spec)
-    env = {spec.name: None, spec.result.name: None}
+    checker = Check(program)
+    validate_contract(spec, reserved=checker.imports)
+    env = dict.fromkeys((*checker.imports, spec.name, spec.result.name))
     if spec.size:
         env[spec.size.name] = "u32"
     env.update((param.name, param.type) for param in spec.params)
-    checker = Check(program)
     result = checker.block(program.body, env, set())
     require(spec, checker.called == checker.imports.keys(), "unused component import")
     require(program.body, result in {spec.result.type, "never"}, "wrong or missing result")

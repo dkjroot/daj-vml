@@ -36,7 +36,7 @@ LIMIT = 8 * 1024 * 1024
 
 def save(library, path):
     from discovery import digest
-    data = dict(format=1, snapshot=library.snapshot, sources=library.sources(),
+    data = dict(format=2, snapshot=library.snapshot, sources=library.sources(),
                 records=library.records)
     bundle = json.dumps(dict(data, checksum=digest(data)), indent=2) + "\n"
     if len(bundle) > LIMIT:
@@ -48,19 +48,30 @@ def save(library, path):
 
 def load(path):
     from discovery import digest
-    from library import Library, Source
+    from library import Library, Source, declaration
     data = json.loads(read(path, LIMIT), object_pairs_hook=distinct)
     if not isinstance(data, dict):
         raise Diagnostic("PIN", At(1, 1), "expected a library bundle")
     checksum = data.pop("checksum", None)
-    if (set(data) != {"format", "snapshot", "sources", "records"} or data["format"] != 1
+    if (set(data) != {"format", "snapshot", "sources", "records"} or data["format"] not in (1, 2)
             or checksum != digest(data)):
         raise Diagnostic("PIN", At(1, 1), "invalid or modified library bundle")
     # A checksum catches accidents. No saved proof or dependency claim is trusted.
-    library = Library(Source(**row) for row in data["sources"])
-    if data["snapshot"] != library.snapshot:
+    sources = [Source(**row) for row in data["sources"]]
+    library = Library(sources)
+    rebuilt = library.snapshot
+    if data["format"] == 1:
+        # M4 wrote sources in dependency order and pinned only linked revisions.
+        order = [declaration(s.spec, s.spec_style).name for s in sources]
+        records = library.records
+        rebuilt = digest([(name, records[name]["revision"]) for name in order])
+    if data["snapshot"] != rebuilt:
         raise Diagnostic("PIN", At(1, 1), "rebuilt library differs from pinned revisions")
     return library
+
+
+def label(item):
+    return f"deprecated, use {item['replacement']}" if item["replacement"] else "current"
 
 
 def show(library, action, *, as_json):
@@ -70,7 +81,7 @@ def show(library, action, *, as_json):
         return
     print(f"{action} {len(rows)} verified components in {library.snapshot}")
     for row in rows:
-        print(f"{row['name']} {row['revision'][:12]}  proof {row['proof']}  {row['purpose']}")
+        print(f"{row['name']} {row['revision'][:12]}  {label(row)}  proof {row['proof']}  {row['purpose']}")
         for match in row["search"]:
             if match["status"] == "open":
                 print(f"  Unresolved candidate {match['name']}. {match['reason']}")
@@ -111,7 +122,7 @@ def run(args):
         print(json.dumps(value))
     elif args.show:
         item = library.interface(args.show)
-        print(json.dumps(item, indent=2) if args.json else item["spec"].rstrip())
+        print(json.dumps(item, indent=2) if args.json else f"{label(item)}\n{item['spec'].rstrip()}")
     elif args.find:
         matches = library.find(declaration(read(args.find), args.spec_style))
         if args.json:
@@ -120,12 +131,12 @@ def run(args):
             if not matches:
                 print("No matching signatures in this snapshot.")
             for item in matches:
-                print(f"{item['name']} {item['revision']}  {item['status']}  {item['purpose']}")
+                print(f"{item['name']} {item['revision']}  {label(item)}  {item['status']}  {item['purpose']}")
                 if "example" in item:
                     print("  Replayed gap", json.dumps(item["example"]))
                 if "reason" in item:
                     print("  Unresolved", item["reason"])
-        if not any(item["status"] == "compatible" for item in matches):
+        if not any(item["status"] == "compatible" and not item["replacement"] for item in matches):
             return 2 if any(item["status"] == "open" for item in matches) else 1
     else:
         show(library, "Loaded", as_json=args.json)

@@ -6,10 +6,11 @@ from types import MappingProxyType
 
 import z3
 
-from checker import ARITIES
+from checker import ARITIES, NON_CORE_CALLS
+from admission import admit_snapshot, require_current
 from discovery import compare, digest, executable_id, revision, signature
 from execute import execute
-from impl_verify import verify
+from impl_verify import replay_failure, verify
 from lower_contract import lower as contract
 from lower_program import dependencies, lower
 from parser import parse
@@ -54,6 +55,10 @@ def _linked_proof(program, approved, programs, *, timeout_ms):
         if linked is None or linked.contract != required:
             raise Diagnostic("LINK", required.at, f"unverified revision of {required.name}")
     report = verify(program, approved, timeout_ms=timeout_ms)
+    if report["status"] == "open" and program.imports:
+        failure = replay_failure(program, report["issue"], links=programs)
+        if failure:
+            report.update(status="failed", execution=failure)
     if report["status"] == "conditional":
         sample = report.pop("sample")
         try:
@@ -74,7 +79,7 @@ class Library:
         changed = set()
         for source in sources:
             spec = declaration(source.spec, source.spec_style)
-            if spec.name in changed or spec.name in ARITIES or spec.name in {"ok", "err", "atomic_add", "map"}:
+            if spec.name in changed or spec.name in ARITIES or spec.name in NON_CORE_CALLS:
                 raise Diagnostic("NAME", spec.at, f"duplicate or reserved component {spec.name}")
             changed.add(spec.name)
             items[spec.name] = source
@@ -82,7 +87,7 @@ class Library:
             raise ValueError("empty library")
 
         programs, records, copies, samples = {}, {}, {}, {}
-        toolchain = {"rules": "pure-core-4", "z3": z3.get_version_string()}
+        toolchain = {"rules": "pure-core-5", "z3": z3.get_version_string()}
         active = set()
 
         def register(name):
@@ -120,32 +125,25 @@ class Library:
                     raise Diagnostic(code, at, f"{name} {issue['code']}. {issue['message']}")
                 sample = proof["replayed"]
 
-            search = []
-            for other, p in programs.items():
-                if signature(approved) != signature(p.contract):
-                    continue
-                match = compare(approved, p.contract, timeout_ms=min(timeout_ms, 3000))
-                if match["status"] == "compatible":
-                    raise Diagnostic("REUSE", approved.at, f"{other} already meets {name}. Import it instead.")
-                search.append(dict(name=other, revision=records[other]["revision"], **match))
             pins = {s.name: records[s.name]["revision"] for s in program.imports}
             interface = revision(approved)
             core = revision(program)
             key = digest([core, toolchain])
             records[name] = dict(name=name, purpose=item.purpose, gap=item.gap,
                                  contract=interface, proof_key=key, imports=pins,
-                                 revision=digest([core, pins]), search=search, toolchain=toolchain,
+                                 revision=digest([core, pins]), search=[], toolchain=toolchain,
                                  proof="reused" if reused else "checked")
             programs[name], copies[identity], samples[name] = program, name, sample
             active.remove(name)
 
-        for name in items:
+        for name in sorted(items):
             register(name)
+        admit_snapshot(programs, records, base, timeout_ms=min(timeout_ms, 3000))
         self._sources = MappingProxyType({name: items[name] for name in programs})
         self._programs = MappingProxyType(programs)
         self._samples = samples
         self._records = records
-        self.snapshot = digest([(k, r["revision"]) for k, r in records.items()])
+        self.snapshot = digest([(k, r["revision"], r["replacement"]) for k, r in sorted(records.items())])
 
     @property
     def records(self):
@@ -161,13 +159,18 @@ class Library:
         return dict(deepcopy(self._records[name]), spec=item.spec, style=item.spec_style)
 
     def find(self, wanted):
-        return [dict(name=name, revision=self._records[name]["revision"],
-                     contract=self._records[name]["contract"], purpose=self._sources[name].purpose,
-                     **compare(wanted, p.contract))
-                for name, p in self._programs.items() if signature(wanted) == signature(p.contract)]
+        matches = []
+        for name, program in self._programs.items():
+            if signature(wanted) == signature(program.contract):
+                record = self._records[name]
+                matches.append(dict(name=name, revision=record["revision"], replacement=record["replacement"],
+                                    contract=record["contract"], purpose=self._sources[name].purpose,
+                                    **compare(wanted, program.contract)))
+        return sorted(matches, key=lambda m: (bool(m["replacement"]), m["status"] != "compatible", m["name"]))
 
     def prove(self, module, approved, *, timeout_ms=15000):
         program = resolve(module, self._programs)
+        require_current(program, self._records)
         report = _linked_proof(program, approved, self._programs, timeout_ms=timeout_ms)
         report.update(snapshot=self.snapshot,
                       imports={s.name: self._records[s.name]["revision"] for s in program.imports})
@@ -176,4 +179,6 @@ class Library:
     def run(self, name, inputs, *, fuel=10000):
         if name not in self._programs:
             raise Diagnostic("LINK", At(1, 1), f"unregistered component {name}")
+        if replacement := self._records[name]["replacement"]:
+            raise Diagnostic("DEPRECATED", At(1, 1), f"{name} is deprecated. Use {replacement}.")
         return execute(self._programs[name], inputs, links=self._programs, fuel=fuel)

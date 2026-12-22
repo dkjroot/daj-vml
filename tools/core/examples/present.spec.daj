@@ -1,0 +1,3 @@
+fn present[n](xs: [n]i32, key: i32, enabled: bool) -> r: bool
+  pre sorted(xs)
+  post r == (enabled and contains(xs, key))

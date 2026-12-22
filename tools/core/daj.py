@@ -47,6 +47,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    lint = sub.add_parser("lint", help="check local source or a consumer manifest for verified upgrades")
+    lint.add_argument("path", type=Path)
+    lint.add_argument("--library", required=True, type=Path)
+    lint.add_argument("--against", type=Path, help="separate approved declaration for a single file")
+    lint.add_argument("--style", choices=("rust", "original"), default="rust")
+    lint.add_argument("--spec-style", choices=("rust", "original"), default="rust")
+    lint.add_argument("--json", action="store_true")
+    output = lint.add_mutually_exclusive_group()
+    output.add_argument("--patch", type=Path, help="write proposed project changes to a fresh patch")
+    output.add_argument("--publish", choices=("github", "gitlab"), help="open a draft review in trusted CI")
+    lint.add_argument("--base", help="target branch for --publish")
     for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review", "verify"):
         p = sub.add_parser(command)
         p.add_argument("path", type=Path)
@@ -86,6 +97,9 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "lint":
+            from upgrade import lint
+            return lint(args)
         if args.command in {"library", "register"}:
             return library_command(args)
         if args.command == "replay":

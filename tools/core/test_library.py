@@ -96,18 +96,21 @@ class Composition(unittest.TestCase):
         xs, key = example["inputs"]["xs"], example["inputs"]["key"]
         self.assertGreater(example["result"]["some"], xs.index(key))
         bad = parse((EXAMPLES / "first.bad.daj").read_text(encoding="utf-8"))
-        proof = self.lib.prove(bad, wanted)
-        self.assertEqual((proof["status"], proof["issue"]["code"]), ("open", "POSTCONDITION"))
-        self.assertNotIn("execution", proof)
+        self.rejects("DEPRECATED", self.lib.prove, bad, wanted)
+        old = Library([ENTRIES["search"]])
+        proof = old.prove(bad, wanted)
+        self.assertEqual((proof["status"], proof["issue"]["code"]), ("failed", "POSTCONDITION"))
+        self.assertEqual(proof["execution"]["code"], "POSTCONDITION")
         # Substitution also works in the stronger direction under another name.
         request = declaration(ENTRIES["search"].spec.replace("fn search", "fn lookup"))
         self.assertEqual([m["status"] for m in self.lib.find(request)], ["compatible"] * 2)
 
     def test_preconditions_and_guarded_calls(self):
         spec = "fn exists[n](xs: [n]i32, key: i32) -> r: bool\n post r == contains(xs, key)"
-        bad = component(spec, "search(xs, key) is some(i)")
+        bad = component(spec, "first(xs, key) is some(i)")
         report = self.lib.prove(parse(bad.body), declaration(spec))
         self.assertEqual(report["issue"]["code"], "CALL_PRE")
+        self.assertEqual(report["execution"]["code"], "CALL_PRE")
         unguarded = declaration(ENTRIES["search"].spec.replace("  pre sorted(xs)\n", ""))
         for row in self.lib.find(unguarded):
             self.assertEqual(row["example"]["gap"], "precondition")
@@ -156,7 +159,7 @@ class Composition(unittest.TestCase):
         weak = SORT.spec.split("  post all")[0]
         broken = replace(SORT, spec=weak, body=SORT.body.replace(SORT.spec, weak))
         error = self.rejects("UNKNOWN", Library, [broken], base=self.lib, timeout_ms=2000)
-        self.assertIn("minimum", str(error))
+        self.assertIn("has POSTCONDITION", str(error))
         self.assertEqual(self.lib.run("minimum", {"xs": [3, 1, 3]}), 1)
         self.rejects("FIXED", Library, [replace(SORT, spec=weak)], base=self.lib)
 
@@ -242,7 +245,7 @@ class Composition(unittest.TestCase):
                 save(self.lib, path)
             self.assertEqual(load(path).snapshot, self.lib.snapshot)
             raw = json.loads(path.read_text(encoding="utf-8"))
-            raw["sources"][0]["body"] = SORT.spec + "{ xs }"
+            next(row for row in raw["sources"] if row["spec"] == SORT.spec)["body"] = SORT.spec + "{ xs }"
             path.write_text(json.dumps(raw), encoding="utf-8")
             self.rejects("PIN", load, path)
             # Even a newly checksummed bundle cannot supply its own proof.
@@ -267,6 +270,6 @@ class Composition(unittest.TestCase):
             found = cli("library", path, "--find", EXAMPLES / "first.spec.daj", "--json")
             self.assertEqual(found["snapshot"], built["snapshot"])
             self.assertTrue(cli("library", path, "--run", "has", "--inputs", EXAMPLES / "has.json"))
-            proof = cli("verify", EXAMPLES / "first.bad.daj", "--against", EXAMPLES / "first.spec.daj",
-                        "--library", path, "--json", expected=2)
-            self.assertEqual(proof["issue"]["code"], "POSTCONDITION")
+            proof = cli("verify", EXAMPLES / "first.daj", "--against", EXAMPLES / "first.spec.daj",
+                        "--library", path, "--json")
+            self.assertEqual(proof["status"], "verified")

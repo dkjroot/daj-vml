@@ -479,6 +479,37 @@ Register the resulting first-match operation once. Both the server and
 the UI can then import it. On `[2, 2, 5]`, a result of index 1 for key 2
 satisfies the original search contract and fails the new one.
 
+**Keep one current recommendation for each capability.** Compare the
+whole proposed catalogue before admitting changes. A stronger search
+can replace an older one when it accepts all the old inputs, meets all
+the old obligations and improves at least one. Compare resource bounds,
+targets, effects and other required properties wherever the contract
+specifies them. A faster implementation of the same contract can become
+the next revision of the same entry after review of the evidence.
+Unmeasured performance stays unknown. Two incomparable operations can
+both meet a third, less demanding request. Show that choice to the
+designer. Manifest order, popularity and a solver timeout cannot settle it.
+
+**Deprecation requires action.** Block new uses and require migration of
+current callers with the update. A pinned historic release is still a
+record of what shipped. Run the same upgrade check locally, on changes
+and when a new catalogue arrives, even if no application source changed.
+AI maintainers should propose the verified migration at the first such
+opportunity. In authorised CI this means opening a draft MR or PR.
+Keep the approved specifications fixed. Show the old and new pins,
+changed calls and any choices left open by the old contracts. A proof
+of substitution can still allow a different answer on duplicates.
+Flag blocked upgrades promptly for a designer. Never weaken a contract
+or silently change the deployed software to get a green build.
+
+**Look inside submissions.** When a smaller operation has a useful
+independent contract, look it up first. If missing, extract it, give it
+its own specification and verification, and make the original caller use
+it. Start with repeated computations and recognisable existing bodies.
+Review the proposed boundary and its purpose. A repeated calculation in
+one scope might only need a local binding. The current Core recognises a
+[limited set of patterns](core.md#catalogue-admission-and-upgrades).
+
 **What can the tools enforce?** Check new registrations against a pinned
 snapshot of the configured library. Require a record of the search,
 selected revisions and outstanding differences. Reject renamed copies

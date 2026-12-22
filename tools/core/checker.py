@@ -10,6 +10,7 @@ from tree import Diagnostic, Node
 BOUNDS = {"i32": (-2147483648, 2147483647), "u32": (0, 4294967295), "u8": (0, 255)}
 NUMERIC = {*BOUNDS, "int"}
 NAME = re.compile(r"[a-z][a-z0-9_]*")
+NON_CORE_CALLS = {"map", "atomic_add", "ok", "err"}
 ARRAY = re.compile(r"\[([^\]]+)\](.+)")
 ARITIES = {
     "some": 1, "len": 1, "u32": 1, "sorted": 1, "contains": 2,
@@ -33,7 +34,7 @@ class Checker:
         self.scopes: list[dict[str, Binding]] = [{}]
         self.sizes: set[str] = set()
         self.result = ""
-        self.reserved: set[str] = set()
+        self.reserved = set(self.imports)
 
     @staticmethod
     def fail(node: Node, message: str, code: str = "TYPE"):
@@ -131,11 +132,11 @@ class Checker:
         self.reserved.add(result.value)
         for child in function.children:
             if child.tag == "pre":
-                self.expr(child.children[0], "bool", logic=True)
+                self.clause(child)
             elif child.tag == "post":
                 with self.scope():
                     self.scopes[-1][result.value] = Binding(self.result, result)
-                    self.expr(child.children[0], "bool", logic=True)
+                    self.clause(child)
             elif child.tag == "block":
                 self.block(child, self.result)
             elif child.tag not in {"size", "param", "result"}:
@@ -147,6 +148,20 @@ class Checker:
                        for p in function.children):
                 self.unsupported(function, f"size {size} needs an input array")
         return self.types
+
+    def clause(self, node):
+        # Check before contextual inference can treat a call on the left
+        # of a comparison differently from one on the right.
+        def visit(expr):
+            if expr.tag == "call" and expr.value not in ARITIES:
+                if expr.value in NON_CORE_CALLS or not NAME.fullmatch(expr.value):
+                    self.unsupported(expr, f"call {expr.value} is outside the core")
+                self.unsupported(expr, "component calls belong in executable code")
+            for child in expr.children:
+                visit(child)
+
+        visit(node.children[0])
+        return self.expr(node.children[0], None if node.tag == "measure" else "bool", logic=True)
 
     def hint(self, node: Node) -> str | None:
         """Find a concrete contextual type without checking or consuming a binding."""
@@ -329,7 +344,7 @@ class Checker:
 
     def check_call(self, node: Node):
         name = node.value
-        if name in {"map", "atomic_add", "ok", "err"} or name[:1].isupper():
+        if name in NON_CORE_CALLS or name[:1].isupper():
             self.unsupported(node, f"call {name} is outside the core")
         if name in self.imports:
             arity = len(self.imports[name].params)
@@ -345,8 +360,6 @@ class Checker:
         self.check_call(node)
         name, args = node.value, node.children
         if name in self.imports:
-            if logic:
-                self.unsupported(node, "component calls belong in executable code")
             spec = self.imports[name]
             for arg, p in zip(args, spec.params, strict=True):
                 self.expr(arg, self.import_type(node, p.type))
@@ -442,8 +455,8 @@ class Checker:
             ):
                 self.fail(node, "while needs one or more invariants and exactly one measure")
             for clause in clauses[:-1]:
-                self.expr(clause.children[0], "bool", logic=True)
-            measure = self.expr(clauses[-1].children[0], logic=True)
+                self.clause(clause)
+            measure = self.clause(clauses[-1])
             if measure not in NUMERIC:
                 self.fail(clauses[-1], "measure must be an integer")
             self.block(body, "unit")

@@ -13,7 +13,7 @@ import z3
 from daj import main
 from execute import execute
 from impl_logic import occurrences, ordered
-from impl_verify import verify
+from impl_verify import Outstanding, State, Verifier, verify
 from lower_contract import lower as contract
 from lower_program import lower
 from parser import parse
@@ -42,6 +42,83 @@ def check(text, approved=None, **kwargs):
 
 
 class ImplementationTests(unittest.TestCase):
+    def test_tally_and_non_adjacent_loop_order(self):
+        tally = """fn tally[n](xs: [n]i32, k: i32) -> r: u32
+ post r == count(xs, k)
+{
+ let mut i: u32 = 0;
+ let mut c: u32 = 0;
+ while i < n
+   inv i <= n
+   inv c <= i
+   inv c == hits(xs, k, i)
+   measure n - i
+ {
+   if xs[i] == k { c = c + 1; }
+   i = i + 1;
+ }
+ c
+}"""
+        ends = """fn ends[n](xs: [n]i32) -> r: bool
+ pre n > 0
+ pre sorted(xs)
+ post r
+{
+ let mut ys = xs;
+ let mut i: u32 = 0;
+ while i < n
+   inv i <= n
+   inv sorted(ys)
+   measure n - i
+ {
+   ys = xs;
+   i = i + 1;
+ }
+ ys[0] <= ys[n - 1]
+}"""
+        for code in (tally, tally.replace("i + 1", "1 + i"), ends,
+                     ends.replace("sorted(ys)", "ordered(ys, n)")):
+            self.assertEqual(check(code)["status"], "verified")
+        self.assertNotEqual(check(ends.replace("pre sorted(xs)", ""))["status"], "verified")
+
+    def test_permutation_facts_in_assumptions_only(self):
+        text = """fn head[n](xs: [n]u32, ys: [n]u32) -> r: u32
+ pre n > 0
+ pre same(xs, ys)
+ post contains(xs, r)
+{ ys[0] }"""
+        self.assertEqual(check(text)["status"], "verified")
+        counts = "all j < len(ys): count(xs, xs[j]) == count(ys, xs[j])"
+        self.assertEqual(check(text.replace("same(xs, ys)", counts))["status"], "verified")
+        self.assertNotEqual(check(text.replace("same(xs, ys)", counts.replace("len(ys)", "0")))["status"],
+                            "verified")
+        loop = text.replace("{ ys[0] }", """{
+ let mut a = xs;
+ let mut i: u32 = 0;
+ while i < n
+   inv i <= n
+   inv same(xs, a)
+   measure n - i
+ { a = ys; i = i + 1; }
+ a[0]
+}""")
+        self.assertEqual(check(loop)["status"], "verified")
+
+    def test_large_failure_shrinks_to_replayable_range(self):
+        text = """fn size[n](xs: [n]u8) -> r: u32
+ post r == n
+{ if n >= 8 { 0 } else { n } }"""
+        p = lower(parse(text))
+        verifier = Verifier(p, 3000)
+        large = Budget(500).query(verifier.n == 500)
+        state = State({"n": verifier.n}, verifier.n >= 8)
+        with patch.object(verifier.budget, "query", return_value=large), self.assertRaises(Outstanding) as exc:
+            verifier.require(state, p.body, verifier.n == 0, "POSTCONDITION", "size")
+        self.assertTrue(8 <= exc.exception.issue["state"]["n"] <= 128)
+        report = check(text)
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(8 <= len(report["execution"]["inputs"]["xs"]) <= 128)
+
     def test_all_runnable_reference_pairs(self):
         kit = Kit()
         self.assertEqual(len(SAMPLED), 15)

@@ -35,6 +35,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("verified composition", [sys.executable, "-m", "unittest", "-q", "test_library"],
                        TOOLS / "core"))
+        checks.append(("library upgrades", [sys.executable, "-m", "unittest", "-q", "test_upgrades"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

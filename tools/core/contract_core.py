@@ -146,11 +146,12 @@ def operation(t, op, kinds):
     raise Diagnostic("CORE", t.at, f"invalid Core operation {op} on {kinds}")
 
 
-def validate(contract: Contract):
+def validate(contract: Contract, *, reserved=()):
     """Check typed Core, including binder scopes. This proves no semantic claims."""
     require(contract, type(contract) is Contract, "expected a contract")
-    declare(contract, contract.name, {})
-    env = {contract.name: None}
+    env = dict.fromkeys(reserved)
+    declare(contract, contract.name, env)
+    env[contract.name] = None
     size = contract.size
     if size is not None:
         declare(size, size.name, env)

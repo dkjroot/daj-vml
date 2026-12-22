@@ -1,6 +1,6 @@
 """Lower one complete, surface-checked DAJ function to typed executable Core."""
 
-from checker import ARITIES, check
+from checker import ARITIES, NAME, NON_CORE_CALLS, check
 from executable_core import OPTIONS, Code, Program, validate
 from lower_contract import logic_lowerer, lower as contract, unsupported
 
@@ -8,6 +8,10 @@ from lower_contract import logic_lowerer, lower as contract, unsupported
 def dependencies(module):
     """Find direct executable imports. Signatures come only from the library."""
     def visit(node):
+        if node.tag in {"pre", "post", "inv", "measure", "valid"}:
+            return
+        if node.tag == "call" and (node.value in NON_CORE_CALLS or not NAME.fullmatch(node.value)):
+            unsupported(node, f"call {node.value} is outside the core")
         if node.tag == "call" and node.value not in ARITIES:
             yield node.value
         for child in node.children:

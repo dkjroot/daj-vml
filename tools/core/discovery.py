@@ -96,6 +96,18 @@ def compare(wanted, candidate, *, timeout_ms=3000):
 
     for clause in (*wanted.pre, *wanted.post):
         binders(clause)
+    # A candidate's public name may coincide with a caller binding. Give
+    # the synthetic import a private alias fresh in both declarations.
+    if candidate.name in reserved:
+        reserved.update(p.name for p in (*candidate.params, candidate.result))
+        if candidate.size:
+            reserved.add(candidate.size.name)
+        for clause in (*candidate.pre, *candidate.post):
+            binders(clause)
+        alias = candidate.name
+        while alias in reserved:
+            alias += "_"
+        candidate = replace(candidate, name=alias)
     name = wanted.name
     while name == candidate.name or name in reserved:
         name += "_"

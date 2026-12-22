@@ -262,7 +262,9 @@ Linux
 
 Two operations have the right types. `search` may return either copy
 of a duplicate. The tool shows an input and a result allowed by
-`search` but forbidden by `first`. The [first-match function](examples/first.daj)
+`search` but forbidden by `first`. The reverse check proves `first`
+can handle everything `search` promised. So `first` is current and
+`search` is deprecated. The [first-match function](examples/first.daj)
 uses the [lower bound](examples/lower.spec.daj) instead. Its whole body is
 
 ~~~daj
@@ -287,7 +289,9 @@ and `has` change to pin the new sort. The old library still runs.
 
 To see the gap for yourself, run the following with the virtual
 environment active. Use `python3` on Linux. The first command should
-verify. The second should exit 2 with the first-match clause still open.
+verify. The second should exit 1 because it imports deprecated `search`.
+On a library containing only the original search the bad implementation
+can actually fail. On `[0, 0]` with key 0 it returns index 1.
 
 ~~~text
 python tools/core/daj.py verify tools/core/examples/first.daj --against tools/core/examples/first.spec.daj --library demo.dajlib
@@ -298,7 +302,8 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
   exact revision. `verify` tries a caller without adding it. To add a
   component, put it in a manifest and use `register --base` with a new
   output filename. Use the same component name to replace an entry.
-  Changing a contract rechecks callers and can block the update.
+  Changes must preserve existing promises. Submit migrations of affected
+  library callers in the same update. Existing snapshots stay on disk.
 - Each `[[component]]` needs `spec`, `body`, `purpose` and `gap`.
   Paths are relative to the manifest. `style` and `spec_style` default
   to `"rust"` and can independently be `"original"`.
@@ -312,6 +317,84 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
   boundary. `*.dajlib` is ignored by Git. See the
   [composition rules](../../vision/core.md#verified-composition)
   for proof reuse, copy detection and limits.
+
+### Check for upgrades
+
+Use the library you built above. Start with a single file. No server,
+Git account or CI setup needed.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python tools\core\daj.py lint tools\core\examples\search.daj --library demo.dajlib
+.venv\Scripts\python tools\core\daj.py lint tools\core\examples\present.daj --library demo.dajlib
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py lint tools/core/examples/search.daj --library demo.dajlib
+.venv/bin/python tools/core/daj.py lint tools/core/examples/present.daj --library demo.dajlib
+~~~
+
+The first suggests replacing the whole binary search body with
+`{ first(xs, key) }`. The second spots a call on line 5. Keep the
+`enabled` check and change just `search` to `first`. The linter checks
+the proposed code against the declaration in the file. Add
+`--against path/to/approved.spec.daj` to require a separate declaration.
+Use `--style original` for the alternative spelling. Add `--json` for
+machine-readable output. Neither example changes a file.
+
+|Exit|Meaning|
+|---|---|
+|0|The code verifies and the linter found no outstanding upgrade.|
+|1|A verified change or a revision update is ready for review.|
+|2|Needs attention. This includes ambiguous choices, an unproved edit, a required extraction or a problem running the check.|
+
+If the checker recognises a component buried in a larger function,
+it tries substituting a call and proving the caller. `REUSE` gives the
+call to use. `EXTRACT` points at repeated work to pull into a binding
+or a component with its own spec. These need a manual edit and another
+lint run. See [what gets detected](../../vision/core.md#catalogue-admission-and-upgrades).
+
+### Run the same check in CI
+
+List each application function and its separate approved spec in a
+[consumer manifest](examples/consumers.toml). Use paths relative to the
+manifest, with optional `style` and `spec_style`. Each function can call
+registered components. Run from the repository root with Git installed,
+the virtual environment active and LF source files. These commands work
+on Windows and Linux.
+
+~~~text
+python tools/core/daj.py lint tools/core/examples/consumers.toml --library demo.dajlib --patch upgrade.patch
+git apply --check upgrade.patch
+~~~
+
+The example proposes a call change and a new `consumers.lock.json` next
+to the manifest. Keep the lock file in version control in your own app.
+It pins each import, including its dependencies. Even if a better sort
+keeps the same name and contract, you'll see the changed revision.
+Supply the latest trusted library to the job when that catalogue changes
+and when the app changes. The checker never fetches a library. An
+inconclusive check blocks the whole patch. Use a fresh patch filename.
+
+For automatic reviews, use a trusted clean checkout of the target branch
+at the tip of `origin`, with a Git identity and an authenticated `glab`
+or `gh` CLI configured for that repository. Grant the job permission to
+push a proposal branch and open a review only on trusted runs. For
+example, in a GitLab runner on your own application use
+
+~~~text
+python tools/core/daj.py lint app.toml --library current.dajlib --publish gitlab --base main
+~~~
+
+Use `--publish github` for a draft PR. This is the only mode that contacts
+the remote. It checks for an existing open review for the same patch and
+target, works in a temporary checkout and never merges. Exit 1 still
+means there's a pending upgrade. Review any choices your spec left open
+and check performance. Proving a stronger result says nothing about how
+fast it runs.
 
 ## What the commands establish
 
@@ -329,6 +412,7 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
 | `verify FILE --against SPEC` | All admitted lengths and values for an implementation of a separate declaration. Requires Z3. |
 | `register MANIFEST --out FILE` | Build a fresh local library, optionally updating a snapshot with `--base`. |
 | `library FILE` | Inspect verified entries, search by contract or run a linked component. |
+| `lint FILE --library FILE` | Check a local function or consumer manifest for upgrades and verify the proposed result. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or

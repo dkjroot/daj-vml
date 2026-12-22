@@ -66,6 +66,14 @@ applies at every scale, from reading a byte to recovering an interrupted
 order. [Module discovery](platform.md#9-module-discovery-and-registration)
 sets out what the tools can enforce.
 
+**One current recommendation per capability.** If an improvement keeps
+every promise and adds a useful guarantee, retire its predecessor. An
+agent maintaining software should check for replacements as soon as the
+catalogue changes. The [local linter](../tools/core/README.md#check-for-upgrades)
+and CI use the same rules. Keep old pins for reproducing a release. Bring
+current code up to date in a reviewed change. Look for smaller reusable
+operations inside new submissions as well as whole-function matches.
+
 **Prefer components with stronger guarantees.** In particular, favour
 operations that can't fail on admitted inputs, publish a change atomically
 and tolerate repetition. This matters most at the bottom of the library,
@@ -287,6 +295,9 @@ when we extend that part to effects, workers and the GPU.
    reject renamed copies, expose insufficient guarantees and exercise
    [revision changes](core.md#verified-composition). Replacing the sort
    preserves caller proofs. Changing its promises rechecks direct users.
+   The catalogue now recommends `first` for both search requests.
+   [Upgrade tests](../tools/core/test_upgrades.py) exercise retirement,
+   decomposition and reviewable changes against unchanged declarations.
 
 At every step keep failing cases alongside good ones, examine changes
 independently and stop on any false acceptance. A timeout or unsupported

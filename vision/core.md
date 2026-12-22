@@ -340,6 +340,9 @@ arrays and quantified indices. Search uses pairwise order in its
 precondition. To prove sortedness it suffices to show adjacent order,
 since repeated transitivity over a finite index interval gives every
 ordered pair. Both definitions include empty and singleton arrays.
+Use adjacent order to prove an invariant and pairwise order when assuming
+it at a loop head, including for a sorted prefix. The count recurrence
+recognises both `k + 1` and `1 + k`.
 
 For a prefix of length `k`, write `C(a, v, k)` for the count of value
 `v` in that prefix. The translation allows an arbitrary initial count
@@ -358,7 +361,11 @@ A `verified` judgement depends on the translation, these mathematical
 rules, Core validation and the pinned solver. A replayed example also
 checks the concrete evaluator. There is no independent proof certificate
 checker. Timeouts, unsupported features, exhausted budgets and unresolved
-obligations leave the claim open. Replaying witnesses uses at most 128
+obligations leave the claim open. Try to shrink long failing inputs to
+six elements, then to the replay limit if necessary. A failed caller
+obligation can be replayed on the exact linked bodies. Only a real
+fault on admitted inputs warrants `failed`. A successful replay cannot
+close a proof about every permitted result. Replaying witnesses uses at most 128
 array elements. This limits which witnesses can be shown or confirmed.
 It does not restrict the universal proof. Termination here concerns
 Core semantics. The prototype makes no claims about physical memory,
@@ -411,6 +418,11 @@ mathematical rule. [Translation tests](../tools/core/test_library.py)
 check it against explicit counts through length five and reject weaker
 clauses. This rule uses no function names or sorting implementations.
 
+This consequence also applies to `same(a, b)` and full ranges ending
+in the shared `len(a)`. It is available from preconditions, established
+loop invariants and callee postconditions when membership is needed.
+Partial ranges and counts for just a constant key supply no such fact.
+
 ### Finding and pinning a component
 
 [Discovery](../tools/core/discovery.py) considers the same argument and
@@ -421,23 +433,21 @@ A concrete gap must replay against both declarations. Solver uncertainty
 and unreplayable states remain open. A strong match may satisfy a weaker
 request. Any-match lookup cannot promise first-match behaviour.
 
-[Registration](../tools/core/library.py) checks each new definition
-against entries already registered in the build. A normalised executable
-copy is rejected even after renaming parameters, locals or the function,
-changing spelling or editing loop annotations. Normalisation preserves
-types, operations, binding structure and call targets. A different body
-under a new name is also rejected if a registered candidate demonstrably
-meets the requirement. Alternative implementations can replace an entry
-in a new snapshot. Unresolved candidates remain visible in the search
-record. This checks one local library and positional substitutions.
-It cannot decide arbitrary program equivalence or find every composition.
+[Registration](../tools/core/library.py) checks the dependency graph and
+proofs before comparing contracts across the complete snapshot. Only
+executable calls import components. Component calls in clauses and
+out-of-subset constructors are unsupported. A direct import reserves its
+name throughout the caller, including in its declaration and proof binders.
+No unrelated catalogue entry reserves a name.
 
 - The interface ID hashes the full typed declaration, omitting positions.
   The proof key covers typed code, annotations, the declaration, direct
   imported contracts, the rule version and Z3 version.
 - The linked revision hashes the typed program and exact linked revisions
   of direct dependencies. This includes transitive changes. A snapshot
-  pins the ordered list of names and revisions.
+  pins the sorted names, revisions and deprecation decisions. Older
+  format 1 bundles are checked against their original revision list
+  before use under today's rules.
 - Updating a library reuses an already checked proof in memory only
   when the typed program and all direct interfaces are unchanged.
   Recheck a changed body and callers with changed direct contracts.
@@ -447,3 +457,41 @@ It cannot decide arbitrary program equivalence or find every composition.
   proofs and compare the resulting snapshot ID. A checksum detects
   accidental edits and supplies no publisher authentication. Trust in
   the chosen declaration still belongs to the person selecting it.
+
+### Catalogue admission and upgrades
+
+1. [Admission](../tools/core/admission.py) rejects a renamed executable
+   copy, including one with different proof annotations. Two mutually
+   substitutable contracts need only one entry. A new name already
+   covered by an existing component is refused. A same-name revision
+   must still meet the previous contract. Its selection is a review
+   decision. Core has no proof that one sort runs faster than another.
+2. When B satisfies A and a replayed example shows A cannot satisfy B,
+   B strictly improves on A in the pure contract model. Deprecate A and
+   point directly to its one current successor, even across several
+   upgrades. Demand the forwarding proof to that successor. Block an
+   ambiguous succession or an unresolved reverse comparison. Keep other
+   unresolved searches visible. The same initial set gives the same
+   recommendation whichever order the manifest uses.
+3. Reject current imports of retired names, including inside a proposed
+   successor. Submit any affected callers in the same update. Existing
+   snapshots are never rewritten. Discovery shows retired contracts for
+   comparison. Only a current entry can be recommended or run.
+4. [Decomposition](../tools/core/decomposition.py) looks for a typed
+   component body embedded in another computation. It matches a straight
+   sequence ending in a value, with arguments supplied by local loads,
+   and checks the proposed call against the caller's contract. A match
+   that verifies requires reuse. Repeated straight-line expressions of
+   three or more primitive operations with the same typed structure up
+   to variable renaming require extraction or a shared local binding.
+   Constants and loads don't count as operations. Calls and branches
+   are outside this repetition test. This is a prototype threshold.
+   It cannot identify every useful abstraction or invent its contract.
+5. [Lint](../tools/core/upgrade.py) checks a local declaration or an
+   application manifest against the selected catalogue. A single current
+   match can replace the entire body. Otherwise update deprecated calls
+   by name. Two valid matches can promise different things beyond what
+   the application requires. Leave that choice open. Check the actual
+   rewritten caller before offering a patch. Every listed declaration
+   stays fixed. A changed transitive dependency alone still changes the
+   proposed lock file.
