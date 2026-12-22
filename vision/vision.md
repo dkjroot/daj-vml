@@ -65,6 +65,21 @@ applies at every scale, from reading a byte to recovering an interrupted
 order. [Module discovery](platform.md#9-module-discovery-and-registration)
 sets out what the tools can enforce.
 
+**Prefer components with stronger guarantees.** In particular, favour
+operations that can't fail on admitted inputs, publish a change atomically
+and tolerate repetition. This matters most at the bottom of the library,
+where every caller inherits the obligations of the pieces it uses.
+A function with no declared error set must be [guaranteed](language.md#guaranteed-results).
+The [catalogue](platform.md#9-module-discovery-and-registration) should
+show what was established, what assumptions it needs and which properties
+apply. A required guarantee is a condition of reuse.
+
+**Make concurrency safe at the call site.** A caller should know from
+the interface which values move, which are lent exclusively, which calls
+can overlap and which can wait. The proposed [task rules](language.md#11-concurrency)
+make each task someone's responsibility and reject unproved sharing
+and internal wait cycles.
+
 **Rust-style syntax is the leading candidate for v0.** A model that
 already knows how to write a Rust loop may get the DAJ version right on
 its first attempt. In the [binary search comparison](language.md#51-principles)
@@ -277,9 +292,10 @@ patch code is grounds to rethink the design.
    blocks with simulated capabilities. *Exit: equivalent layouts yield
    identical canonical source; ambiguous input produces a diagnostic and
    leaves the last accepted source intact; first-attempt type-check rates
-   measured.*
-2. **Verifier.** Safety obligations, validation rules, contracts, frames
-   over capability models, counterexamples, vacuity checks, standalone
+   measured. Reject overlapping exclusive loans, leaked child tasks and
+   cyclic waits, and accept a matching example with disjoint ownership.*
+2. **Verifier.** Safety obligations, validation rules, contracts,
+   operation properties, frames over capability models, counterexamples, vacuity checks, standalone
    specs and `daj explain`, verification cache and a local index of verified
    components. Run the sorting demonstration as soon as the subset works.
    *Exit: a second consumer reuses the registered sort, a renamed copy is
@@ -295,12 +311,15 @@ patch code is grounds to rethink the design.
 3. **Wasm emitter, host runner and stores.** VIR, validated check
    elimination, Perceus RC, WASI component host with grant manifests and
    budgets, `daj run` and `daj build --exe` on Windows and Linux, browser
-   loader, a transactional store capability and `atomic` blocks. *Exit:
+   loader, a [transactional store](language.md#97-transactional-modules) and
+   `atomic` blocks. *Exit:
    sandboxed programs running natively and in a browser, with binary sizes
    and CPU performance measured against C; a candidate rewrite applied when
    justified and the baseline kept when a proof is unavailable; a
    transactional rename interrupted before and after commit with title and
-   audit entry agreeing on restart.*
+   audit entry agreeing on restart. Two concurrent submissions of the same
+   request must produce one change and one audit entry. A lost commit
+   reply must be resolvable without applying the change again.*
 4. **Data parallelism and GPU.** Combinators, fusion, SIMD and
    multi-instance CPU execution, then the WGSL emitter, residency analysis
    and verified kernels. *Exit: GPU benchmark targets measured.*

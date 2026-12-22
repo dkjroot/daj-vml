@@ -316,15 +316,44 @@ experiments only. A released grammar accepts one spelling per construct.
 |Record update|`{p with nickname: none}`|
 |Control|`if c { } else { }`, `while c { }`, `for i in 0..n { }`, `match e { pat => …, }`, `return e;`, `break;`, `continue;`|
 |Atomic block|`atomic &store { … }`|
+|Operation properties|`@guaranteed`, `@atomic`, `@atomic(db)`, `@idempotent`, `@idempotent(request)`|
+|Transaction provider|`@transactional` on a module or capability|
+|Task properties|`@concurrent`, `@nonblocking`|
 |Error propagation|`try e`|
 |Function value|`\x, y -> x * y` (always pure)|
 |Logic|`and`, `or`, `not`, `=>`, `all x in r: p`, `any x in r: p`|
-|Exclusive mutable access|`&x` at both the parameter and the call site|
+|Parameter modes|`x: T` by value, `x: &T` by exclusive reference with `&x` at the call|
 |Tagged template|`sql"… {v} …"`, `html"…"`|
 |Proofs|`inv`, `measure`, `lemma`, `ghost`, `assert e by { }`, `check(e)`|
 |Tests|`test "name" { … }`|
-|Concurrency|`par(f(x), g(y))`, `scope { spawn f(a) }`|
+|Concurrency|`par(f(x), g(y))`, `scope { spawn f(a) }` with checked child outcomes|
 |Requirements on the compiler|`@host`, `@device`, `@shared` (plane), `@par` (must parallelise), `@notrap`|
+
+These property annotations are **proposed release requirements**.
+The reference interpreter, fixed-length proof experiment and frozen
+Stage 0 grammar do not implement them. Put required properties on a
+spec and check each implementation against them. The interface also
+reports properties established without a source annotation. Keep the
+source short when a property follows from the signature.
+
+```daj
+@atomic
+@idempotent
+@concurrent
+@nonblocking
+fn clear_flag(flag: &bool)
+  changes flag
+  post flag == false
+{
+  flag = false;
+}
+```
+
+Clearing an exclusively lent flag is guaranteed by its signature once
+verified. Repeating it has no additional effect. Two workers can clear
+separate flags. Passing the same flag to both violates exclusivity
+even though both would write the same value. The annotations give
+the compiler obligations, never authority to bypass a safety rule.
 
 The proposed keywords are `spec impl use grant type
 valid it with opaque once cap model kernel fn let mut if else while for in each
@@ -602,9 +631,25 @@ let mut acc: []i32 = [];
 push_all(&acc, [1, 2, 3]);   # `&` at the call site marks the exclusive loan
 ```
 
-Parameters are read-only by default, or `&` for exclusive mutable access
-during the call. The compiler may move a value at its last use. Use-once
-(`once`) types are the exception to copying: see [6.5](#65-opaque-and-use-once-types).
+Parameters are read-only by default. The compiler may move an ordinary
+value at its last use. See [use-once types](#65-opaque-and-use-once-types)
+for the cases where copying is forbidden.
+
+The parameter annotation determines what the caller can observe.
+Interface views label `x: T` **by value** (`@value`) and `x: &T` **by
+reference** (`@ref`). Keep the short forms in source. No extra marker is
+needed for a large immutable argument. The compiler can share its storage
+as long as a caller can never observe aliasing. Passing a `once` value
+by value transfers ownership.
+
+An exclusive loan must also be marked at the call, as in `swap(&a, &b)`.
+Reject `swap(&a, &a)` and overlapping loans of parts of a value unless
+disjointness is established. The caller can't access the lent part until
+the call ends. A loan can't cross a task boundary or an application suspension point.
+A transaction provider holds its own exclusive authority during protocol
+waits. Application code can't access the store during that interval.
+A fallible reference update may leave changes allowed by its failure
+frame. A caller that needs the old value intact must require atomicity.
 
 There are **no first-class references**. You can't store a loan in a record,
 return one, or capture one in a function value. That single restriction
@@ -748,7 +793,7 @@ changed bytes, the library must establish the guarantee again.
 
 **Use-once types** model things that must happen at most once. A library may
 declare a type `once`: its values can be moved but never copied, and a
-consuming operation uses one up. For example, both `commit` and `cancel`
+consuming operation uses one up. For example, both `commit` and `rollback`
 consume a `Pending` transaction. After either call, using the same pending
 value again is a compile error. Putting it in a record or passing it through
 a generic helper can't duplicate it. Operations that only inspect it leave it
@@ -853,9 +898,10 @@ true, as IEEE requires; bit-level equality is a separate, named builtin.
 
 ### 6.8 Errors can't be ignored
 
-Every failure that can happen inside a task is an ordinary value in a
-function's return type, and the compiler makes the caller deal with it. There
-are no exceptions, no panics and no `unwrap` in user code.
+Every ordinary failure is a checked result in the function's return
+type. The compiler makes the caller deal with it. There are no exceptions,
+panics or `unwrap` in user code. Abnormal task termination is accounted
+for at the enclosing task boundary.
 
 - **Results must be consumed.** A value of type `T ! E` (or `!E`) can't be
   dropped. Calling a fallible function as a bare statement is a compile error.
@@ -864,7 +910,7 @@ are no exceptions, no panics and no `unwrap` in user code.
   right response, the code says so by naming the error and handling it with
   an empty block.
 - **Errors are closed and listed.** `E` is an enum of named variants, so the
-  interface view shows every way a function can fail. Matching on an error
+  interface view shows every ordinary failure a function can return. Matching on an error
   must name each variant (variants can be grouped, as in
   `denied | bad_utf8`), and **wildcard arms aren't allowed on error types**.
   If a callee gains a new failure mode, every caller that handles its errors
@@ -899,17 +945,16 @@ fn start(host: Host) -> !AppError {
 }
 ```
 
-**Traps** are the only failures that aren't return values: a failed `check`
-and an exhausted resource budget. They can't be caught inside the task that
-traps, since nothing in that task could safely carry on. They reach code as
-values at the task boundary instead: `spawn` and `scope` give back
-`T ! Trap`, which the parent must handle like any other result, and the host
-receives a trapped `main` the same way. The interface view marks every
-function that might trap, and `@notrap` asks the compiler to prove it can't
-(no `check`, no allocation, nothing that calls either). Effects already sent
-to the outside world before a trap stay sent: unwinding a task can't recall a
-message a service already received. Applications plan for that with the
-recovery patterns in [platform.md](platform.md).
+**Traps** stop the task on a failed `check` or exhausted resource
+budget. Code inside the task can't catch one. The owning scope receives
+it as a checked outcome alongside ordinary child results and cancellation.
+The host receives a trapped `main` the same way. A function that could
+propagate a trap can't have an infallible signature. Isolate trapping
+work behind a task boundary and handle its outcome or eliminate the
+trap. The interface exposes trap risk separately from ordinary errors.
+`@notrap` requires proof that no trap can escape, including through
+callees. Unwinding can't recall an external effect already delivered.
+See [recovery](platform.md#6-external-services-and-recovery).
 
 **Why values rather than checked exceptions?** Errors as values work with
 generics, function values, combinators and the GPU, with no hidden control
@@ -917,6 +962,51 @@ flow. The verifier can reason about them as ordinary data. Checked exceptions
 give the "forced to deal with it" property, but fight with generics and
 function values. DAJ gets the same forcing from exhaustive, non-droppable
 result types.
+
+#### Guaranteed results
+
+**Omitting the error set is a promise.** Every function with no `! E`,
+including a private helper or a procedure with no return value, implicitly
+requires `@guaranteed`. So does a module with no fallible exports, including
+its initialisation. Writing it on a module requires it of every public
+operation and initialiser. An explicit `@guaranteed` rejects a fallible
+signature, so a later edit can't silently introduce an error set.
+
+```daj
+@guaranteed
+fn midpoint(lo: u32, hi: u32) -> r: u32
+  pre lo <= hi
+  post r == (lo + hi) / 2
+{
+  lo + ((hi - lo) / 2)
+}
+```
+
+For every admitted call, the implementation must terminate, meet its
+contract and return normally. It must prove safety, including through
+helpers and tasks, under the published host and resource assumptions.
+A verified guarantee implies `@notrap` for that call.
+`@notrap` alone still permits a checked error. A guaranteed operation
+can call fallible code if it proves the failure unreachable or handles
+every case and still delivers the promised result. A search may return
+`none` for absence. A failed read cannot masquerade as absence.
+
+A release build rejects an unproved guarantee. A reachable failed
+`check`, an unbounded allocation, a potentially trapped child without
+recovery, or indefinite waiting all need attention. Prove them safe,
+supply a genuine recovery, or change the contract to expose failure.
+Adding `! E` doesn't prove that the errors are handled. A draft that
+uses runtime checks carries no verified guarantee.
+
+Admission is a separate, checked operation. The caller must establish
+the preconditions and provide the verified resource bound, by construction
+or by a fallible reservation before entry. An unavailable budget can
+reject admission. Once admitted, execution can't silently run out of
+fuel or take a cancellation exit. Defer cancellation to a safe boundary
+or expose it as a checked outcome. Host failure outside the published
+model, such as loss of power, remains outside this promise. A service
+that runs indefinitely must expose a checked stop or failure outcome
+and the `Sched` effect. It can't be guaranteed.
 
 ### 6.9 Text and bytes
 
@@ -1017,8 +1107,9 @@ capabilities too:
 * `Alloc` budget (bytes), `Fuel` budget (instructions, enforced by the Wasm
 runtime's fuel metering), `Gpu` budget (buffer memory and dispatches),
 `Spawn` budget (concurrent tasks), network bytes and request rates.
-* Budgets can be split and handed to subtasks. Exceeding one traps that task,
-which its parent observes as an error value.
+* Budgets can be split and handed to subtasks. Exhaustion traps the task
+and reaches its parent as a checked outcome. [Guaranteed operations](#guaranteed-results)
+must establish sufficient resources before admission.
 
 ### 7.5 Nondeterminism
 
@@ -1039,8 +1130,8 @@ tests).
 |Tier|What|When|
 |-|-|-|
 |**0: Construction**|Type safety, memory safety, capability safety, no data races, definite initialisation, every type has a validation rule, no default values, block scoping with no shadowing, canonical form, every result consumed, `once` values used exactly once, exhaustive matching (no wildcards on errors), no truthiness.|Always. Guaranteed by the type system; nothing to prove.|
-|**1: Safety obligations**|Array bounds, overflow, division by zero, float finiteness, extracting from `none` or `err`, type validation rules at every construction, update and conversion, arena handle validity, termination, frames, guarded-data flow, kernel race freedom and barrier uniformity.|Always. Discharged automatically by SMT, or the code must change, add an annotation, or use an explicit `check`.|
-|**2: Contracts**|`pre`, `post`, and the promises of a spec ([9.5](#95-specs-and-implementations)).|Mandatory for every exported operation and application entry point. Private helpers can be checked as part of their caller's proof. Any separate contract must be proved.|
+|**1: Safety obligations**|Array bounds, overflow, division by zero, float finiteness, extracting from `none` or `err`, type validation rules at every construction, update and conversion, arena handle validity, termination, frames, guarded-data flow, kernel race freedom and barrier uniformity.|Always. Discharged automatically by SMT, or the code must change, add an annotation, or use an explicit `check` where traps are permitted.|
+|**2: Contracts**|`pre`, `post`, required operation properties and the promises of a spec ([9.5](#95-specs-and-implementations)).|Mandatory for every exported operation and application entry point. Private helpers can be checked as part of their caller's proof. Any separate contract must be proved.|
 |**3: Lemmas and ghost code**|`lemma`, `assert … by { … }`, `ghost` bindings and functions.|When the solver needs help. Ghost code is erased.|
 
 Aim for automatic proofs in routine code, using the declared types, approved
@@ -1123,7 +1214,7 @@ Observing the same choice on every run adds no promise to the contract.
 * Changing a verified component's implementation rechecks that component,
 including any private helpers covered by its proof.
 * Verification results are cached, keyed by a content hash of (contract,
-body including any inlined helpers, callee contracts, verifier version).
+body including any inlined helpers, callee contracts, host models, resource assumptions, verifier version).
 * An implementation change can leave callers' proofs intact when the
 contract and assumptions they rely on stay the same. A changed private
 helper used directly in a proof invalidates that proof.
@@ -1220,35 +1311,47 @@ one order") is a postcondition.
 
 ### 9.3 Atomic blocks
 
-`atomic &store { … }` groups changes to one transactional capability so they
-commit together or not at all:
+`@atomic(db)` on an operation is a promise to callers. The whole
+observable transition takes effect at one point between invocation and
+definitive completion. An unknown reply leaves the decision open to
+the caller. Concurrent observers see the old state or the complete new
+state. An ordinary failure leaves the protected state unchanged. The
+argument identifies the whole protected domain, including its event
+records. An unqualified `@atomic` requires one unambiguous domain. A
+change to another domain or an irreversible send outside it breaks
+the promise. A GPU `atomic_add` only protects one memory operation.
+
+For exclusively lent data the compiler can prove this from isolation and
+the failure paths, or stage updates in a private copy and publish on
+success. For durable data `atomic &db { … }` uses the transaction
+protocol below. Calling two atomic helpers in succession still gives
+two visible transitions unless they join one enclosing transaction.
 
 ```daj
-fn rename(db: &Docs, id: DocId, seen: Version, title: Title) -> !RenameError
-  changes db.docs[id].title, db.docs[id].modified, db.audit
+@atomic(db)
+@idempotent(request)
+fn rename(db: &Docs, request: RequestId, id: DocId, seen: Version, title: Title) -> !RenameError
+  changes db.docs[id].title, db.docs[id].modified, db.audit, db.receipts[request]
 {
   atomic &db {
-    try set_title(&db, id, seen, title);   # fails with conflict if the version moved on
-    try append_audit(&db, renamed(id, title));
+    try rename_once(&db, request, id, seen, title);
   }
 }
 ```
 
-- If the block finishes normally, every change commits at once. If it exits
-  with an error, or the task traps, none of them take effect. After a crash,
-  recovery finds either the complete outcome or none of it.
-- Only a capability whose interface declares itself `transactional` can be
-  used. Inside the block, only that capability's operations and pure code
-  are allowed. Sending to a non-transactional capability (a network service,
-  say) is a compile error, because it can't be rolled back.
-- The verifier treats the block as one step: the frame and postconditions
-  are checked against the state before and after, never an intermediate one.
-- The block's result type gains the store's `conflict` error when the store
-  uses optimistic concurrency.
+Here `Docs` must cover the title, version check, audit and request
+receipt together. `rename_once` checks the receipt before the old
+version. The [retry contract](#98-idempotence) supplies the missing
+obligation that a repeated call can't append another audit entry.
+`RenameError` must include every unhandled protocol outcome. A frame
+alone proves neither property.
 
-Everything else about durability (retries, idempotency, outcome-unknown
-replies, stale-write policies) is expressed with ordinary contracts and
-library types, described in [platform.md](platform.md).
+Only pure work and operations on this transaction's staged view may
+run inside the block. A nested block on the same view joins the outer
+one, has no independent commit and marks the whole transaction for
+rollback on error. A second store, task launch, suspension in application
+code or network send is rejected. The host owns the protocol waits.
+Stage an outgoing request as data and dispatch it separately if required.
 
 ### 9.4 Guarded data
 
@@ -1328,7 +1431,9 @@ fn sort[T: Ord](xs: []T) -> r: []T {
   Changing a promise creates a new revision for approval.
 - The report lists what was proved and under which assumptions (including
   trusted capability models), what was only tested, and any obligations left
-  as runtime checks.
+  as runtime checks. Operation properties and their assumptions belong
+  to the approved interface. Removing one requires a new revision and
+  invalidates callers' proofs that relied on it.
 
 ### 9.6 Tests
 
@@ -1361,6 +1466,91 @@ test "a dropped broker reply is not resubmitted" {
   a `test`.
 - A passing test never discharges a proof obligation or counts as a proof in
   reports.
+
+### 9.7 Transactional modules
+
+Every `@transactional` module or capability must implement the same
+protocol. The domain defines its concrete state, receipt and closed
+error sets. These are the required interface shapes, with names local
+to the module.
+
+```daj
+@transactional
+spec docs
+fn begin(db: &Docs, tx: TxId) -> r: Pending ! BeginError
+fn commit(p: Pending) -> r: Receipt ! CommitError
+fn rollback(p: Pending) -> r: !RollbackError
+fn resolve(db: &Docs, tx: TxId) -> r: Decision ! ResolveError
+```
+
+|Operation|Obligation|
+|-|-|
+|`begin`|Reserve a fresh transaction identity and return one opaque `once` handle to an isolated view, or fail without starting a transaction.|
+|`commit`|Consume the handle. Publish all staged changes together after validation, abort without publishing on a known rejection such as a conflict, or report `outcome_unknown(tx)` if the decision cannot be observed.|
+|`rollback`|Consume an undecided handle. Discard all staged writes. If cleanup cannot be confirmed, report a checked recovery obligation. It must never turn into a commit.|
+|`resolve`|Consult the authoritative decision using the transaction identity. Return pending, committed with its receipt, or aborted. An unavailable or expired record cannot establish an abort.|
+
+The annotation requires these operations and their laws. It grants
+no blanket atomicity to unrelated exports. The compiler lowers a block
+to this protocol. The transaction holds exclusive authority over the
+supplied handle until finalisation. Other clients may hold distinct
+handles to the same store.
+Only the staged view is usable in the meantime. Both finalisers consume
+the handle even if their reply is lost. Resolution uses the identity,
+never a second finalisation. A request identity can span attempts.
+Each new transaction attempt has its own transaction identity.
+
+Normal completion requests commit. An escaping error, nonlocal return, trap
+or cancellation before that point requests rollback. Runtime cleanup
+owns abandoned handles on abnormal unwinding. After commit is requested,
+a lost reply, crash or cancellation can leave the **outcome unknown**.
+This is a checked alternative distinct from ordinary failure. Preserve
+the identity for recovery even when the initiating task disappears.
+Once committed, a change can only be reversed by a new operation.
+
+The store must provide strict serialisability over the declared domain,
+including reads that determine later writes. Successful transactions
+must admit a serial order respecting real-time completion. Recovery
+preserves the whole durable decision. Check the host against conflicting
+writers, interrupted finalisation, lost replies and restart. The model
+and its host implementation remain part of the trusted base.
+
+### 9.8 Idempotence
+
+Two distinct questions come up when reusing a component.
+
+* **Applying a transformation twice.** For a pure endomorphism
+  `f: T -> T`, `@idempotent` requires that the first result be a legal
+  input and that `f(f(x)) == f(x)` for every admitted input. For an
+  in-place update, compare the full observable state and emitted events
+  after one and two successive applications with the same arguments.
+  Sorting integers qualifies. Incrementing a counter does not. A pure
+  function of unrelated input and output types has no such obligation.
+* **Repeating a logical request.** `@idempotent(request)` requires an
+  explicit identity, scope, payload comparison, retention period and
+  replay outcome. Under those conditions, sequential or overlapping
+  deliveries have at most one committed effect, including emissions.
+  A completed request returns its recorded outcome subject to current
+  disclosure rules. An outstanding attempt can return pending or unknown.
+  A different payload with the same key must be rejected. After expiry,
+  reject or reconcile an old request before any new effect.
+
+Unkeyed idempotence says nothing about interference from another
+writer or the safe replay of an old request. It also doesn't imply
+that a repeat returns the same reply. For example, setting a flag
+and returning its previous value changes the reply on a second call.
+
+A keyed state change and its deduplication record must share one atomic
+decision or an equivalent proved protocol. Two simultaneous misses
+must never both commit. Retrying after an intervening edit mustn't
+undo that edit. A fresh request with identical arguments is a distinct
+operation. No annotation authorises the runtime to retry on its own.
+
+For every annotation the verifier checks the composed behaviour under
+the declared frame and assumptions. Two idempotent transformations
+need not compose to an idempotent one. A module-wide operation property
+requires evidence for every covered export. A missing proof prevents
+publication of the claim, even if every example passed.
 
 ## 10. Data parallelism and the GPU
 
@@ -1456,30 +1646,75 @@ anyway. `ieee32` values stay on the host plane.
 
 ## 11. Concurrency
 
-* **Fork-join for pure code**: `let (a, b) = par(f(x), g(y));`. Deterministic.
-* **Structured tasks for effectful code**: tasks live inside a `scope` and
-can't outlive it. They communicate only through channels that carry owned
-values. No locks, no atomics on the host plane, no shared memory. Shared
-external state (stores, services) is reached only through capabilities, with
-frames and atomic blocks ([section 9](#9-core-features-for-applications)).
+A caller should be able to decide from the interface whether two calls
+can overlap. The compiler checks the actual arguments, captures, read
+sets, change frames, emitted events and possible waits, including those
+of helpers. An annotation requests that check and exports its result.
 
-```daj
-scope {
-  spawn fetch(tx, http);
-  spawn store(rx, dir);
-}
-```
+|Form|Promise|
+|-|-|
+|`par(f(x), g(y))`|Pure work on owned inputs. Results are returned in argument order regardless of completion order.|
+|`@concurrent`|Multiple calls may overlap under the stated requirements on their arguments and capabilities. The verifier must establish isolation or an allowed serial order for every observable outcome.|
+|`@nonblocking`|No path waits for another task, I/O, a timer, a queue slot or a transaction decision. A full bounded queue must return a checked outcome immediately.|
+|`@par`|Require parallel execution of a supported data-parallel operation. The device rules in section 10 still apply.|
 
-* Receiving from several channels at once (`select`) is the only source of
-scheduling nondeterminism, and it needs the `Sched` capability.
-* No async/await. Tasks are cheap; the runtime decides how to schedule them.
-One model to learn, not two.
+Pure value computations qualify for concurrent use by construction.
+An exclusive reference still excludes a second call on the same storage.
+Two workers may process disjoint owned tiles. Two simultaneous edits
+of a document require separate authorised handles and a proved store
+protocol. Distinct handles alone don't establish distinct underlying
+data. A conflict must be handled. Concurrent safety alone doesn't
+promise identical results under every schedule. An observable choice
+of order needs a declared effect or `Sched`.
 
-This model is **shared-nothing**, which matches Wasm well: multicore execution
-uses several Wasm instances exchanging values, which works on every runtime
-today without waiting for Wasm's shared-memory threading proposals. If
-shared-memory threads become broadly available, data-parallel CPU work can use
-them as an internal optimisation without any change to the language.
+For example, two workers reading a balance and later writing the
+incremented value can lose an update even when each write is atomic.
+Require the read and update to share one serialisable transaction,
+check the version at commit, or give the balance to one owner that
+processes requests in sequence. The compiler must reject an unprotected
+read followed by a stale write under an increment contract.
+
+**Structured tasks.** Each `spawn` lives in a `scope`. Move owned data,
+channel endpoints and explicitly split capabilities into children. No
+detached work, captured loans, shared mutable host memory, application
+locks or host memory atomics. Reserve child budgets before launch.
+If a launch fails, the parent retains the untransferred resources.
+
+A scope joins all children on every exit, including early return and
+failure. An unhandled child failure requests sibling cancellation.
+Deliver cancellation at declared safe points and wake blocked channel
+operations. Close the task's endpoints on exit, including abnormal
+unwind. Await cleanup and surface every child result, error, trap and
+cancellation in spawn order. A child in guaranteed work completes
+that work before acknowledging cancellation. A completed external
+effect survives cancellation. Any undecided transaction follows
+[the transaction protocol](#97-transactional-modules).
+
+A child outcome is a checked value with separate alternatives for
+completion (including its declared result), trap and cancellation.
+A scope owns these outcomes until the parent consumes them. If several
+channels are ready, a scheduling-dependent `select` requires `Sched`.
+
+**Waiting must be justified.** Channels are bounded and carry owned
+values. A send that can't proceed returns the undelivered value with
+a checked full or closed outcome. Receiving from a closed, drained
+channel reports closure. Treat every possible blocking dependency,
+including joins and waits inside callees, as an edge from the waiter
+to the task needed for progress. Accept a blocking internal wait only
+if the compiler proves that every such edge descends in a common
+well-founded order. Reject cycles and unknown dependencies. A parent
+joining a child that waits for a message from that parent is a cycle.
+
+External waits require a host contract for cancellation, deadlines and
+the outcome of interruption. Retrying a full queue in a tight loop
+still needs a termination or bounded-retry argument. The rules exclude
+internal wait cycles under the model. Fair scheduling, responsive hosts
+and freedom from starvation under contention need separate evidence.
+
+There is one task model. The runtime decides how to schedule tasks.
+The shared-nothing model fits multiple Wasm instances exchanging values.
+An implementation may optimise data-parallel work internally while
+preserving ownership and observable outcomes.
 
 ## 12. Bug classes ruled out
 
@@ -1504,7 +1739,9 @@ them as an internal optimisation without any change to the language.
 |Resource exhaustion|Budget capabilities for memory, fuel, GPU, tasks and network.|
 |Supply-chain privilege abuse|Dependencies can only use capabilities explicitly passed to them.|
 |Unintended side effects (writing or sending more than intended)|Frames: anything not listed in `changes`/`emits` is preserved or prohibited.|
-|Partial updates after failure|`atomic` blocks over transactional capabilities.|
+|Partial updates on ordinary failure|Verified `@atomic` frames and conforming transaction providers.|
+|Duplicate effects within the replay contract|Keyed idempotence with atomic receipt publication and explicit expiry.|
+|Internal wait cycles|Structured joins and a proved order on blocking dependencies.|
 |GPU hangs and undefined shader behaviour|Termination proofs and uniform-barrier obligations; WebGPU's own robustness rules underneath.|
 |Unauthorised disclosure|Guarded data and release decisions (section 9.4), once that phase lands. `Secret[T]` covers credentials from the start.|
 
@@ -1719,7 +1956,11 @@ how often a model fixes an error on its first try after reading it.
 
 `daj view <module> --interface` prints signatures, planes, contracts,
 frames, examples, error sets, capability requirements, guarded inputs and
-outputs, any `check`s and which functions might trap, with bodies removed.
+outputs, parameter modes, resource bounds, any `check`s and which functions
+might trap, with bodies removed. Show each property with its scope,
+assumptions and evidence. Distinguish requested, proved, conditional on
+a host contract, unresolved and inapplicable. Only established properties
+whose assumptions the caller meets can discharge a requirement.
 This is the context an agent loads for dependencies. The target is a quarter
 of the module's tokens or less.
 

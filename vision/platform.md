@@ -208,13 +208,20 @@ success.
 
 ### 5.2 Atomic actions
 
-An application action that changes durable state is **atomic by default**: it
-uses an `atomic` block ([language.md 9.3](language.md#93-atomic-blocks)) over a
-transactional store. A rename commits its new title and its audit entry
-together. If the action reports ordinary failure, neither change took effect.
-After a crash, recovery finds either complete outcome. A caller that lost the
-acknowledgement may initially be unable to tell which one. A partial outcome
-requires an explicit variant in the spec.
+An action that changes durable state requires [`@atomic`](language.md#93-atomic-blocks)
+by default. Its implementation can use an `atomic` block over one
+[`@transactional` store](language.md#97-transactional-modules).
+A rename publishes the title, version, audit entry and any request receipt
+together. On ordinary failure none is published. An application that
+intentionally permits partial progress needs a different explicit contract.
+
+The store supplies `begin`, `commit`, `rollback` and `resolve`.
+After a lost commit reply, retain the transaction identity and show
+the outcome as unknown until the durable decision is established.
+Rolling back a new transaction can't undo a previous commit.
+A change spanning two independent stores requires a recovery workflow
+with visible intermediate outcomes. Sending a notification is a separate
+operation even if the intent to send was recorded atomically.
 
 ### 5.3 Stale-write protection
 
@@ -252,10 +259,20 @@ retries on its own. Those conditions still apply after restart. Two
 deliberately separate requests can have identical arguments, so repeat-safety
 is about request identity, not argument equality.
 
-One way to make a rename safe to retry is to record its request identity and
-outcome in the same atomic block as the title and audit entry. Replaying a
-result containing protected data is still subject to the disclosure rule
-([section 7](#7-access-rules)).
+For a rename with [`@idempotent(request)`](language.md#98-idempotence),
+scope the key to the caller and operation. Bind it to the payload. Atomically
+check and record its outcome with the title and audit entry. Enforce
+uniqueness even if two workers see no receipt at first. Receipts for a
+committed edit must be consulted before applying the version check again.
+
+For example, a rename from version 7 commits version 8 and loses its
+reply. A second editor then commits version 9. Replaying the first
+request returns its receipt for version 8, leaves version 9 intact and
+appends no audit entry. A new request based on version 7 conflicts.
+Reusing the old key for another title fails. If the retention period
+has ended, the client must reconcile the request before starting a
+fresh one. Releasing protected data still requires [current
+authorisation](#7-access-rules).
 
 ### 6.2 Outcome unknown is an outcome
 
@@ -329,6 +346,12 @@ the spec only partly describes ([language.md 9.6](language.md#96-tests)).
 - **Simulated services** come from capability models, so they behave exactly
   as the proofs assume, and they can be told to misbehave in the ways the
   model allows (drop a reply, accept late, return a conflict).
+- **Concurrency and recovery tests** pause two workers between checking
+  a request key and committing, drop the winning reply, then replay
+  after restart. Check the final state, audit count and each caller's
+  outcome. Cancel once before commit and once while its reply is in
+  flight. Verify that no child survives the scope, including one waiting
+  on a closed channel.
 
 Reports separate what was proved, and under which assumptions, from which
 test cases ran and what environment they exercised. A passing test is
@@ -353,6 +376,22 @@ each module's purpose, relevant exports, contract summary, required
 capabilities and exact revision. The agent requests the full interface only
 for promising candidates. A search hit is a lead; the selected contract must
 satisfy the calling code's obligations.
+
+**Choose by contract first.** Filter by required behaviour, parameter
+modes, effects, resource bounds, permitted waits and execution target.
+An operation that requires atomic publication can't use a candidate
+that merely returns a checked error on partial success. Where the caller
+allows failure, a stronger, infallible implementation can be used if its
+results and all other obligations fit.
+
+For otherwise suitable candidates, favour verified `@guaranteed`,
+`@atomic` and `@idempotent` properties, especially for core components.
+Show the relevant scope, such as the transaction domain or replay window.
+Prefer a candidate that preserves every useful guarantee of another and
+adds one without imposing stronger assumptions. Leave incomparable
+choices visible. A counter increment shouldn't score badly for lacking
+a law that would change its meaning. A claim that depends on a host
+contract only applies on hosts that meet it.
 
 **Reuse is a release requirement.** Every component a release uses must
 resolve to a registered revision, including components private to the
