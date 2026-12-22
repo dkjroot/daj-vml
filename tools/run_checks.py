@@ -43,6 +43,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("transactions and restart", [sys.executable, "-m", "unittest", "-q", "test_transaction"],
                        TOOLS / "core"))
+        checks.append(("structured concurrency", [sys.executable, "-m", "unittest", "-q", "test_tasks"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

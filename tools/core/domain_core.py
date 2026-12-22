@@ -50,6 +50,11 @@ class Function:
         return self.params[0] if self.params and self.params[0][1].startswith("&") else None
 
 
+def integer_literal(node):
+    return node.tag == "number" or (node.tag == "unary" and node.value == "-"
+                                    and node.children[0].tag == "number")
+
+
 def type_name(kind):
     return kind.removeprefix("&read ").removeprefix("&")
 
@@ -152,7 +157,8 @@ class Checker:
         params, pre, post = [], [], []
         changes = ()
         result = body = None
-        annotations = {p.tag: p.value for p in fn.children if p.tag in {"atomic", "idempotent", "guaranteed"}}
+        properties = {"atomic", "idempotent", "guaranteed", "concurrent", "nonblocking"}
+        annotations = {p.tag: p.value for p in fn.children if p.tag in properties}
         atomic = ""
         key = annotations.get("idempotent")
         effects = set()
@@ -221,6 +227,8 @@ class Checker:
                     f"include {required} in changes", "FRAME")
         require(fn, "guaranteed" not in annotations or ("!" not in self.output and not atomic),
                 "@guaranteed cannot declare checked failures or a fallible store protocol", "GUARANTEE")
+        require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
+                "task properties currently require pure value parameters throughout", "ISOLATION")
         return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
                         body, changes, atomic, key)
 
@@ -257,7 +265,7 @@ class Checker:
             return make("var", env[name], name)
         if tag == "bool":
             return make("bool", "bool", name)
-        if tag == "number" or (tag == "unary" and name == "-" and args[0].tag == "number"):
+        if integer_literal(node):
             value = int(name) if tag == "number" else -int(args[0].value)
             require(node, expected in RANGES, "an integer literal needs a primitive numeric context")
             lo, hi = RANGES[expected]
@@ -302,7 +310,7 @@ class Checker:
             require(node, compare or name in {"+", "-", "*", "/", "%"}, "unsupported operator")
             # Infer from a typed operand even when the first operand is a literal.
             want = None if compare else expected
-            if args[0].tag == "number" and not want:
+            if integer_literal(args[0]) and not want:
                 b = read(args[1])
                 a = read(args[0], b.kind)
             else:
@@ -313,7 +321,11 @@ class Checker:
             return make(name, "bool" if compare else a.kind, children=[a, b])
         if tag == "call" and name in RANGES:
             require(node, len(args) == 1, "expected one numeric operand")
-            operand = read(args[0], name if args[0].tag == "number" else None)
+            if integer_literal(args[0]):
+                # An explicitly typed constant must fit even in a mathematical clause.
+                literal = self.expr(args[0], env, name)
+                return make("int", name, literal.value)
+            operand = read(args[0])
             domain = self.types.get(operand.kind)
             require(node, (domain and domain.base == name) or (operand.kind in RANGES and operand.kind != name),
                     f"cannot convert {operand.kind} to {name}")

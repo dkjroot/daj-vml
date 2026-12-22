@@ -349,8 +349,14 @@ below still describe the requirements for a complete release.
    SQLite provider for isolation, one audit entry and replay. Pure
    idempotence has a separate proof. [Trials](../tools/core/README.md#transaction-trials)
    include generation, repair and a follow-up with clearer syntax guidance.
-8. **Structured concurrency.** Demonstrate bounded queues, cancellation,
-   status, wakeable shutdown and joining under load with no lost work.
+8. **Structured concurrency. Complete for a flat scope of value jobs.**
+   [Close a busy shop](../tools/core/README.md#close-a-busy-shop) with a
+   full queue and blocked replies. The [scope checker](core.md#bounded-task-scopes)
+   checks owned inputs and bounded handler work. The threaded runtime
+   accounts for each accepted request, wakes waits, cancels cooperatively
+   and joins on every scope exit. [Local trials](../tools/core/README.md#scope-trials)
+   cover writing and repairing launches. Network I/O, shared stores and
+   multi-stage pipelines remain separate work.
 9. **First Wasm compiler.** Run the same verified subset on a server and
    in a browser. Compare both with the reference interpreter.
 10. **First GPU execution.** Verify a data-parallel operation and compare

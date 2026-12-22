@@ -56,6 +56,13 @@ class State(unittest.TestCase):
         self.assertIn("Document", self.lib.records["current"]["private_dependencies"])
         self.assertEqual(self.lib.records["successor"]["private_dependencies"], [])
 
+    def test_read_as_identifier_and_loan_modifier(self):
+        read = "fn get(b: &read Box) -> r: u32\n post r == b.rows[0].a"
+        check = "fn see(read: &Box) -> r: bool\n post r == (read.rows[0].a == 0)"
+        for arg in ("&read", "&read read"):
+            target = read if arg == "&read read" else read.replace("&read ", "&")
+            build(TYPES, (target, "b.rows[0].a"), (check, f"get({arg}) == 0"))
+
     def test_json_admission(self):
         for value in (None, {}, {"docs": []}, {"docs": [0, 1, 2]}, {"docs": [0]*4}):
             self.rejects("INPUT", self.lib.run, "rename", {**self.inputs, "db": value})

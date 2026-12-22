@@ -48,6 +48,19 @@ class Domains(unittest.TestCase):
             self.assertIn("Execution reproduced", error.message)
             self.assertIsInstance(error.witness, dict)
 
+    def test_signed_literals_and_explicit_constants(self):
+        spec = "fn above(x: i32) -> r: bool\n pre x >= 0\n post r == (-5 < x)"
+        build("", (spec, "let y = -5 + x; y > i32(-6)"))
+        spec = "fn low() -> r: i32\n post r < i32(5)"
+        build("", (spec, "i32(-2147483648)"))
+        for value in ("i32(-2147483649)", "i32(2147483648)", "i32(u32(-1))"):
+            self.rejects("TYPE", build, "", (spec, value))
+        self.rejects("TYPE", build, "", (spec.replace("i32(5)", "i32(2147483648)"), "0"))
+        self.rejects("TYPE", build, "", ("fn f(x: i32) -> r: i32\n post true", "i32(x)"))
+        for token in ("let", "match", "if"):
+            with self.assertRaisesRegex(Diagnostic, "missing function braces"):
+                parse(spec + "\n" + token, domain=True)
+
     def test_input_boundary(self):
         line = dict(unit=199, quantity=3, discount=15)
         self.assertEqual(self.shop.run("quote", dict(line=line)), {"ok": {"gross": 597, "total": 507}})

@@ -28,6 +28,12 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(worker.status()[1:3], (0, 0))
         self.assertEqual(worker.offer(2), (worker, "full", 2))
         self.assertEqual(step(step(worker.stop(), "close"), "cleanup").join()[1], ("completed",))
+        worker, result = worker.collect()
+        self.assertEqual(result, "completed")
+        self.assertEqual(worker.collect(), (worker, None))
+        worker, result, _ = worker.offer(2)
+        self.assertEqual(result, "accepted")
+        self.assertEqual(step(step(worker.interrupt(), "close"), "cleanup").join()[1], ("cancelled",))
 
     def test_close_registration_cannot_miss_signal(self):
         worker = Worker.start(1)
@@ -86,7 +92,7 @@ class Lifecycle(unittest.TestCase):
             self.assertLessEqual(active, 1)
             self.assertLessEqual(queued, state.capacity)
             if phase != "running":
-                self.assertIsNone(waiting)
+                self.assertEqual(waiting, "reply" if "waiting" in state.jobs else None)
             if phase in ("closing", "finished"):
                 self.assertEqual(queued + active, 0)
             if phase == "interrupting":
@@ -101,13 +107,18 @@ class Lifecycle(unittest.TestCase):
             offered, result, _ = state.offer(42)
             if phase != "running":
                 self.assertEqual(result, "closed")
-            elif queued >= 2 or len(state.jobs) >= 3:
+            elif queued >= 2 or len(state.jobs) - state.collected >= 3:
                 self.assertEqual(result, "full")
             else:
                 self.assertEqual(result, "accepted")
                 self.assertEqual(offered.jobs, (*state.jobs, "queued"))
-            control.append(offered)
+            if len(state.jobs) < 3:
+                control.append(offered)
             if not state.joined:
+                collected, result = state.collect()
+                if result is not None:
+                    self.assertEqual(result, state.jobs[state.collected])
+                control.append(collected)
                 joined, outcomes = state.join()
                 self.assertEqual(outcomes is not None, phase == "finished")
                 control.append(joined)

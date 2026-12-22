@@ -1,0 +1,5 @@
+scope shop(sched: Sched) drain_ms 250 {
+  @service(shutdown)
+  spawn orders = checkout(queue: 4, workers: 2, outcomes: 6);
+  spawn price = discounted;
+}

@@ -528,6 +528,10 @@ the new types in a single program.
   unavailable in clauses. All arithmetic intermediates in code must fit
   their primitive types. Clauses and validation rules use exact integers,
   division towards zero and short-circuit Boolean evaluation.
+- An unsigned or signed literal can take its numeric context from either
+  operand. For `x: i32`, both `-5 < x` and `x > -5` work. A typed constant
+  such as `i32(-5)` must fit even in a clause. A same-type conversion
+  of an already typed variable remains invalid.
 - Construct a scalar with `Percent(x)`. A record literal needs a known
   type and exactly its declared fields. A replacement such as
   `{bounds with lo: a, hi: b}` evaluates expressions in written order
@@ -678,8 +682,12 @@ reject overrides of inherited names and reviews, then check the whole
 graph together. The new [declarations](../tools/core/examples/transactions/types.daj)
 select the built-in provider with `@transactional spec Docs`. The
 capability revision includes that selection. A database pins the
-catalogue snapshot, capability and protocol edition. Reopening under
-different rules requires a migration, which this subset does not offer.
+whole catalogue's typed revisions, capability and protocol edition.
+Review decisions and prose still contribute to the audit snapshot.
+They can change independently of a version 2 database. Open a version 1
+store once with the exact original catalogue and review to update the
+pin under the store lock. A mismatched old snapshot is refused. Changing
+typed revisions still requires a separate migration.
 
 ### What the source promises
 
@@ -698,7 +706,9 @@ different rules requires a migration, which this subset does not offer.
   On each path verify helper permissions, bounds and row validity.
   On success check postconditions against the staged state. On an
   escaping error, including propagation by `try`, check them against
-  the entry snapshot. A rollback never excuses an unauthorised write.
+  the entry snapshot. This applies to definedness of proposed outcomes,
+  body verification and fresh calls during discovery. A rollback never
+  excuses an unauthorised write.
 - The DAJ declaration describes the application result for an admitted
   fresh invocation. The host wraps it in a separate protocol outcome.
   Atomic operations cannot claim `@guaranteed`. Discovery respects
@@ -755,3 +765,91 @@ SQLite and underlying storage remain trusted. The solver verifies the
 application transition conditional on that protocol. This exercise
 does not establish power-loss durability, authenticate users, implement
 retention limits or coordinate multiple stores.
+
+## Bounded task scopes
+
+The [shop](../tools/core/examples/tasks/shop.daj) is one scope with a
+named `Sched` parameter, a drain budget and a fixed list of children.
+The host owns scheduling authority and supplies inputs by task name.
+A plain `spawn` reserves one job. A pool is an `@service(event)` with
+a named, latched close event. Several services may share an event.
+All children start together after the last successful thread launch.
+There are no detached children, worker-created tasks or arbitrary
+waits in this grammar. Only the host can operate the handles.
+
+### Launch checks
+
+1. Load and verify the chosen domain catalogue. Resolve each handler
+   and keep its exact revision and immutable typed definitions. Only
+   owned values can enter. An application has no way to pass a loan,
+   even a read-only loan, to a worker. The checker can infer both
+   `@concurrent` and `@nonblocking` for these pure functions. Writing
+   either annotation demands that check. The pool itself can wait.
+2. The [checker](../tools/core/task_scope.py) counts interpreter expression
+   visits across the acyclic call graph. Count both branches, every call
+   site, contracts, construction checks and recursive record validation.
+   Reject a handler above 100,000 visits. This bounds evaluation steps
+   under Core semantics. It says nothing about wall time or Python stack
+   limits. Each worker uses a fresh machine with this fuel for each job.
+3. Require 1–1,024 queued inputs, 1–16 workers and 1–4,096 outstanding
+   outcomes per service. At most 32 workers can belong to one scope.
+   More workers than outcome slots is legal. The smaller limit constrains
+   actual concurrency. The drain budget is 0–60,000 milliseconds.
+4. Check all finite inputs before launching. Start failures interrupt and
+   join any workers already started before transferring any job. Service
+   inputs are copied and checked against the parameter types and
+   preconditions before admission. The host must supply stable JSON values.
+
+### Admission and completion
+
+The [runtime](../tools/core/task_runtime.py) uses one condition per scope.
+Under that lock, seal, admit, dispatch, settle and collect are indivisible
+decisions. Handlers run outside the lock. A refused offer returns the
+original input with `full` or `closed`. Successful admission assigns a
+sequence number, enqueues the owned copy and reserves an outcome slot.
+Dispatch takes the oldest pending job. Completion may be out of order.
+Collect releases a slot only for the next sequence number. A blocked
+reply adapter relinquishes its wait on seal and the owner receives the
+computed answer. No handler needs a consumer to free space to settle.
+
+Every status snapshot satisfies the following equalities and bounds.
+Settled includes results already collected. The accounting is per child.
+
+```text
+accepted = queued + active + settled
+settled = collected + retained
+accepted - collected <= outcomes
+queued <= queue
+active <= workers
+```
+
+An ordinary checked error is a `failed` outcome for the collector.
+It does not fail the scope. A trap records its cause and interrupts
+siblings. An interrupt seals, returns queued jobs as `cancelled` with
+their inputs, and asks active checked jobs to stop at expression
+boundaries. Guaranteed calls already dispatched, including protected
+helper calls, finish. Work that wins the race keeps its result.
+
+### Shutdown and assumptions
+
+On normal owner exit, seal every pool. The grace period begins here.
+Escalate to interrupt if any workers remain at expiry. Parent failure
+requests immediate interruption. The only waits inside workers are the
+runtime's wakeable input and simulated reply waits. After sealing, the
+finite queue cannot grow, the remaining bounded computations can finish
+and neither wait can block shutdown. A blocking join requires prior seal.
+A timed join can expire without consuming the right. Join waits for the
+actual threads and returns uncollected results once, in admission order.
+The owner joins any remaining children in launch order. A clean shutdown
+requires all jobs accounted for and all workers joined. A recorded trap
+and a clean shutdown can coexist.
+
+The host must provide scheduling progress, working synchronisation and
+enough resources for the declared slots and cleanup. Reservations are
+logical counts. There is no physical memory reservation, hard termination
+deadline or crash recovery here. If host progress fails, joining can
+remain blocked. The grace deadline never grants permission to detach.
+The [finite model](../tools/tasks/lifecycle.py) and [threaded tests](../tools/core/test_tasks.py)
+provide separate evidence. Neither is a proof of the Python scheduler.
+Network transport, store access, transaction recovery in workers and
+dependencies between pools remain outside this executable subset.

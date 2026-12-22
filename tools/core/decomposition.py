@@ -129,8 +129,14 @@ def check_decomposition(programs, records, timeout_ms, *, catalogue=None):
             if key in seen:
                 other, line = seen[key]
                 inputs = {c.value: c.type for c in walk(expr) if c.op == "load"}
+                size = program.contract.size
+                binder = ""
+                if size and any(t.startswith(f"[{size.name}]") for t in (*inputs.values(), expr.type)):
+                    binder = f"[{size.name}]"
+                    inputs.pop(size.name, None)
                 args = ", ".join(f"{k}: {t}" for k, t in inputs.items())
                 raise Diagnostic("EXTRACT", expr.at, f"{name} repeats a computation from {other} "
                                  f"line {line}. Share a binding if the inputs are unchanged, "
-                                 f"or extract and verify a component taking ({args}) -> {expr.type}.")
+                                 f"or extract and verify a component with signature "
+                                 f"fn helper{binder}({args}) -> result: {expr.type}.")
             seen[key] = name, expr.at.line

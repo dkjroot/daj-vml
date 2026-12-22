@@ -57,15 +57,18 @@ class Store:
             with self._decision():
                 for ddl in SCHEMA:
                     self.db.execute(ddl)
-                identity = encode([capability, library.snapshot, 1])
+                identity = encode([capability, library.code_snapshot, 2])
                 row = self.db.execute("SELECT revision, data FROM model").fetchone()
                 if row is None:
                     if initial is None:
                         raise ValueError("new store needs initial state")
                     self.db.execute("INSERT INTO model VALUES(1, ?, 0, ?)", (identity, encode(initial)))
-                elif row[0] != identity or initial is not None:
+                elif initial is not None or row[0] not in (identity, encode([capability, library.snapshot, 1])):
                     raise ValueError("existing store requires the pinned catalogue and no new initial state")
                 else:
+                    if row[0] != identity:
+                        # Only an exact v1 match establishes which code that review pinned.
+                        self.db.execute("UPDATE model SET revision = ?", (identity,))
                     initial = json.loads(row[1])
                 Machine(library.types, {}).admit(self, "&" + capability, initial, capability)
         except BaseException:

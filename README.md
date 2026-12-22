@@ -17,10 +17,11 @@ for you. There's a small Python interpreter and an experimental verifier. There'
 - [Try an order quotation](tools/core/README.md#verify-an-order-quotation). Give it a discount of 101% or a quantity that would overflow the price. The shared library supplies `Percent`. The shop keeps its pricing rules private.
 - [Rename a document](tools/core/README.md#rename-a-document) in a simulated store. Try a helper that clears the body as well, or one that leaves the title changed after an error.
 - [Interrupt a rename](tools/core/README.md#interrupt-a-rename) just before or after commit. Reopen the SQLite store, let someone else edit the document and see what happens when the original request comes back.
+- [Close a busy shop](tools/core/README.md#close-a-busy-shop) with two workers waiting to reply and four orders queued. Try stopping it, then interrupting it, and see what happened to each order.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks and blind marking by hand or by a separate model. It keeps both cards so you can [replay the original syntax comparison](tools/stage0/README.md#paired-results).
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
-- The [task model](tools/tasks/lifecycle.py) lets us [test shutdown races](tools/tasks/test_lifecycle.py) before there's a scheduler.
+- The [task model](tools/tasks/lifecycle.py) explores shutdown races. The [threaded tests](tools/core/test_tasks.py) exercise the scheduler with verified DAJ handlers.
 - `tools/run_checks.py` runs all the local checks.
 
 You need Python 3.11 or newer.

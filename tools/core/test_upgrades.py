@@ -148,6 +148,10 @@ class Upgrades(unittest.TestCase):
                              "(not (x and not y)) or (not (y and not x))")
         with self.assertRaisesRegex(Diagnostic, "EXTRACT"):
             Library([repeated])
+        array = component("fn repeat[n](xs: [n]i32) -> r: bool\n pre n > 0\n post true",
+                          "(not (xs[0] > 2)) or (not (xs[0] > 2))")
+        with self.assertRaisesRegex(Diagnostic, r"helper\[n\]\(xs: \[n\]i32\)"):
+            Library([array])
         multi = component("fn both(x: bool, y: bool) -> r: bool\n post r == (x and y)",
                           "let tmp = x and y; tmp")
         with self.assertRaisesRegex(Diagnostic, "REUSE.*both"):

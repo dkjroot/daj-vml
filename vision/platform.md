@@ -145,6 +145,9 @@ reader, reduced motion), so the rule holds for all of them at once.
 ### 3.1 Application workers and shutdown
 
 A web server is a useful test of the [task lifecycle](language.md#112-one-lifecycle).
+The [shop demo](../tools/core/README.md#close-a-busy-shop) exercises the
+queue and shutdown parts of this example with a simulated reply wait.
+The listener and network protocol below are still design goals.
 Give the application root one HTTP listener service, a bounded request
 queue and a fixed maximum number of workers. Each request is a finite
 job. Parse and compute on owned values. Use the narrowest capability

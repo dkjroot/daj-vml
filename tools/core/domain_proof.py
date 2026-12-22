@@ -167,6 +167,12 @@ class Proof:
             rows.append(choose(active, row, before))
         self.state = {table: rows}
 
+    def visible(self, fn, result, staged):
+        """Postconditions observe rollback on every checked atomic failure."""
+        if fn.atomic and isinstance(result, Result):
+            return choose(result.tag == 0, staged, self.entry)
+        return staged
+
     def start(self, fn):
         self.fn = fn
         for key, kind in fn.params:
@@ -186,14 +192,14 @@ class Proof:
         # have a defined judgement.
         proposed, domain = self.fresh(fn.kind)
         self.frame = self.targets(fn, self.inputs, True)
-        self.state, valid = self.outcomes(self.frame, domain)
+        staged, valid = self.outcomes(self.frame, domain)
+        self.state = self.visible(fn, proposed, staged)
         self.clauses(fn.post, {**self.inputs, fn.result: proposed}, z3.And(domain, valid))
         self.state = self.entry
 
     def finish(self, guard, result):
         staged = self.state
-        if self.fn.atomic and isinstance(result, Result):
-            self.state = choose(result.tag == 0, staged, self.entry)
+        self.state = self.visible(self.fn, result, staged)
         env = {**self.inputs, self.fn.result: result}
         for term in self.fn.post:
             claim = self.expr(term, env, guard, True)
@@ -222,11 +228,8 @@ class Proof:
                        f"{fn.name} may change {field} where {self.fn.name} has no permission to do so")
         answer, domain = self.fresh(fn.kind)
         env[fn.result] = answer
-        self.state, valid = self.outcomes(targets, guard)
-        if fn.atomic and isinstance(answer, Result):
-            # Discovery compares fresh calls. A failing atomic candidate
-            # cannot use a permitted field to exhibit a changed failure state.
-            self.state = choose(answer.tag == 0, self.state, before)
+        staged, valid = self.outcomes(targets, guard)
+        self.state = self.visible(fn, answer, staged)
         post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre))
         self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
         if targets:
@@ -365,7 +368,7 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
             except Diagnostic as fault:
                 if fault.code not in {"INPUT", "PRECONDITION", "FUEL"}:
                     issue.message += f". Execution reproduced {fault.code}."
-                    if fault.code == "FRAME":
+                    if fault.code in {"FRAME", "IDEMPOTENT"}:
                         issue.message += f" {fault.message}."
                     raise issue from fault
             issue.code = "UNKNOWN"
@@ -377,6 +380,10 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
         raise Inconclusive(f"proof sample failed replay ({exc.code})") from exc
     report = dict(status="verified", guaranteed="!" not in fn.kind and not fn.atomic,
                   checks=proof.checks, sample=proof.sample)
+    if not fn.loan:
+        # A loan-free body cannot introduce a loan in a helper call. No waits,
+        # mutable globals or effects exist elsewhere in this expression subset.
+        report.update(concurrent=True, nonblocking=True)
     if fn.atomic:
         report.update(atomic=fn.atomic, protocol="conditional on the transaction provider",
                       audit="one entry per fresh success")

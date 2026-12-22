@@ -21,6 +21,7 @@ class Worker:
     registered: bool = False
     fired: bool = False
     joined: bool = False
+    collected: int = 0
 
     @classmethod
     def start(cls, capacity, *, outcomes=3, registered=False, fired=False):
@@ -31,7 +32,7 @@ class Worker:
 
     def status(self):
         waiting = None
-        if "waiting" in self.jobs and self.phase == "running":
+        if "waiting" in self.jobs:
             waiting = "reply"
         elif self.phase == "running" and all(job in SETTLED for job in self.jobs):
             waiting = "input"
@@ -42,9 +43,16 @@ class Worker:
         """Only acceptance transfers the value. The model retains its index."""
         if self.phase != "running":
             return self, "closed", value
-        if self.jobs.count("queued") == self.capacity or len(self.jobs) == self.outcomes:
+        if self.jobs.count("queued") == self.capacity or len(self.jobs) - self.collected == self.outcomes:
             return self, "full", value
         return replace(self, jobs=self.jobs + ("queued",)), "accepted", None
+
+    def collect(self):
+        if self.joined:
+            raise ValueError("join right already consumed")
+        if self.collected == len(self.jobs) or self.jobs[self.collected] not in SETTLED:
+            return self, None
+        return replace(self, collected=self.collected + 1), self.jobs[self.collected]
 
     def stop(self, reason="owner"):
         if self.phase != "running":
@@ -85,6 +93,9 @@ class Worker:
                 yield "handoff", self._set(active, "recovery")
             elif self.phase == "interrupting":
                 yield "safe point", self._set(active, "cancelled")
+                yield "finish", self._set(active, "completed")
+                yield "failure", self._set(active, "failed")
+                yield "trap", self._set(active, "trapped")
             elif job == "waiting":
                 # A drain wakes the wait. The adapter must settle it within
                 # the shutdown budget, either with a reply or with a timeout.
@@ -94,6 +105,7 @@ class Worker:
                 if self.phase == "running":
                     yield "wait", self._set(active, "waiting")
                 yield "finish", self._set(active, "completed")
+                yield "failure", self._set(active, "failed")
                 yield "commit", self._set(active, "committing")
                 yield "trap", self._set(active, "trapped").stop("trap").interrupt()
         elif "queued" in self.jobs:
@@ -110,4 +122,4 @@ class Worker:
             raise ValueError("join right already consumed")
         if self.phase != "finished":
             return self, None
-        return replace(self, joined=True), self.jobs
+        return replace(self, joined=True), self.jobs[self.collected:]

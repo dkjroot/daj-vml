@@ -487,6 +487,88 @@ the intended rules. These are small development exercises with an
 unconfirmed model revision. Both completed reviews nominated `RequestId`
 for local reuse and kept the operations private. Nothing was published.
 
+## Close a busy shop
+
+With [Z3 installed](#optional-symbolic-checking) and the virtual
+environment active, these commands work on Windows and Linux.
+
+~~~text
+python tools/core/daj.py worker-demo
+python tools/core/daj.py tasks tools/core/examples/tasks/shop.daj --library tools/core/examples/quotation/quotation.toml --inputs tools/core/examples/tasks/requests.json
+~~~
+
+The first command fills the queue while both workers are trying to
+reply. It tries closing the shop two ways.
+
+|Request|Completed|Checked errors|Cancelled|Still running after join|
+|---|---|---|---|---|
+|Stop and drain|2|4|0|0|
+|Interrupt|1|1|4|0|
+
+Both workers had already worked out their answers. Interrupt keeps
+those answers and gives you back the four unstarted orders. The checked
+errors are deliberate. Some customers ordered zero items and others
+ordered more than the shop could price.
+
+The second command runs [your batch](examples/tasks/requests.json)
+through [this scope](examples/tasks/shop.daj).
+
+~~~text
+scope shop(sched: Sched) drain_ms 250 {
+  @service(shutdown)
+  spawn orders = checkout(queue: 4, workers: 2, outcomes: 6);
+  spawn price = discounted;
+}
+~~~
+
+`price` runs once. `orders` takes a list of calls and closes when the
+producer has sent the last one. The queue can hold four waiting orders
+and the collector can owe you up to six answers, including those in
+progress. Try changing `outcomes` to 1. The host must collect each
+answer before it can send another order. Leave out `--inputs` to
+check the launches and see the handler revisions and work bounds.
+
+The [scope rules](../../vision/core.md#bounded-task-scopes) explain
+what the checker establishes. The [Python host](task_runtime.py)
+provides start, offer, status, close conditions, stop, interrupt, collect
+and join. The threads and DAJ function calls are real. The blocked
+network reply is simulated. The [tests](test_tasks.py) also run 1,200
+requests through the shop, force a later job to finish first, race a
+last arrival against closure and interrupt during evaluation.
+
+### Scope trials
+
+The same environment runs these commands on Windows or Linux.
+Baseline and replay are offline. Use fresh names for the two local
+runs and have your local chat model listening on port 8011.
+
+~~~text
+python tools/core/task_lab.py baseline
+python tools/core/task_lab.py local scopes-write --setup "local revision and settings"
+python tools/core/task_lab.py local scopes-repair --repair --setup "local revision and settings"
+python tools/core/task_lab.py replay scopes-write
+~~~
+
+The [three tasks](task_lab.py) use existing verified components.
+They ask for a shop, two pools sharing a close event and a single job.
+Each answer must match the requested names, handlers, order and limits,
+then run successfully. One retry is allowed with a diagnostic.
+
+|Local development run|First attempt|After retry|
+|---|---|---|
+|Generate|2/3|2/3|
+|Repair|3/3|3/3|
+|Generate with a more specific diagnostic|2/3|3/3|
+
+The single job had the wrong name twice in the first run. In the
+follow-up, the model made the same error, then fixed it when told
+exactly which name differed. One example is too little to estimate
+how often that helps. Each run included 14 fresh, independent readings
+of the [rules](task_card.md). All 14 yes/no answers agreed with the
+key in each run. These were uncalibrated checks with the same local
+`local-chat` alias, temperature zero and a 4,096 token output limit.
+The server did not identify the model revision.
+
 ## Verify an implementation
 
 [Install the solver](#optional-symbolic-checking) first. Run these from

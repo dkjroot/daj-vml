@@ -1,0 +1,8 @@
+{
+  "price": {"gross": 597, "discount": 15},
+  "orders": [
+    {"quantity": 3, "unit": 199, "discount": 15},
+    {"quantity": 0, "unit": 199, "discount": 15},
+    {"quantity": 4294967295, "unit": 2, "discount": 0}
+  ]
+}

@@ -1942,18 +1942,22 @@ preserving ownership and observable outcomes.
 
 ### 11.6 Executable design check
 
-The [finite model](../tools/tasks/lifecycle.py) tests these rules before
-there's a DAJ scheduler. Its [tests](../tools/tasks/test_lifecycle.py)
+The [finite model](../tools/tasks/lifecycle.py) tests these rules independently
+of the scheduler. Its [tests](../tools/tasks/test_lifecycle.py)
 explore reachable orderings for one worker, two waiting slots, three
-reserved outcomes and one close event. The model retains every outcome
-until join. Each worker step after sealing must reduce a bound on
+accepted jobs and one close event. Collection releases outcome capacity
+in admission order. The model keeps history for inspection. An interrupt
+can race a normal result, a checked error or a trap. Each worker step
+after sealing must reduce a bound on
 remaining work. Signalling, observing and retrying a rejected send can't
 increase that bound.
 
 The model treats each transition as indivisible. It assumes a worker
 gets scheduled and a woken wait can settle. It doesn't establish those
-properties for a real host or cover arbitrary pipelines. The Stage 0
-grammar and the reference interpreter still have no task runtime.
+properties for a real host or cover arbitrary pipelines. The
+[executable subset](core.md#bounded-task-scopes) uses real threads,
+verified value handlers and a host-controlled scope. The frozen Stage 0
+grammar remains unchanged.
 
 ## 12. Bug classes ruled out
 

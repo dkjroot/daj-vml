@@ -199,6 +199,7 @@ class Catalogue:
                     raise Diagnostic("REUSE", fn.at, f"{other} already meets {name}. Use the existing operation.")
                 if match["status"] == "open":
                     raise Diagnostic("UNKNOWN", fn.at, f"unresolved overlap between {name} and {other}")
+        self.code_snapshot = digest({k: r["revision"] for k, r in self.records.items()})
         self.snapshot = digest({k: [r["revision"], r["review"]] for k, r in self.records.items()})
 
     @staticmethod

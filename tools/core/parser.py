@@ -31,7 +31,8 @@ def lex(source, *, domain=False):
         i = 0
         while i < len(line):
             if domain and line[i] == "@":
-                annotation = re.match(r"@(guaranteed|atomic|idempotent|transactional)\b", line[i:])
+                annotation = re.match(r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking)\b",
+                                      line[i:])
                 if annotation:
                     tokens.append(Token(annotation[0], At(number, i + 1)))
                     i += len(annotation[0])
@@ -180,13 +181,13 @@ class Parser:
     def function(self):
         at = self.token.at
         parts = []
-        while self.domain and self.text in {"@guaranteed", "@atomic", "@idempotent"}:
+        while self.domain and self.text in {"@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking"}:
             start = self.take()
             tag = start.text[1:]
             if any(p.tag == tag for p in parts):
                 self.error(f"duplicate {start.text}")
             argument = ""
-            if tag != "guaranteed" and self.accept("("):
+            if tag in {"atomic", "idempotent"} and self.accept("("):
                 argument = self.name()
                 self.need(")")
             parts.append(Node(tag, start.at, argument))
@@ -223,6 +224,8 @@ class Parser:
         if self.domain and self.text == "atomic" and self.tokens[self.i + 1].text == "&":
             self.error("missing function braces. After the last clause write { atomic &store { ... } } "
                        "using the name of your store parameter")
+        if self.domain and self.text in {"let", "if", "match", "try"}:
+            self.error("missing function braces. Put the implementation inside { ... } after the last clause")
         if self.text == "{":
             parts.append(self.block())
         return Node("kernel" if kernel else "fn", at, name, tuple(parts))
@@ -325,7 +328,9 @@ class Parser:
         start = self.token
         if self.text in ("not", "-", "try", "&", "@par"):
             self.take()
-            if self.domain and start.text == "&" and self.accept("read"):
+            if (self.domain and start.text == "&" and self.text == "read"
+                    and NAME.fullmatch(self.tokens[self.i + 1].text)):
+                self.take()
                 return Node("unary", start.at, "&read", (self.expr(9),))
             return Node("unary", start.at, start.text, (self.expr(4 if start.text == "not" else 9),))
         if self.text in ("all", "any"):

@@ -15,7 +15,7 @@ from domain_lab import baseline, transactions
 from domain_library import Catalogue
 from domain_run import Machine
 from test_domain import build
-from transaction import Pending, Store
+from transaction import Pending, Store, encode
 from transaction_lab import MANIFEST, example
 from tree import Diagnostic
 
@@ -68,7 +68,8 @@ class Transactions(unittest.TestCase):
         lib = build("", (spec, "if x > 100 { 100 } else { x }"))
         self.assertEqual(lib.records["clamp"]["idempotent"], "pure transformation")
         neg = "@idempotent\nfn flip(x: bool) -> r: bool\n post r != x"
-        self.rejects("IDEMPOTENT", build, "", (neg, "not x"))
+        issue = self.rejects("IDEMPOTENT", build, "", (neg, "not x"))
+        self.assertIn("second application differs", issue.message)
         self.rejects("IDEMPOTENT", build, "", (spec.replace(" post", " pre x > 0\n post"), "0"))
         self.rejects("IDEMPOTENT", build, "", (spec.replace("x: u32", "x: u8"), "0"))
         record = "type R = { a: u32, b: u32 } valid true"
@@ -104,6 +105,19 @@ class Transactions(unittest.TestCase):
         self.rejects("ATOMIC", self.lib.run, NAME, {})
         self.assertEqual(self.lib.find(spec)[0]["status"], "compatible")
         self.assertFalse(self.lib.records[NAME]["guaranteed"])
+
+    def test_atomic_definedness_uses_rollback_only_on_failure(self):
+        types = "type Row = { n: u32 } valid true\ncap Box model rows: [1]Row\n@transactional spec Box\ntype E = bad"
+        spec = """@atomic(s)
+fn write(s: &Box) -> r: u32 ! E
+ pre s.rows[0].n > 0
+ changes s.rows[0].n, s.audit
+ post r is err(bad) => 100 / s.rows[0].n >= 0"""
+        body = "atomic &s { s.rows[0].n = 0; err(bad) }"
+        build(types, (spec, body))
+        self.rejects("UNKNOWN", build, types, (spec.replace("err(bad)", "ok(v)"), body))
+        self.rejects("DIV_ZERO", build, types, (spec.replace("@atomic(s)", "").replace(", s.audit", ""),
+                                               "s.rows[0].n = 0; err(bad)"))
 
     def test_unkeyed_atomic_and_rollback_on_error(self):
         types = "type Row = { n: u32 } valid true\ncap Box model rows: [1]Row\n@transactional spec Box\ntype E = bad"
@@ -245,9 +259,31 @@ fn write(s: &Box, fail: bool) -> r: u32 ! E
                     self.assertFalse(b.snapshot()["audit"])
                 with self.assertRaises(ValueError):
                     Store(self.lib, "Docs", example()["db"], path=path)
-                with patch.object(self.lib, "snapshot", "different"):
+                with patch.object(self.lib, "code_snapshot", "different"):
                     with self.assertRaises(ValueError):
                         Store(self.lib, "Docs", path=path)
+
+    def test_legacy_store_must_match_before_separating_code_and_review(self):
+        types, sources, reviews = Catalogue.sources(MANIFEST)
+        reviews["RequestId"].update(reason="Local decision updated.", decision="private")
+        revised = Catalogue(types, sources, reviews)
+        self.assertNotEqual(revised.snapshot, self.lib.snapshot)
+        self.assertEqual(revised.code_snapshot, self.lib.code_snapshot)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "store.sqlite"
+            with Store(self.lib, "Docs", example()["db"], path=path) as a:
+                first = a.invoke(NAME, "alice", ARGS)
+                a.db.execute("UPDATE model SET revision = ?", (encode(["Docs", self.lib.snapshot, 1]),))
+            with self.assertRaises(ValueError):
+                Store(revised, "Docs", path=path)
+            with Store(self.lib, "Docs", path=path) as a:
+                before = a.snapshot()
+            with Store(revised, "Docs", path=path) as a:
+                self.assertEqual(first["result"], a.invoke(NAME, "alice", ARGS)["result"])
+                self.assertEqual(a.snapshot(), before)
+            changed = Catalogue(types.replace("it > 0", "it > 1"), sources, reviews)
+            with self.assertRaises(ValueError):
+                Store(changed, "Docs", path=path)
 
     def test_trap_and_failed_audit_rollback(self):
         with self.store() as store:
