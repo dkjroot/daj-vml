@@ -1,0 +1,2 @@
+fn current(db: &read Docs, id: DocId) -> r: u32
+  post r == db.docs[u32(id)].version

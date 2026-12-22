@@ -1,8 +1,9 @@
 # Trying DAJ on a small program
 
 The quickest way to see what this does is to run binary search, change
-the input and try it again. Both spellings go through the same checker
-and interpreter. This is a Python reference implementation for part of
+the input and try it again. Write new code in Rust-style DAJ. We've kept
+the old spelling for replaying the Stage 0 comparison.
+This is a Python reference implementation for part of
 the [Stage 0 language](../stage0/card.md). There is no code generator.
 
 ## Run it
@@ -299,6 +300,93 @@ itself. Repeating just that request on the same generated code with
 explicit merchant privacy rules and a requirement for an independent
 use nominated only `percentage`. The trial now supplies those rules.
 Both reviews were structurally complete. Neither triggered publication.
+
+## Rename a document
+
+[Install the solver](#optional-symbolic-checking) and run these from the
+repository root. The first command runs the [rename](examples/documents/rename.daj).
+The next two try faulty helpers in memory and should fail.
+
+Windows (PowerShell)
+
+~~~powershell
+$d = "tools/core/examples/documents"
+.venv/Scripts/python.exe tools/core/daj.py domain "$d/documents.toml" --run rename --inputs "$d/rename.json"
+.venv/Scripts/python.exe tools/core/daj.py domain "$d/documents.toml" --replace retitle --body "$d/retitle.bad.daj"
+.venv/Scripts/python.exe tools/core/daj.py domain "$d/documents.toml" --replace retitle --body "$d/retitle.early.daj"
+~~~
+
+Linux
+
+~~~bash
+d=tools/core/examples/documents
+.venv/bin/python tools/core/daj.py domain "$d/documents.toml" --run rename --inputs "$d/rename.json"
+.venv/bin/python tools/core/daj.py domain "$d/documents.toml" --replace retitle --body "$d/retitle.bad.daj"
+.venv/bin/python tools/core/daj.py domain "$d/documents.toml" --replace retitle --body "$d/retitle.early.daj"
+~~~
+
+The [input](examples/documents/rename.json) has three documents. Titles and
+bodies are numbers for this experiment. Document 1 is the middle one.
+Its title changes from 2 to 9 and its version from 7 to 8. Its body stays
+420. You get `{"ok": 8}` under `result` and the complete table under
+`state.db.docs`. Nothing gets written back to the file.
+
+Try changing `seen` to 6. Someone else has already edited the document,
+so you get `stale`. Try document 2 with `seen` set to 4294967295. You get
+`overflow`. Both errors leave all three documents untouched. If the
+version is stale and the counter is full, `stale` wins.
+
+- `current` borrows the store for reading. `retitle` borrows it exclusively.
+  Its [changes clause](examples/documents/retitle.spec.daj) permits just
+  the selected title and version. The first faulty helper writes to the
+  body, which fails with `FRAME`. Giving the helper more permission would
+  also fail when `rename` calls it.
+- The second helper writes to the title before checking for overflow.
+  That write is allowed. Leaving the changed title on failure breaks a
+  `POSTCONDITION`. The working version checks the counter first.
+- [successor](examples/documents/successor.daj) handles that counter.
+  It only knows about unsigned integers and an overflow error. You could
+  reuse it for sequence numbers without knowing anything about documents.
+  See the [local review](examples/documents/documents.toml) and
+  [limits of the simulation](../../vision/core.md#simulated-stores-and-frames).
+
+### Document trials
+
+With the virtual environment active on Windows or Linux, the first
+command runs offline. The next two use a local chat server on port 8011
+and need fresh run names. Replay uses saved replies offline.
+
+~~~text
+python tools/core/domain_lab.py --documents baseline
+python tools/core/domain_lab.py --documents local docs-write --generate --setup "local revision and settings"
+python tools/core/domain_lab.py --documents local docs-repair --setup "local revision and settings"
+python tools/core/domain_lab.py --documents replay docs-write
+~~~
+
+The [controls](state_lab.py) compare complete results and stores with
+96 independently calculated transitions and reject three faulty programs.
+Each fresh request gets the [domain rules](domain_card.md) and
+[store supplement](state_card.md), synthetic declarations, helper
+contracts and the fixed task. Each repair also gets a faulty body and
+diagnostic. Allow one retry with the verifier's feedback.
+
+|Local exercise|First attempts verified|After one permitted retry|Combined transitions|
+|-|-|-|-|
+|Four new implementations|3/4|4/4|96/96|
+|One new implementation and three repairs|4/4|4/4|96/96|
+
+The first run needed a checked success in place of a plain integer.
+The second followed a diagnostic improvement for this mistake and for
+helper preconditions. These are development runs on the same local
+`local-chat` alias with temperature zero and a 4,096 token output limit.
+Each run also used ten fresh contexts for independent readings of the
+rules. The yes/no decisions agreed with the intended answers in both
+runs. This is informal feedback from the same model family. The verifier
+and concrete checks decide the implementation results.
+
+Both local reviews covered ten entries. Both nominated `successor` and
+its `Limit` error set, with no private dependencies. All source and
+decisions stayed local.
 
 ## Verify an implementation
 

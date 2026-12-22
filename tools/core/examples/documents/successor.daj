@@ -1,0 +1,6 @@
+fn successor(x: u32) -> r: u32 ! Limit
+  post r is err(overflow) == (x == 4294967295)
+  post r is ok(v) => v == x + 1
+{
+  if x == 4294967295 { err(overflow) } else { ok(x + 1) }
+}

@@ -467,6 +467,16 @@ semantics and a review of every dependency. If a smaller, generalised
 operation could be shared, suggest it separately and keep the original
 implementation private.
 
+Give the authoring agent a second job here. Look for a useful contract
+that can stand alone with public types and synthetic examples. Search
+for it, verify a missing piece locally and make the application use it.
+For example, counters and sequence numbers both need an increment that
+reports overflow. Neither needs to know about a document's title or
+the service's conflict rules. Seed the common library from reviewed
+examples like this. Track reuse by independent callers and avoid quotas
+for nominations. A private project still benefits from a local catalogue
+even if nothing ever leaves it.
+
 The review boundary includes names, descriptions, formulas, examples,
 tests, dependencies and the review itself. Nothing goes to an external
 catalogue, search service or model without authorisation. Before approving

@@ -123,14 +123,12 @@ training set is built.
 - **Notation changes don't throw data away.** Until the grammar freezes,
   names and notation will change. Re-rendering the corpus is cheap;
   regenerating and re-verifying it isn't.
-- **Test the benefit of familiarity before training.** Start with the
-  Rust-style candidate. Render the same Core programs in the original
-  notation for comparison. Give the same base model a matching reference
-  card for each run. Record first-attempt success and how often it reaches
+- **Train only on Rust-style DAJ.** The original spelling remains in
+  the frozen Stage 0 comparison. Record how often the base model reaches
   for Rust features that DAJ excludes.
-- **Repeat with paired adapters.** Train one small adapter per notation
-  on the same examples. Compare verified completions and total tokens per
-  success on the same held-out tasks once the verifier is available.
+- **Compare with the untrained base model.** Give both runs the same
+  card and budgets. Compare first-attempt verification, verified completions
+  and total tokens per success on the same held-out tasks.
   This separates what the model already knew from what it learned during
   training. See the [trial design](language.md#165-how-models-write-daj-is-measured-not-assumed).
 - **Diagnostics are rendered the same way** from their structured form, so
@@ -177,7 +175,7 @@ and a distribution are installed, everything else runs as a normal user.
 ## 7. Evaluation
 
 Start with the [Stage 0 kit](../tools/stage0/README.md) before training.
-Run the same base model with each card, a fresh conversation per attempt
+Run the base model with the Rust-style card, a fresh conversation per attempt
 and fixed budgets. Record the model revision, quantisation, context,
 hardware, decoding settings and kit fingerprint. Keep the answer model
 separate from the examiner. Use [independent examination](vision.md#5-roadmap)
@@ -246,7 +244,7 @@ starting once there's something to check data with:
 |After|Training work|
 |-|-|
 |Phase 0: core spec and syntax study|No training yet. Run paired source trials with the two Stage 0 cards. Reserve claims about verified completion for phase 2.|
-|Phase 1: front end and interpreter|Data that type-checks and passes its examples. A first small adapter for syntax and names, plus notation experiments with paired adapters on re-rendered data.|
+|Phase 1: front end and interpreter|Data that type-checks and passes its examples. Compare a small Rust-style DAJ adapter with the base model on the same tasks.|
 |Phase 2: verifier|Verified data and verifier-driven repair pairs. The main adapter. The sorting repair trials rerun with it.|
 |Phase 3 onwards|Programs that run under the host, platform libraries, tool-use transcripts. Expert iteration, then reinforcement learning.|
 

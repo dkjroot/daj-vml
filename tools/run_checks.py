@@ -39,6 +39,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("validated data and failures", [sys.executable, "-m", "unittest", "-q", "test_domain"],
                        TOOLS / "core"))
+        checks.append(("state and capabilities", [sys.executable, "-m", "unittest", "-q", "test_state"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

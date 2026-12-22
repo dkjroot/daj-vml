@@ -73,6 +73,14 @@ Keep proprietary and customer-specific rules private. Require a recorded
 decision even for pieces that stay local. A proposal for sharing needs
 separate approval before any data leaves the project.
 
+Build the common library deliberately. Start with useful, independently
+specified operations in our own examples. When a private task needs a
+general operation, give that operation a separate contract and synthetic
+examples, prove it locally and use it from the private code. The
+[document service](../tools/core/examples/documents/documents.toml)
+does this with a checked counter increment. The private service gains
+reuse immediately. The general operation can be reviewed on its own.
+
 **One current recommendation per capability.** If an improvement keeps
 every promise and adds a useful guarantee, retire its predecessor. An
 agent maintaining software should check for replacements as soon as the
@@ -98,16 +106,19 @@ start. Prefer finite jobs on bounded queues and pure handlers.
 An app-lifetime service must still close and join. An accepted job
 must always be accounted for, including on cancellation.
 
-**Rust-style syntax is the leading candidate for v0.** A model that
-already knows how to write a Rust loop may get the DAJ version right on
-its first attempt. In the [binary search comparison](language.md#51-principles)
-the Rust-style version cost just four extra tokens. Avoiding a single
-repair could save far more. We still need to test that with models.
+**Rust-style DAJ is the sole v0 syntax.** Use it for every new feature,
+example, primer and model trial. Core DAJ defines what the code means.
+The [binary search comparison](language.md#51-principles) cost four extra
+tokens in this spelling. The Stage 0 pilot was close, with 54 of 60
+Rust-style answers passing source review and 52 of 60 in the original
+notation after the consistency audit. That difference establishes no
+winner. Familiar control flow, the small cost and the benefit of keeping
+one grammar current justify the choice.
 
-Use the Rust-style form for examples and the first primer. Keep the
-original notation as a benchmark. Both express the same Core DAJ rules
-for safety, verification and execution. Keep the primer short, respect
-existing IP and settle on one spelling for each construct.
+Freeze the original notation as research material. Preserve the paired
+fixtures, parser paths and replay results for reproducibility. Give new
+constructs one spelling. Measure how reliably models can implement,
+verify and change larger programs within budget.
 
 Human readability belongs at the design interface. A compact or unfamiliar
 source form earns its place if models use it to deliver correct changes more
@@ -224,8 +235,7 @@ platform work builds on it.
 lets us ask a model for DAJ before we have a compiler. Its frozen subset
 and 40 tasks cover writing and repairing code, writing and reading specs,
 finding weak promises, filling proof gaps, reusing components and describing
-parallel work in code. Rust-style DAJ leads. The original notation is the
-paired comparison.
+parallel work in code. Its two frozen cards preserve the syntax study.
 
 **Independent examination is part of every language revision.** Before
 adopting a change to the rules, grammar, library contracts or reference
@@ -236,8 +246,8 @@ would have, the candidate answer and the rubric. Withhold project history,
 author identity, reference solutions, expected grades and earlier reviews.
 A fresh API request per answer can do this without a manual handover.
 
-Calibrate the examiner separately on each notation, using the exact kit
-edition and settings. Keep a second independent reading for disputed cases
+Calibrate the examiner on the exact card, kit edition and settings
+used for scoring. Keep a second independent reading for disputed cases
 and a sample of agreements. A second run of the same model measures
 repeatability. For a decision about the language, include a different
 model family or a human reader. Compare against the hidden key only after
@@ -325,9 +335,12 @@ below still describe the requirements for a complete release.
    swapped domain identity, a partial match and three faulty quotes.
    [Local trials](../tools/core/README.md#quotation-trials) exercise both
    generation and repair.
-6. **State and capabilities.** Verify a rename against a simulated document
-   store. Reject a helper that also clears the body. Check the allowed
-   changes on failure as well as success.
+6. **State and capabilities. Complete for one simulated table.**
+   [Rename a document](../tools/core/README.md#rename-a-document) using
+   observation and exclusive loans. [The verifier](core.md#simulated-stores-and-frames)
+   checks every direct and delegated write, rejects a helper that also
+   clears the body and proves preservation on stale and overflow errors.
+   Persistence, audit appends and concurrent clients come later.
 7. **Atomicity, idempotency and transactions.** Retry the same request,
    interrupt a commit and recover with one change and one audit entry.
 8. **Structured concurrency.** Demonstrate bounded queues, cancellation,
@@ -371,14 +384,12 @@ patch code is grounds to rethink the design.
 
 ### Full language and platform phases
 
-0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
-   operational semantics. Start with Rust-style DAJ and compare it with
-   the original notation on generation, repair and edit tasks, counting tokens
-   across tokenisers. Measure the core naming table the same way
-   (language.md section 5.5). Extend the Stage 0 card to the full trial
-   grammar and define paired text and structured edit tasks. *Exit: both
-   spellings of the trial programs mapped to the same Core, with each card
-   within budget.*
+0. **Core spec, syntax and primer.** Specify Rust-style DAJ's typing rules
+   and operational semantics. Measure the core naming table across
+   tokenisers (language.md section 5.5). Extend the Rust-style Stage 0
+   card to the full trial grammar and define paired text and structured
+   edit tasks. *Exit: trial programs mapped to Core and the primer within
+   budget.*
 1. **Front end, interpreter and tests.** Parser, name resolution, type,
    plane, ownership and capability checks, layout normalisation, structured
    diagnostics, Core interpreter running `example` clauses and `test`
@@ -394,8 +405,8 @@ patch code is grounds to rethink the design.
    components. Run the sorting demonstration as soon as the subset works.
    *Exit: a second consumer reuses the registered sort, a renamed copy is
    caught, and a request for a stronger guarantee exposes the missing proof.
-   One v0 grammar selected by verified completions within budget, with
-   total tokens per verified completion breaking ties. ≥ 95% of safety
+   Report verified completions within budget and total tokens per verified
+   completion for each editing method. ≥ 95% of safety
    obligations auto-discharged on the benchmark set. Two different sort
    algorithms verified against one approved spec revision; the three repair
    trials scored; a rename verified within its frame and a version whose

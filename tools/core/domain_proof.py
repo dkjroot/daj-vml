@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import z3
 
-from domain_core import RANGES, variants
+from domain_core import RANGES, type_name, variants
 from domain_run import Machine
 from spec_logic import Budget, Inconclusive, OPS, concrete, fixed
 from tree import Diagnostic
@@ -16,6 +16,8 @@ class Result:
 
 
 def choose(cond, yes, no):
+    if isinstance(yes, list):
+        return [choose(cond, a, b) for a, b in zip(yes, no, strict=True)]
     if isinstance(yes, Result):
         return Result(z3.If(cond, yes.tag, no.tag), choose(cond, yes.payload, no.payload))
     if isinstance(yes, dict):
@@ -37,8 +39,12 @@ class Proof:
         self.path = z3.BoolVal(True)
         self.inputs = {}
         self.checks = 0
+        self.state = self.entry = None
+        self.frame = ()
 
     def decode(self, model, value):
+        if isinstance(value, list):
+            return [self.decode(model, item) for item in value]
         if isinstance(value, dict):
             return {k: self.decode(model, v) for k, v in value.items()}
         if isinstance(value, Result):
@@ -59,6 +65,8 @@ class Proof:
             issue.witness = self.decode(model, self.inputs)
             if hasattr(self, "compared"):
                 issue.answer = self.decode(model, self.compared)
+                if self.state is not None:
+                    issue.after = self.decode(model, self.state)
             raise issue
 
     def valid(self, domain, value, guard):
@@ -66,6 +74,11 @@ class Proof:
         return self.expr(domain.rule, env, guard, True)
 
     def fresh(self, kind):
+        if kind.startswith("&"):
+            model = self.types[type_name(kind)]
+            (table, row), = model.fields
+            rows, domains = zip(*(self.fresh(row) for _ in range(model.size)))
+            return {table: list(rows)}, z3.And(*domains)
         if kind == "bool":
             return z3.FreshBool(), z3.BoolVal(True)
         if kind in RANGES:
@@ -103,12 +116,61 @@ class Proof:
             holds = z3.And(holds, self.expr(term, env, z3.And(active, holds), True))
         return holds
 
+    def index(self, cell, env, guard):
+        i = self.expr(cell.args[0], env, guard, True)
+        self.prove(cell, guard, z3.And(0 <= i, i < self.model.size), "BOUNDS",
+                   f"prove the index is within the {self.model.size} rows of {self.model.name}")
+        return i
+
+    def targets(self, fn, env, guard):
+        return [(self.index(cell, env, guard), cell.value) for cell in fn.changes]
+
+    @staticmethod
+    def allows(frame, i, field):
+        return z3.Or(*[i == j for j, name in frame if name == field])
+
+    def outcomes(self, frame, guard):
+        """All valid states within the frame, before applying any postconditions."""
+        if not frame:
+            return self.state, z3.BoolVal(True)
+        (table, kind), = self.model.fields
+        rows, constraints = [], []
+        for i, before in enumerate(self.state[table]):
+            row = before.copy()
+            for field, field_kind in self.types[kind].fields:
+                allowed = self.allows(frame, i, field)
+                if not z3.is_false(z3.simplify(allowed)):
+                    fresh, domain = self.fresh(field_kind)
+                    constraints.append(domain)
+                    row[field] = choose(allowed, fresh, before[field])
+            rows.append(row)
+            constraints.append(self.valid(self.types[kind], row, z3.And(guard, *constraints)))
+        return {table: rows}, z3.And(*constraints)
+
+    def write(self, cell, value, env, guard):
+        i = self.index(cell, env, guard)
+        (table, kind), = self.model.fields
+        self.prove(cell, guard, self.allows(self.frame, i, cell.value), "FRAME",
+                   f"write to {table}[index].{cell.value} may exceed the permitted changes")
+        rows = []
+        for j, before in enumerate(self.state[table]):
+            active = z3.And(guard, i == j)
+            row = {**before, cell.value: value}
+            valid = self.valid(self.types[kind], row, active)
+            self.prove(cell, active, valid, "INVALID", f"write may invalidate {kind}")
+            rows.append(choose(active, row, before))
+        self.state = {table: rows}
+
     def start(self, fn):
         self.fn = fn
         for key, kind in fn.params:
             v, domain = self.fresh(kind)
             self.inputs[key] = v
             self.path = z3.And(self.path, domain)
+        if fn.loan:
+            key, kind = fn.loan
+            self.model = self.types[type_name(kind)]
+            self.entry = self.state = self.inputs[key]
         self.path = z3.And(self.path, self.clauses(fn.pre, self.inputs, True))
         model = self.budget.query(self.path)
         if model is None:
@@ -117,7 +179,10 @@ class Proof:
         # Even a proposed answer the implementation never chooses must
         # have a defined judgement.
         proposed, domain = self.fresh(fn.kind)
-        self.clauses(fn.post, {**self.inputs, fn.result: proposed}, domain)
+        self.frame = self.targets(fn, self.inputs, True)
+        self.state, valid = self.outcomes(self.frame, domain)
+        self.clauses(fn.post, {**self.inputs, fn.result: proposed}, z3.And(domain, valid))
+        self.state = self.entry
 
     def finish(self, guard, result):
         env = {**self.inputs, self.fn.result: result}
@@ -127,12 +192,22 @@ class Proof:
 
     def call(self, site, fn, arguments, guard):
         env = {name: a for (name, _), a in zip(fn.params, arguments, strict=True)}
+        outer, before = self.entry, self.state
+        self.entry = before
         pre = self.clauses(fn.pre, env, guard)
         self.prove(site, guard, pre, "CALL_PRE", f"establish the preconditions of {fn.name}")
+        targets = self.targets(fn, env, guard)
+        for i, field in targets:
+            self.prove(site, guard, self.allows(self.frame, i, field), "FRAME",
+                       f"{fn.name} may change {field} where {self.fn.name} has no permission to do so")
         answer, domain = self.fresh(fn.kind)
         env[fn.result] = answer
-        post = self.clauses(fn.post, env, z3.And(guard, domain, pre))
-        self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, post)))
+        self.state, valid = self.outcomes(targets, guard)
+        post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre))
+        self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
+        if targets:
+            self.state = choose(guard, self.state, before)
+        self.entry = outer
         return answer
 
     def expr(self, e, env, guard, logic=False):
@@ -144,6 +219,16 @@ class Proof:
 
         if op == "var":
             return env[value]
+        if op == "loan":
+            return self.state
+        if op in {"old", "cell"}:
+            i = self.index(e, env, guard)
+            (table, _), = self.model.fields
+            rows = (self.entry if op == "old" else self.state)[table]
+            answer = rows[0][value]
+            for j, row in enumerate(rows[1:], 1):
+                answer = choose(i == j, row[value], answer)
+            return answer
         if op == "int":
             return z3.IntVal(value)
         if op == "bool":
@@ -153,7 +238,10 @@ class Proof:
         if op == "block":
             local = env.copy()
             for step in args[:-1]:
-                local[step.value] = self.expr(step.args[0], local, guard)
+                if step.op == "write":
+                    self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
+                else:
+                    local[step.value] = self.expr(step.args[0], local, guard)
             return self.expr(args[-1], local, guard)
         if op == "err":
             payload, _ = self.fresh(e.kind.split("!")[0])
@@ -241,6 +329,8 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
             except Diagnostic as fault:
                 if fault.code not in {"INPUT", "PRECONDITION", "FUEL"}:
                     issue.message += f". Execution reproduced {fault.code}."
+                    if fault.code == "FRAME":
+                        issue.message += f" {fault.message}."
                     raise issue from fault
             issue.code = "UNKNOWN"
             issue.message += ". Proof state only. No failing execution confirmed."

@@ -8,9 +8,9 @@ whatever it does. For who DAJ is for, the thesis and the roadmap, see the
 [platform.md](platform.md), and for teaching DAJ to a local model, see
 [training.md](training.md).
 
-**Rust-style syntax leads the v0 design.** The examples and grammar
-below use that candidate. The [syntax study](#51-principles) keeps the
-original notation as a baseline until the model trials settle the choice.
+**Rust-style DAJ is the only v0 source language.** The original notation
+survives in the [syntax study](#51-principles) and its frozen replay
+tools. New constructs have one spelling and DAJ semantics.
 
 * **Start with WebAssembly (CPU) and WGSL (GPU).** The server and browser
 UI share the Wasm target. Native execution on PCs comes from Wasm runtimes
@@ -183,7 +183,7 @@ preserve DAJ's guarantees. Until then it remains a research option.
 
 ## 4. The language at a glance
 
-Binary search in the leading notation. The proof clauses describe what
+Binary search in DAJ. The proof clauses describe what
 the verifier will have to establish.
 
 ```daj
@@ -247,9 +247,9 @@ proofs, capabilities and GPU constructs. The front end accepts only listed
 forms and translates them to Core DAJ. There is no pass-through to Rust
 code, crates or macros. In particular, `&` still means an exclusive loan
 limited to one call ([6.1](#61-mutable-value-semantics)).
-2. **Measure the whole editing task.** Compare Rust-style DAJ with the
-original notation on the same generation, repair and change tasks. Choose
-the form that completes more verified tasks within budget. Break ties on
+2. **Measure the whole editing task.** Evaluate proposed changes to
+individual constructs on generation, repair and edit tasks. Prefer the
+form that completes more verified tasks within budget. Break ties on
 total tokens per verified completion ([16.5](#165-how-models-write-daj-is-measured-not-assumed)).
 Use the same rule for [names](#55-names-are-chosen-for-token-cost).
 3. **LL(1) and unambiguous.** Compile-time parameters use `[ ]`, so `<`
@@ -280,8 +280,8 @@ this function. Whether it saves a repair round is still an open question.
 
 |Spelling|cl100k|o200k|Qwen|Tekken|DeepSeek|
 |-|-|-|-|-|-|
-|Rust-style DAJ (leading candidate)|227|227|232|236|231|
-|Original DAJ (baseline)|223|223|228|232|227|
+|Rust-style DAJ (v0)|227|227|232|236|231|
+|Original DAJ (historical baseline)|223|223|228|232|227|
 |Baseline with only `ret` changed to `return`|223|223|228|232|227|
 
 To reproduce the comparison, count from `fn find` through the closing
@@ -516,7 +516,7 @@ panel of tokenisers, offline once the files are fetched.
 
 **First measurements (December 2026).** These measurements used the
 original keyword list and sample programs. Rerun the position and layout
-checks on the Rust-style candidate before freezing the grammar.
+checks on the v0 spelling before freezing the grammar.
 The panel was OpenAI's cl100k and o200k, Qwen 2.5 Coder, Mistral's Tekken (Mistral Nemo) and DeepSeek V3, with
 exact revisions pinned in `tools/tokcost/panel.lock.json`. Llama 3.1 and
 Gemma 3 are still to come; their repositories need a licence accepted first.
@@ -1315,6 +1315,10 @@ recovery) lives in libraries and is described in [platform.md](platform.md).
 
 ### 9.1 Capability state models
 
+The [executable subset](core.md#simulated-stores-and-frames) starts with
+one fixed table of validated records. The generic maps, traces and host
+interfaces below describe the wider design.
+
 Every capability interface declares an **abstract model** of the state it
 gives access to, written in DAJ. The verifier reasons about the model, never
 about the real database or socket. Effects on the outside world are modelled
@@ -2093,7 +2097,7 @@ can't reach the network unless you hand it the network.
 
 ### 16.1 The primer, then training
 
-For the current [Stage 0 study](../tools/stage0/README.md) the entire
+For the frozen [Stage 0 study](../tools/stage0/README.md) the entire
 reference is the [subset card](../tools/stage0/card.md) with its selected
 notation inserted, plus the task. The [kit instructions](../tools/stage0/README.md)
 show how to display the actual message pair. Only those messages define
@@ -2230,10 +2234,9 @@ Use the decisions in sections 5.4 and 6.3 for the next card. Include
 calibration cases for both rules, including a later use that appears
 to fix an ambiguous literal. Preserve the frozen editions and grades.
 
-**With the toolchain**, render each task in Rust-style DAJ and in the
-original notation from the same Core program. Hold the model, approved
-contract, editing method and budgets fixed. Run the base model first to
-measure any advantage from familiarity. Track unsupported Rust features
+**With the toolchain**, use Rust-style DAJ throughout. Hold the model,
+approved contract and budgets fixed when comparing editing methods.
+Run the base model first. Track unsupported Rust features
 separately, including attempts to store a loan or use a macro.
 
 Count tokens spent on the prompt and reference card, generated code,
@@ -2357,9 +2360,9 @@ the formal semantics; Lean allows mechanising the core). Leaning Rust for
 the toolchain with a Lean model of Core DAJ alongside.
 2. **Which SMT solver.** Z3 vs cvc5, or both with cross-checking. cvc5's
 proof production is attractive for hardening.
-3. **Exact notations.** Rust-style declarations and control flow lead the
-trial. Do models handle DAJ's `\` for function values, `#` for comments,
-`&` for exclusive loans and `T ! E` for results reliably alongside them?
+3. **Individual constructs.** Do models handle DAJ's `\` for function
+values, `#` for comments, `&` for exclusive loans and `T ! E` for results
+reliably alongside Rust-style control flow?
 Test each choice on the paired tasks in phases 0–2.
 4. **64-bit types on the device plane.** Emulate `i64`/`u64` (and maybe
 `f64`) in WGSL at a visible cost, or keep them host-only?

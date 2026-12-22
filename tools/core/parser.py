@@ -134,7 +134,16 @@ class Parser:
     def named_type(self, tag):
         at, name = self.token.at, self.name()
         self.need(":")
+        if self.domain and tag == "param" and self.accept("&"):
+            mode = "&read " if self.accept("read") else "&"
+            return Node(tag, at, name, (Node("base", at, mode + self.typename()),))
         return Node(tag, at, name, (self.base(),))
+
+    def capability(self):
+        start = self.take()
+        name = self.typename()
+        self.need("model")
+        return Node("cap", start.at, name, (self.named_type("model"),))
 
     def declaration(self):
         start = self.take()
@@ -190,6 +199,14 @@ class Parser:
             self.need("..")
             parts.append(Node("each", start, index, (lower, self.expr())))
         for clause in ("pre", "post"):
+            if self.domain and clause == "post" and self.text == "changes":
+                self.newline()
+                start = self.take()
+                targets = [self.expr()]
+                while self.accept(","):
+                    targets.append(self.expr())
+                self.newline()
+                parts.append(Node("changes", start.at, "", tuple(targets)))
             while self.text == clause:
                 parts.append(self.clause())
         if self.text == "{":
@@ -255,7 +272,7 @@ class Parser:
             else:
                 value = self.expr()
                 if self.accept("="):
-                    if value.tag not in ("name", "index"):
+                    if value.tag not in ("name", "index") and not (self.domain and value.tag == "get"):
                         self.error("expected a variable or an element on the left of =")
                     item = Node("set", pos, "", (value, self.expr()))
                     self.finish()
@@ -294,6 +311,8 @@ class Parser:
         start = self.token
         if self.text in ("not", "-", "try", "&", "@par"):
             self.take()
+            if self.domain and start.text == "&" and self.accept("read"):
+                return Node("unary", start.at, "&read", (self.expr(9),))
             return Node("unary", start.at, start.text, (self.expr(4 if start.text == "not" else 9),))
         if self.text in ("all", "any"):
             self.take()
@@ -410,14 +429,16 @@ class Parser:
 
 def parse(source, style="rust", *, fragment="module", domain=False):
     """No guesses about which spelling or which fragment was requested."""
+    if domain and style != "rust":
+        raise Diagnostic("SYNTAX", At(1, 1), "the domain language uses Rust-style DAJ")
     p = Parser(source, style, domain=domain)
     try:
         if fragment == "module":
             root = p.module()
         elif fragment == "types" and domain:
             declarations = []
-            while p.text == "type":
-                declarations.append(p.declaration())
+            while p.text in {"type", "cap"}:
+                declarations.append(p.capability() if p.text == "cap" else p.declaration())
             root = Node("types", p.token.at, "", tuple(declarations))
         elif fragment == "block":
             root = p.block()

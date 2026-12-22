@@ -1,0 +1,10 @@
+{
+  "db": {"docs": [
+    {"title": 1, "body": 410, "version": 3},
+    {"title": 2, "body": 420, "version": 7},
+    {"title": 3, "body": 430, "version": 4294967295}
+  ]},
+  "id": 1,
+  "seen": 7,
+  "title": 9
+}

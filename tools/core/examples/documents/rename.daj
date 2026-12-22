@@ -1,0 +1,15 @@
+fn rename(db: &Docs, id: DocId, seen: u32, title: Title) -> r: u32 ! RenameError
+  changes db.docs[u32(id)].title, db.docs[u32(id)].version
+  post r is err(stale) == (seen != old(db.docs[u32(id)].version))
+  post r is err(overflow) == (seen == old(db.docs[u32(id)].version) and seen == 4294967295)
+  post r is err(stale) or r is err(overflow) => u32(db.docs[u32(id)].title) == u32(old(db.docs[u32(id)].title)) and db.docs[u32(id)].version == old(db.docs[u32(id)].version)
+  post r is ok(v) => v == old(db.docs[u32(id)].version) + 1
+  post r is ok(v) => db.docs[u32(id)].version == v
+  post r is ok(v) => u32(db.docs[u32(id)].title) == u32(title)
+{
+  if current(&read db, id) != seen {
+    err(stale)
+  } else {
+    ok(try retitle(&db, id, title))
+  }
+}

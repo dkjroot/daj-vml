@@ -47,7 +47,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
-    domain = sub.add_parser("domain", help="verify a source catalogue of validated types and checked results")
+    domain = sub.add_parser("domain", help="verify validated types, checked results and simulated store operations")
     domain.add_argument("path", type=Path)
     mode = domain.add_mutually_exclusive_group()
     mode.add_argument("--run", metavar="NAME")

@@ -1,6 +1,8 @@
-"""Offline controls and isolated loopback-only DAJ quotation trials."""
+"""Offline controls and isolated loopback-only DAJ domain trials."""
 
 import argparse
+from dataclasses import dataclass
+from typing import Callable
 from itertools import product
 import json
 import tomllib
@@ -69,9 +71,33 @@ def check_orders(lib):
     return count
 
 
-def evaluate(name, body, required):
+@dataclass(frozen=True)
+class Exercise:
+    manifest: Path
+    card: str
+    readings: tuple
+    rules: str
+    mutations: dict
+    check: Callable
+    unit: str
+    faults: dict
+
+
+SHOP = Exercise(MANIFEST, CARD, READINGS, REVIEW_RULES, MUTATIONS, check_orders, "orders",
+                dict(subtotal="OVERFLOW", discounted="POSTCONDITION", checkout="POSTCONDITION"))
+
+
+def documents():
+    import state_lab as docs
+    card = CARD + "\n" + read(HERE / "state_card.md")
+    return Exercise(docs.MANIFEST, card, docs.READINGS, docs.REVIEW_RULES, docs.MUTATIONS,
+                    docs.check_transitions, "transitions",
+                    dict(current="CAPABILITY", retitle="FRAME", rename="POSTCONDITION"))
+
+
+def evaluate(name, body, required, exercise=SHOP):
     try:
-        lib = Catalogue.load(MANIFEST, override=(name, body))
+        lib = Catalogue.load(exercise.manifest, override=(name, body))
         if set(lib.records[name]["imports"]) != set(required):
             return dict(status="rejected", reason=f"Use exactly the supplied helpers {sorted(required)}")
     except Diagnostic as exc:
@@ -79,31 +105,31 @@ def evaluate(name, body, required):
                     line=exc.at.line, reason=exc.message, state=getattr(exc, "witness", None))
     except (Inconclusive, RecursionError, ValueError) as exc:
         return dict(status="open", reason=str(exc))
-    return dict(status="verified", orders=check_orders(lib))
+    return dict(status="verified", **{exercise.unit: exercise.check(lib)})
 
 
-def baseline():
-    lib = Catalogue.load(MANIFEST)
+def baseline(exercise=SHOP):
+    lib = Catalogue.load(exercise.manifest)
     cases = {}
-    for name, (before, after) in MUTATIONS.items():
+    for name, (before, after) in exercise.mutations.items():
         source = lib.raw[name][1]
         if source.count(before) != 1:
             raise AssertionError(f"control no longer applies to {name}")
         bad = source.replace(before, after)
-        report = evaluate(name, bad, lib.records[name]["imports"])
-        if report.get("code") not in {"OVERFLOW", "POSTCONDITION"}:
+        report = evaluate(name, bad, lib.records[name]["imports"], exercise)
+        if report.get("code") != exercise.faults[name]:
             raise AssertionError((name, report))
         cases[name] = bad, report
-    print(f"Controls passed. {check_orders(lib)} orders and {len(cases)} rejected faults.", flush=True)
+    print(f"Controls passed. {exercise.check(lib)} {exercise.unit} and {len(cases)} rejected faults.", flush=True)
     return lib, cases
 
 
-def replay(name):
+def replay(name, exercise=SHOP):
     """Re-evaluate stored DAJ answers against today's verifier, without a model."""
-    lib, _ = baseline()
+    lib, _ = baseline(exercise)
     folder = HERE / ".runs" / label(name)
     plan = json.loads(read(folder / "plan.json"))
-    if plan["rules"] != digest(CARD) or plan["tasks"] != list(lib.raw):
+    if plan["rules"] != digest(exercise.card) or plan["tasks"] != list(lib.raw):
         raise ValueError("different rules or task list")
     accepted = {}
     for operation in plan["tasks"]:
@@ -113,38 +139,39 @@ def replay(name):
                 break
             text = json.loads(read(path / "response.json"))["text"]
             expected = json.loads(read(path / "result.json"))["status"]
-            report = evaluate(operation, text, lib.records[operation]["imports"])
+            report = evaluate(operation, text, lib.records[operation]["imports"], exercise)
             if report["status"] != expected:
                 raise AssertionError(f"{operation} {attempt} changed from {expected} to {report['status']}")
             if report["status"] == "verified":
                 accepted[operation] = lib.raw[operation][0], text
                 break
     if len(accepted) == len(lib.raw):
-        review = tomllib.loads(read(MANIFEST))["review"]
+        review = tomllib.loads(read(exercise.manifest))["review"]
         if (folder / "review" / "result.json").exists():
             if json.loads(read(folder / "review" / "result.json"))["status"] == "complete":
                 review = json.loads(read(folder / "review" / "response.json"))["text"]
                 review = json.loads(review, object_pairs_hook=distinct)
-        combined = Catalogue(read(EXAMPLE / "types.daj"), accepted, review)
-        print(f"Combined replay passed on {check_orders(combined)} orders.")
+        combined = Catalogue(read(exercise.manifest.parent / "types.daj"), accepted, review)
+        print(f"Combined replay passed on {exercise.check(combined)} {exercise.unit}.")
     print(f"Reproduced decisions. {len(accepted)} of {len(lib.raw)} functions verified.")
 
 
-def trial(args):
-    lib, cases = baseline()
+def trial(args, exercise=SHOP):
+    lib, cases = baseline(exercise)
+    types = read(exercise.manifest.parent / "types.daj")
     if args.generate:
         cases = {}
     folder = HERE / ".runs" / label(args.name)
     folder.mkdir(parents=True, exist_ok=False)
     save(folder / "plan.json", dict(setup=args.setup, model=args.model, snapshot=lib.snapshot,
-         rules=digest(CARD), tasks=list(lib.raw), repairs=list(cases), rounds=2, readings=len(READINGS)))
+         rules=digest(exercise.card), tasks=list(lib.raw), repairs=list(cases), rounds=2, readings=len(exercise.readings)))
 
     def ask(key, prompt):
         path = folder / key
         path.mkdir()
-        rules = CARD
+        rules = exercise.card
         if key.startswith("reader-") or key == "review":
-            rules = "Read the following DAJ rules independently.\n" + CARD[CARD.index("- A block"):]
+            rules = "Read the following DAJ rules independently.\n" + rules[rules.index("- A block"):]
         request = dict(model=args.model, temperature=0, max_tokens=4096, stream=False,
                        messages=[dict(role="system", content=rules), dict(role="user", content=prompt)])
         save(path / "request.json", request)
@@ -152,7 +179,7 @@ def trial(args):
         save(path / "response.json", response)
         return response["text"]
 
-    for i, case in enumerate(READINGS):
+    for i, case in enumerate(exercise.readings):
         ask(f"reader-{i}", "Independent rules reading. Answer yes or no and explain in one sentence. "
             "Do not generate code for this question.\n" + case)
     print("Independent readings recorded.", flush=True)
@@ -161,7 +188,7 @@ def trial(args):
         required = lib.records[name]["imports"]
         headers = "\n".join(lib.raw[k][0] for k in sorted(required))
         task = ("Implement the approved function. Use every supplied helper.\n"
-                + read(SHARED) + read(EXAMPLE / "types.daj") + "\nHelpers\n" + headers
+                + read(SHARED) + types + "\nHelpers\n" + headers
                 + "\nApproved declaration\n" + spec)
         previous = cases.get(name)
         for attempt in (1, 2):
@@ -170,7 +197,7 @@ def trial(args):
                 prompt += "\nRepair this submission\n" + previous[0] + "\nDiagnostic\n" + json.dumps(previous[1])
             key = f"{name}-{attempt}"
             body = ask(key, prompt)
-            report = evaluate(name, body, required)
+            report = evaluate(name, body, required, exercise)
             save(folder / key / "result.json", report)
             print(name, attempt, report["status"], report.get("code", ""), flush=True)
             if report["status"] == "verified":
@@ -178,19 +205,18 @@ def trial(args):
                 break
             previous = body, report
     if len(accepted) == len(lib.raw):
-        decisions = tomllib.loads(read(MANIFEST))["review"]
-        types = read(EXAMPLE / "types.daj")
+        decisions = tomllib.loads(read(exercise.manifest))["review"]
         combined = Catalogue(types, accepted, decisions)
-        summary = dict(snapshot=combined.snapshot, orders=check_orders(combined))
+        summary = dict(snapshot=combined.snapshot, **{exercise.unit: exercise.check(combined)})
         save(folder / "combined.json", summary)
-        print("All submitted functions verified together.", summary["orders"], "orders passed.", flush=True)
+        print("All submitted functions verified together.", summary[exercise.unit], exercise.unit, "passed.", flush=True)
         prompt = ("Act as a local library reviewer. Return only a JSON object for the following synthetic "
-                  "submission. Percent already belongs to the core. For each other declared type and function "
+                  "submission. Percent already belongs to the core. For each other declared type, capability and function "
                   "use its name as the key. The value must contain decision (private or candidate) and reason "
                   "(a nonempty string). For functions also include parts (a nonempty assessment of smaller "
                   "reusable pieces). No publication.\n" + read(SHARED) + types
                   + "\n".join(source for _, source in accepted.values()))
-        answer = ask("review", REVIEW_RULES + "\n" + prompt)
+        answer = ask("review", exercise.rules + "\n" + prompt)
         try:
             review = json.loads(answer, object_pairs_hook=distinct)
             if not isinstance(review, dict):
@@ -208,6 +234,7 @@ def trial(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--documents", action="store_true", help="use the document store instead of the shop")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("baseline")
     sub.add_parser("replay").add_argument("name", type=label)
@@ -216,11 +243,12 @@ if __name__ == "__main__":
     local.add_argument("--port", type=int, default=8011)
     local.add_argument("--model", default="local-chat")
     local.add_argument("--setup", required=True)
-    local.add_argument("--generate", action="store_true", help="start all five cases from declarations alone")
+    local.add_argument("--generate", action="store_true", help="start all cases from declarations alone")
     options = parser.parse_args()
+    exercise = documents() if options.documents else SHOP
     if options.action == "local":
-        trial(options)
+        trial(options, exercise)
     elif options.action == "replay":
-        replay(options.name)
+        replay(options.name, exercise)
     else:
-        baseline()
+        baseline(exercise)

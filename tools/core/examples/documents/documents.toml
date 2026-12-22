@@ -1,0 +1,29 @@
+types = "types.daj"
+
+[review]
+DocId = { decision = "private", reason = "Indexes this three-slot store." }
+Title = { decision = "private", reason = "An identifier in the document service's title pool." }
+Document = { decision = "private", reason = "The service's storage layout." }
+Docs = { decision = "private", reason = "Access to this application's document table." }
+Limit = { decision = "candidate", reason = "Closed overflow error for checked unsigned arithmetic, also useful in counters." }
+RenameError = { decision = "private", reason = "Conflict policy of the document service." }
+successor = { decision = "candidate", reason = "Sequence counters and packet numbers need the same non-wrapping increment.", parts = "One checked arithmetic step with only a generic overflow error." }
+current = { decision = "private", reason = "Observes this store's document version.", parts = "One field read." }
+retitle = { decision = "private", reason = "Writes this document model.", parts = "Reuse successor for the independent arithmetic." }
+rename = { decision = "private", reason = "Defines which document conflicts win.", parts = "Reuse current and retitle. Only conflict handling remains." }
+
+[[component]]
+spec = "successor.spec.daj"
+body = "successor.daj"
+
+[[component]]
+spec = "current.spec.daj"
+body = "current.daj"
+
+[[component]]
+spec = "retitle.spec.daj"
+body = "retitle.daj"
+
+[[component]]
+spec = "rename.spec.daj"
+body = "rename.daj"

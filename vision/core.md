@@ -595,5 +595,75 @@ review, discover every decomposition or authorise a contribution. See
 This extension trusts its type checker, symbolic translation and solver.
 It has concrete replay and independent arithmetic tests. It does not yet
 have an independent checker for its typed tree, proof certificates,
-transparent refinements, generic error payloads, mutable loans or the
+transparent refinements, generic error payloads, general mutable loans or the
 array catalogue's automated upgrade tooling.
+
+## Simulated stores and frames
+
+Milestone 6 extends the domain catalogue. The [store card](../tools/core/state_card.md)
+supplements the domain card. The [document example](../tools/core/examples/documents/types.daj)
+defines one capability with a single model field.
+
+```daj
+cap Docs
+  model docs: [3]Document
+```
+
+The table length is a declaration constant from 1 to 8. Each slot holds
+a validated record. The proof covers every combination of admitted field
+values for that shape. The host supplies a simulated starting state. An
+application can neither construct the capability as a value nor return,
+store or copy a loan. A simulation returns the checked result and final
+state separately, leaving its input intact.
+
+### Authority and writes
+
+An operation may take one capability as its first parameter. A reader
+takes `db: &read Docs` and only observes fields. An exclusive borrower
+takes `db: &Docs` and may also change fields. Reborrow with `&read db` or
+`&db` for one call. A reader cannot grant exclusive access. Evaluate
+arguments left to right. From the loan argument until the call returns,
+reject overlapping access except simultaneous reads. Evaluate a needed
+field into a local before lending exclusively.
+
+The only model access is a field such as `db.docs[u32(id)].title`.
+Use a constant or an immutable input convertible to `u32` in a clause.
+Prove indices in range on each reached access. A `changes` list follows
+any preconditions and precedes the postconditions. Its targets must
+be defined on every admitted input. No list means no writes. A model
+assignment ends in a semicolon and must preserve the whole row's
+validation rule immediately.
+
+Check every write against the permitted row and field, including
+same-value writes, writes later undone and writes before an error.
+The callee's entire permission must fit the caller's on each reached
+call. A branch establishing equality of two indices can justify an
+otherwise inadmissible call. Discovery uses the same rule for matching
+loan kinds and returns an example of a wider frame when available.
+
+### State across calls and failures
+
+`old(db.docs[u32(id)].version)` in a postcondition reads the value at
+entry to that particular invocation. The concrete evaluator retains
+snapshots by replacing rows and checks the resulting state again on exit.
+The symbolic verifier first checks that the clauses can be evaluated
+for every admitted result and valid state within the frame. For a call,
+prove its preconditions and frame, preserve all other fields, and allow
+fresh valid values in the frame subject to the helper's postconditions.
+No assumption about the helper's body is available to its caller.
+Condition every effect on reaching it, including short-circuited code.
+
+The frame applies to both outcomes. A checked failure alone promises no
+rollback. An explicit preservation postcondition must hold even when
+`try` returns early. [Rename](../tools/core/examples/documents/rename.spec.daj)
+requires an unchanged store for stale versions and overflow. Success
+sets the requested title and increments the version exactly once, even
+if the title already matched. The body and other rows are outside the
+frame. The verifier checks the approved declaration separately from the
+implementation, including helpers.
+
+This prototype has no real storage, transactions, audit trace, concurrent
+observers or host grant enforcement. Integer identifiers stand in for
+text. The model only covers its stated shape. Tests and proofs share the
+parser and type checker. The symbolic translation and solver remain
+trusted. See [the wider design](language.md#91-capability-state-models).

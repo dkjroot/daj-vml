@@ -1,0 +1,8 @@
+type DocId = u32 valid it < 3
+type Title = u32 valid it > 0
+type Document = { title: Title, body: u32, version: u32 } valid true
+cap Docs
+  model docs: [3]Document
+
+type Limit = overflow
+type RenameError = stale | overflow

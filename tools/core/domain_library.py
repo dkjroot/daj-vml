@@ -8,7 +8,7 @@ import tomllib
 import z3
 
 from discovery import digest, revision
-from domain_core import Checker, require, typed_domain, variants, walk
+from domain_core import Checker, require, type_name, typed_domain, variants, walk
 from domain_proof import Proof, Result, verify
 from domain_run import Machine
 from library_io import distinct, read, review_entry
@@ -50,12 +50,13 @@ def compare(types, wanted, candidate, timeout_ms):
         proof.finish(True, Result(z3.IntVal(0), result) if lift else result)
         return dict(status="compatible", wrap_ok=lift)
     except Diagnostic as issue:
-        if issue.code in {"CALL_PRE", "POSTCONDITION"}:
+        if issue.code in {"CALL_PRE", "POSTCONDITION", "FRAME"}:
             inputs = issue.witness
             other = dict(zip(dict(candidate.params), inputs.values(), strict=True))
             runtime = Machine(types, {})
             try:
                 runtime.enter(wanted, inputs)
+                wanted_frame = runtime.frame
                 if issue.code == "CALL_PRE":
                     try:
                         runtime.enter(candidate, other)
@@ -64,13 +65,24 @@ def compare(types, wanted, candidate, timeout_ms):
                             return dict(status="incompatible", inputs=inputs, gap="precondition")
                 else:
                     runtime.enter(candidate, other)
+                    if issue.code == "FRAME":
+                        extra = sorted(runtime.frame - wanted_frame)
+                        if extra:
+                            return dict(status="incompatible", inputs=inputs, gap="frame", extra=extra)
+                        return dict(status="open", reason=issue.message)
+                    if candidate.loan:
+                        runtime.state = issue.after
                     runtime.finish(candidate, other, issue.answer)
                     answer = {"ok": issue.answer} if lift else issue.answer
+                    runtime.enter(wanted, inputs)
+                    if wanted.loan:
+                        runtime.state = issue.after
                     try:
                         runtime.finish(wanted, inputs, answer)
                     except Diagnostic as fault:
                         if fault.code == "POSTCONDITION":
-                            return dict(status="incompatible", inputs=inputs, result=answer, gap="postcondition")
+                            return dict(status="incompatible", inputs=inputs, result=answer, gap="postcondition",
+                                        **({"after": issue.after} if wanted.loan else {}))
             except Diagnostic:
                 pass
         return dict(status="open", reason=issue.message)
@@ -95,7 +107,7 @@ class Catalogue:
                 self.types[t.name] = t
                 stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
                 spec = "\n".join(lines[node.at.line - 1:stop]).strip()
-                self.records[t.name] = dict(category="type", spec=spec, review=review,
+                self.records[t.name] = dict(category="capability" if t.size else "type", spec=spec, review=review,
                                             imports=imports, same_representation_and_rule=similar,
                                             revision=digest([revision(t), imports]))
         headers, bodies = {}, {}
@@ -136,7 +148,7 @@ class Catalogue:
             uses = {fn.kind, *(k for _, k in fn.params)}
             for root in (*fn.pre, *fn.post, fn.body):
                 uses.update(e.kind for e in walk(root))
-            pins = {k: self.records[k]["revision"] for t in uses for k in t.split("!") if k in self.types}
+            pins = {k: self.records[k]["revision"] for t in uses for k in type_name(t).split("!") if k in self.types}
             self.records[name] = dict(category="function", review=review, imports=links, types=pins,
                                       revision=digest([revision(fn), pins, links]),
                                       **proof)
@@ -191,7 +203,12 @@ class Catalogue:
         return cls(read(path.parent / data["types"]), sources, data["review"], timeout_ms=timeout_ms)
 
     def run(self, name, inputs):
-        return Machine(self.types, self.functions).run(self.functions[name], inputs)
+        machine = Machine(self.types, self.functions)
+        fn = self.functions[name]
+        result = machine.run(fn, inputs)
+        if fn.loan:
+            return dict(result=result, state={fn.loan[0]: machine.state})
+        return result
 
     def find(self, spec):
         wanted = Checker(self.types, {}).function(function(spec))
