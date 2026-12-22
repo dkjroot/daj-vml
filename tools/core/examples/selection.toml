@@ -1,5 +1,8 @@
 [[component]]
 spec = "sort.spec.daj"
 body = "selection.daj"
+decision = "private"
+reason = "Alternative for testing revision changes."
+parts = "The suffix-minimum scan may be worth extracting if needed elsewhere."
 purpose = "Sort integers in nondecreasing order, preserving duplicates."
 gap = "Alternative implementation of the same contract using selection sort."

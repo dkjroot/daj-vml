@@ -1,0 +1,3 @@
+fn subtotal(quantity: Quantity, unit: Cents) -> r: Cents ! QuoteError
+  post r is err(overflow) == (u32(quantity) * u32(unit) > 4294967295)
+  post r is ok(g) => u32(g) == u32(quantity) * u32(unit)

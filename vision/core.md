@@ -1,6 +1,7 @@
 # Core DAJ
 
-This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library).
+This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library)
+and the [validated-data extension](#validated-data-and-checked-failures) for Milestone 5.
 Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
@@ -466,6 +467,8 @@ No unrelated catalogue entry reserves a name.
    covered by an existing component is refused. A same-name revision
    must still meet the previous contract. Its selection is a review
    decision. Core has no proof that one sort runs faster than another.
+   New submissions require the same local sharing review as validated
+   functions. Older snapshots can still load with unreviewed entries.
 2. When B satisfies A and a replayed example shows A cannot satisfy B,
    B strictly improves on A in the pure contract model. Deprecate A and
    point directly to its one current successor, even across several
@@ -498,3 +501,99 @@ No unrelated catalogue entry reserves a name.
    rewritten caller before offering a patch. Every listed declaration
    stays fixed. A changed transitive dependency alone still changes the
    proposed lock file.
+
+## Validated data and checked failures
+
+Milestone 5 uses the Rust-style [domain card](../tools/core/domain_card.md)
+and the same parser with its domain extensions enabled. It is a second
+pure subset with a [typed representation](../tools/core/domain_core.py),
+[concrete evaluator](../tools/core/domain_run.py) and [symbolic verifier](../tools/core/domain_proof.py).
+Use the [source catalogue](../tools/core/domain_library.py) for these
+programs. The array and loop subset, frozen Stage 0 kit and existing
+`.dajlib` bundles keep their original grammar. They do not yet mix with
+the new types in a single program.
+
+### Values and construction
+
+- The primitives are `bool`, `u8`, `u32`, `i32` and host `u64`.
+  A nominal integer declares a primitive representation and a Boolean
+  rule over `it`. A record declares named value fields and a Boolean rule
+  over those fields. All referenced types must already exist. Every rule
+  must be defined for every legal representation and admit at least one
+  value. An error set is a nonempty list of distinct payload-free variants.
+- The type name carries identity within this catalogue. Equal rules and
+  representations can still describe unrelated domains. Primitive casts
+  project a nominal integer to its exact representation. Separate casts
+  convert primitive widths. A narrowing requires proof in code and is
+  unavailable in clauses. All arithmetic intermediates in code must fit
+  their primitive types. Clauses and validation rules use exact integers,
+  division towards zero and short-circuit Boolean evaluation.
+- Construct a scalar with `Percent(x)`. A record literal needs a known
+  type and exactly its declared fields. A replacement such as
+  `{bounds with lo: a, hi: b}` evaluates expressions in written order
+  against the old bindings. Check the whole new record before using it.
+  Direct construction requires a proof on every reached path. A type's
+  own rule is additional to the rules of all its children.
+- The JSON runner admits already typed parameters recursively. A malformed
+  input or a false precondition prevents entry. For ordinary, representable
+  raw data use `valid[T](e)` in DAJ. It tests the rule and returns
+  `T ! Invalid[T]` with one possible error, `invalid`. It cannot repair an
+  overflow in the evaluation of `e`. A function accepting a raw `u8`
+  can handle 101 as a bad percentage. A JSON value of 256 cannot even
+  enter a `u8` parameter.
+
+### Success and failure
+
+Functions have immutable bindings and a final expression. This subset
+supports conditionals, record reads, pure acyclic calls, `match`, `try`
+and simple arithmetic. A plain return type implies `@guaranteed` for
+admitted inputs. Writing the annotation is optional. It conflicts with
+`T ! E`. These guarantees concern Core execution. They exclude physical
+resource limits and host failure.
+
+Construct a checked return with `ok(value)` or `err(variant)`. Forward
+an exact checked result directly, consume it immediately with an
+exhaustive match, or propagate with `try`. Every propagated variant must
+occur in the caller's declared error set. Matching names suffice for
+these payload-free variants. Otherwise map the variants explicitly in a
+match. A match has one success arm and exactly one arm per error, even
+if some are unreachable. No wildcard or ignored checked local is legal.
+
+`post r is ok(q) => P` binds `q` only on success. `r is err(overflow)`
+tests a named error. Every propagated error has to establish the caller's
+postconditions at the point of propagation. Only success continues.
+Prove that each declaration admits an input, every judgement is defined
+and each reached path returns a result satisfying the declaration.
+Check calls against fresh results satisfying the callee's validated types
+and clauses. Rebuild proofs in dependency order. An arbitrary result
+allowed by a contract may differ from the one the implementation chooses.
+Replay with concrete linked bodies before reporting an execution fault.
+A timeout or unreproduced proof state remains open.
+
+### Reuse and local review
+
+The domain catalogue loads the [shared types](../tools/core/catalogue/core.daj)
+first, then project definitions and separate function specifications and
+bodies. The implementation must preserve the approved header. Every build
+rechecks the sources. Revisions include type and function dependencies.
+The snapshot also identifies the local review decisions.
+
+Discovery compares the ordered nominal parameters and success type.
+Reject extra error variants. A guaranteed function can supply a checked
+result by wrapping success in `ok` if the requested postconditions allow
+it. Prove the requested inputs suffice and every permitted outcome fits.
+Refuse an unnecessary additional definition. A type with a matching
+representation and rule is highlighted for review, never silently aliased.
+
+Each local type, error set and operation requires a `private` or
+`candidate` decision and a reason. Each operation also needs a `parts`
+assessment. Report private dependencies transitively. No decision sends
+source or metadata anywhere. The tool cannot establish the quality of a
+review, discover every decomposition or authorise a contribution. See
+[the sharing policy](platform.md#9-module-discovery-and-registration).
+
+This extension trusts its type checker, symbolic translation and solver.
+It has concrete replay and independent arithmetic tests. It does not yet
+have an independent checker for its typed tree, proof certificates,
+transparent refinements, generic error payloads, mutable loans or the
+array catalogue's automated upgrade tooling.

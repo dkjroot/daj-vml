@@ -66,6 +66,13 @@ applies at every scale, from reading a byte to recovering an interrupted
 order. [Module discovery](platform.md#9-module-discovery-and-registration)
 sets out what the tools can enforce.
 
+**Consider sharing every reusable piece.** That includes types, predicates
+and smaller operations inside a larger submission. A shared `Percent`
+definition saves every application from specifying the range again.
+Keep proprietary and customer-specific rules private. Require a recorded
+decision even for pieces that stay local. A proposal for sharing needs
+separate approval before any data leaves the project.
+
 **One current recommendation per capability.** If an improvement keeps
 every promise and adds a useful guarantee, retire its predecessor. An
 agent maintaining software should check for replacements as soon as the
@@ -303,6 +310,32 @@ At every step keep failing cases alongside good ones, examine changes
 independently and stop on any false acceptance. A timeout or unsupported
 construct leaves a claim open. Test the translation as well as the solver.
 Two solvers can agree about a mistranslated expression.
+
+### Milestones 5 to 10
+
+These are small end-to-end language demonstrations. The broader phases
+below still describe the requirements for a complete release.
+
+5. **Validated data and checked failures. Complete for the first pure
+   subset.** [Quotation](../tools/core/README.md#verify-an-order-quotation)
+   checks nominal integers, records, construction and replacement, closed
+   error sets and guaranteed functions. Its [catalogue](../tools/core/examples/quotation/quotation.toml)
+   uses the shared `Percent` type. The [rules](core.md#validated-data-and-checked-failures)
+   cover local review, proof and discovery. Rejected examples include a
+   swapped domain identity, a partial match and three faulty quotes.
+   [Local trials](../tools/core/README.md#quotation-trials) exercise both
+   generation and repair.
+6. **State and capabilities.** Verify a rename against a simulated document
+   store. Reject a helper that also clears the body. Check the allowed
+   changes on failure as well as success.
+7. **Atomicity, idempotency and transactions.** Retry the same request,
+   interrupt a commit and recover with one change and one audit entry.
+8. **Structured concurrency.** Demonstrate bounded queues, cancellation,
+   status, wakeable shutdown and joining under load with no lost work.
+9. **First Wasm compiler.** Run the same verified subset on a server and
+   in a browser. Compare both with the reference interpreter.
+10. **First GPU execution.** Verify a data-parallel operation and compare
+    its CPU and WGSL results under the declared numerical contract.
 
 ### Sorting proof repair with a local model
 Use capable models while developing the parser, interpreter, verifier and

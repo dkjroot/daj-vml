@@ -1,0 +1,224 @@
+"""Local, source-backed catalogue for the validated-data subset. No publication API."""
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import tomllib
+
+import z3
+
+from discovery import digest, revision
+from domain_core import Checker, require, typed_domain, variants, walk
+from domain_proof import Proof, Result, verify
+from domain_run import Machine
+from library_io import distinct, read, review_entry
+from parser import parse
+from spec_logic import Inconclusive
+from tree import At, Diagnostic
+
+
+SHARED = Path(__file__).parent / "catalogue" / "core.daj"
+
+
+def function(text, *, body=False):
+    module = parse(text, domain=True)
+    require(module, len(module.children) == 1 and module.children[0].tag == "fn",
+            "expected one domain function", "FIXED")
+    fn, = module.children
+    require(fn, (fn.children[-1].tag == "block") == body,
+            "expected an implementation" if body else "expected a standalone declaration", "FIXED")
+    return fn
+
+
+def shape(fn):
+    return tuple(t for _, t in fn.params), fn.kind.split("!")[0]
+
+
+def compare(types, wanted, candidate, timeout_ms):
+    """Prove a positional call, including the success injection into a checked result."""
+    if shape(wanted) != shape(candidate):
+        return dict(status="different types")
+    errors = set(variants(types, candidate.kind)) - set(variants(types, wanted.kind))
+    if errors:
+        return dict(status="incompatible", extra_errors=sorted(errors))
+    proof = Proof(types, timeout_ms)
+    lift = "!" in wanted.kind and "!" not in candidate.kind
+    try:
+        proof.start(wanted)
+        result = proof.call(candidate, candidate, list(proof.inputs.values()), True)
+        proof.compared = result
+        proof.finish(True, Result(z3.IntVal(0), result) if lift else result)
+        return dict(status="compatible", wrap_ok=lift)
+    except Diagnostic as issue:
+        if issue.code in {"CALL_PRE", "POSTCONDITION"}:
+            inputs = issue.witness
+            other = dict(zip(dict(candidate.params), inputs.values(), strict=True))
+            runtime = Machine(types, {})
+            try:
+                runtime.enter(wanted, inputs)
+                if issue.code == "CALL_PRE":
+                    try:
+                        runtime.enter(candidate, other)
+                    except Diagnostic as fault:
+                        if fault.code == "PRECONDITION":
+                            return dict(status="incompatible", inputs=inputs, gap="precondition")
+                else:
+                    runtime.enter(candidate, other)
+                    runtime.finish(candidate, other, issue.answer)
+                    answer = {"ok": issue.answer} if lift else issue.answer
+                    try:
+                        runtime.finish(wanted, inputs, answer)
+                    except Diagnostic as fault:
+                        if fault.code == "POSTCONDITION":
+                            return dict(status="incompatible", inputs=inputs, result=answer, gap="postcondition")
+            except Diagnostic:
+                pass
+        return dict(status="open", reason=issue.message)
+    except Inconclusive as exc:
+        return dict(status="open", reason=str(exc))
+
+
+class Catalogue:
+    def __init__(self, declarations, sources, decisions, *, timeout_ms=5000):
+        self.types, self.functions, self.records = {}, {}, {}
+        self.timeout_ms = timeout_ms
+        self.raw = sources
+        for shared, source in [(True, read(SHARED)), (False, declarations)]:
+            nodes = parse(source, fragment="types", domain=True).children
+            lines = source.splitlines()
+            for index, node in enumerate(nodes):
+                t = typed_domain(node, self.types)
+                review = dict(decision="core") if shared else review_entry(t.name, decisions.get(t.name))
+                Proof(self.types, timeout_ms).check_type(t)
+                similar = [k for k, prior in self.types.items() if replace(prior, name=t.name) == t]
+                imports = {v: self.records[v]["revision"] for _, v in t.fields if v in self.types}
+                self.types[t.name] = t
+                stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
+                spec = "\n".join(lines[node.at.line - 1:stop]).strip()
+                self.records[t.name] = dict(category="type", spec=spec, review=review,
+                                            imports=imports, same_representation_and_rule=similar,
+                                            revision=digest([revision(t), imports]))
+        headers, bodies = {}, {}
+        for name, (spec, source) in sources.items():
+            node = function(spec)
+            require(node, node.value == name, "name differs from approved declaration", "FIXED")
+            headers[name] = Checker(self.types, {}).function(node)
+            bodies[name] = function(source, body=True)
+            require(node, replace(bodies[name], children=bodies[name].children[:-1]) == node,
+                    f"{name} changed its approved declaration", "FIXED")
+        active = set()
+
+        def register(name):
+            if name in self.functions:
+                return
+            node = bodies[name]
+            require(node, name not in active, f"recursive dependency on {name}", "CYCLE")
+            active.add(name)
+            review = review_entry(name, decisions.get(name), component=True)
+            checker = Checker(self.types, headers)
+            fn = checker.function(node)
+            require(node, replace(fn, body=None) == headers[name], "contract mismatch", "FIXED")
+            for target in sorted(checker.calls):
+                register(target)
+            for root in (*fn.pre, *fn.post, fn.body):
+                for expr in walk(root):
+                    if expr.op in {"var", "let", "ok", "when_ok"} and expr.value in checker.calls:
+                        raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
+            if checker.calls.intersection({*dict(fn.params), fn.result}):
+                raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
+            try:
+                proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
+                               implementations=self.functions)
+            except Diagnostic as exc:
+                exc.message = f"{name}: {exc.message}"
+                raise
+            links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}
+            uses = {fn.kind, *(k for _, k in fn.params)}
+            for root in (*fn.pre, *fn.post, fn.body):
+                uses.update(e.kind for e in walk(root))
+            pins = {k: self.records[k]["revision"] for t in uses for k in t.split("!") if k in self.types}
+            self.records[name] = dict(category="function", review=review, imports=links, types=pins,
+                                      revision=digest([revision(fn), pins, links]),
+                                      **proof)
+            self.functions[name] = fn
+            active.remove(name)
+
+        for name in sorted(sources):
+            register(name)
+        extra = set(decisions) - {k for k, v in self.records.items() if v["review"]["decision"] != "core"}
+        if extra:
+            raise Diagnostic("REVIEW", At(1, 1), f"stale review entries {sorted(extra)}")
+        # Type fields and calls point only to earlier verified entries. Surface
+        # the entire private dependency chain even for a proposed candidate.
+        for record in self.records.values():
+            private = set()
+            for dep in (*record["imports"], *record.get("types", {})):
+                parent = self.records[dep]
+                private.update(parent["private_dependencies"])
+                if parent["review"]["decision"] == "private":
+                    private.add(dep)
+            record["private_dependencies"] = sorted(private)
+            if private and record["review"]["decision"] == "candidate":
+                record["review_warning"] = "Keep this local. Review the private dependencies before proposing reuse."
+        for name, fn in self.functions.items():
+            for other, candidate in self.functions.items():
+                if other == name or shape(fn) != shape(candidate):
+                    continue
+                match = compare(self.types, fn, candidate, timeout_ms)
+                if match["status"] == "compatible":
+                    raise Diagnostic("REUSE", fn.at, f"{other} already meets {name}. Use the existing operation.")
+                if match["status"] == "open":
+                    raise Diagnostic("UNKNOWN", fn.at, f"unresolved overlap between {name} and {other}")
+        self.snapshot = digest({k: [r["revision"], r["review"]] for k, r in self.records.items()})
+
+    @classmethod
+    def load(cls, path, *, override=None, timeout_ms=5000):
+        data = tomllib.loads(read(path))
+        if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
+                or not isinstance(data["component"], list)):
+            raise ValueError("expected types, review and component entries")
+        sources = {}
+        for row in data["component"]:
+            if set(row) != {"spec", "body"}:
+                raise ValueError("expected spec and body")
+            spec = read(path.parent / row["spec"])
+            node = function(spec)
+            require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
+            sources[node.value] = spec, read(path.parent / row["body"])
+        if override:
+            name, body = override
+            sources[name] = sources[name][0], body
+        return cls(read(path.parent / data["types"]), sources, data["review"], timeout_ms=timeout_ms)
+
+    def run(self, name, inputs):
+        return Machine(self.types, self.functions).run(self.functions[name], inputs)
+
+    def find(self, spec):
+        wanted = Checker(self.types, {}).function(function(spec))
+        return [dict(name=k, **compare(self.types, wanted, fn, self.timeout_ms))
+                for k, fn in self.functions.items() if shape(wanted) == shape(fn)]
+
+
+def command(args):
+    if bool(args.run) != bool(args.inputs) or bool(args.replace) != bool(args.body):
+        raise ValueError("pair --run with --inputs and --replace with --body")
+    try:
+        override = (args.replace, read(args.body)) if args.replace else None
+        library = Catalogue.load(args.path, override=override)
+        code = 0
+        if args.run:
+            result = library.run(args.run, json.loads(read(args.inputs), object_pairs_hook=distinct))
+        elif args.find:
+            result = library.find(read(args.find))
+            if not any(row["status"] == "compatible" for row in result):
+                code = 2 if any(row["status"] == "open" for row in result) else 1
+        elif args.show:
+            result = library.records[args.show].copy()
+            if args.show in library.raw:
+                result["spec"] = library.raw[args.show][0]
+        else:
+            result = dict(snapshot=library.snapshot, entries=library.records)
+        print(json.dumps(result, indent=2))
+        return code
+    except (Inconclusive, z3.Z3Exception) as exc:
+        raise Diagnostic("UNKNOWN", At(1, 1), str(exc)) from exc

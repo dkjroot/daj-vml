@@ -772,7 +772,12 @@ explicitly, as in `u8(percent)`. An opaque one stays private.
 be read as an array, including indexing. Construction still needs its
 predicate. No erasure through mutable loans, containers or capability
 boundaries. Refining a nominal type preserves the underlying identity.
-These are proposed surface rules outside the initial [Core](core.md).
+The [validated Core subset](core.md#validated-data-and-checked-failures)
+implements nominal integer types and records. Transparent refinements,
+opaque representations and mutable loans remain design work. Named types
+can belong to the shared catalogue just like functions. For example
+[`Percent`](../tools/core/catalogue/core.daj) has one shared definition.
+Identical validation predicates alone do not justify merging two domains.
 
 - A value is valid when its own rule holds **and** every component is valid.
   So `valid true` means "no rule beyond those of my parts". It has to be
@@ -941,6 +946,10 @@ and infinity never occur, and in DAJ they provably don't. `-0.0 == 0.0` is
 true, as IEEE requires; bit-level equality is a separate, named builtin.
 
 ### 6.8 Errors can't be ignored
+
+The [order quotation](../tools/core/README.md#verify-an-order-quotation)
+exercises the first executable subset of these rules. It uses closed
+payload-free error variants, explicit propagation and exhaustive matches.
 
 Every ordinary failure is a checked result in the function's return
 type. The compiler makes the caller deal with it. There are no exceptions,

@@ -1,0 +1,4 @@
+@guaranteed
+fn discounted(gross: Cents, discount: Percent) -> r: Cents
+  post u32(r) == (u32(gross) * (100 - u32(u8(discount))) + 50) / 100
+  post u32(r) <= u32(gross)

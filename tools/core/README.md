@@ -180,6 +180,126 @@ such as a constant result. Neither is a claim about other lengths.
 A model can use these cases to propose a stronger declaration. Changing
 what's promised is still the designer's decision.
 
+## Verify an order quotation
+
+[Install Z3](#optional-symbolic-checking) first. Run these from the repo
+root. The [shop](examples/quotation/quotation.toml) has one currency
+and prices in integer cents. Try three items at 199 cents each, with
+15% off. The gross price is 597 cents. The discounted price is 507.45
+cents, so the customer pays 507. Round the final total once, with an
+exact half cent rounded up.
+
+Windows (PowerShell)
+
+~~~powershell
+$shop = 'tools/core/examples/quotation'
+.venv\Scripts\python tools\core\daj.py domain "$shop/quotation.toml" --show Percent
+.venv\Scripts\python tools\core\daj.py domain "$shop/quotation.toml" --run quote --inputs "$shop/quote.json"
+.venv\Scripts\python tools\core\daj.py domain "$shop/quotation.toml" --run checkout --inputs "$shop/invalid.json"
+.venv\Scripts\python tools\core\daj.py domain "$shop/quotation.toml" --run checkout --inputs "$shop/overflow.json"
+~~~
+
+Linux
+
+~~~bash
+shop=tools/core/examples/quotation
+.venv/bin/python tools/core/daj.py domain "$shop/quotation.toml" --show Percent
+.venv/bin/python tools/core/daj.py domain "$shop/quotation.toml" --run quote --inputs "$shop/quote.json"
+.venv/bin/python tools/core/daj.py domain "$shop/quotation.toml" --run checkout --inputs "$shop/invalid.json"
+.venv/bin/python tools/core/daj.py domain "$shop/quotation.toml" --run checkout --inputs "$shop/overflow.json"
+~~~
+
+Each command checks all five functions against their separate specifications.
+Omit the options to see the entire catalogue. The results of the three runs
+are `{"ok":{"gross":597,"total":507}}`, `{"err":"invalid_discount"}`
+and `{"err":"overflow"}`. A declared error is a successful execution.
+Bad JSON input, a type error or a failed proof is a diagnostic.
+
+- [checkout](examples/quotation/checkout.daj) takes raw quantity and unit
+  price as `u32` and a discount as `u8`. Zero quantity wins over a bad
+  discount. Reject discounts over 100 before attempting the multiplication.
+- [quote](examples/quotation/quote.daj) receives a validated `Line`.
+  It can rely on the types. [subtotal](examples/quotation/subtotal.daj)
+  multiplies in 64 bits before checking the 32-bit receipt limit.
+  The receipt includes the gross amount, even when the customer pays zero.
+  That's why the last example returns an error despite a 100% discount.
+- [discounted](examples/quotation/discounted.daj) guarantees success.
+  Its proof includes every admitted gross price and discount. The
+  [Quote record](examples/quotation/types.daj) also requires the final
+  amount to be no greater than the gross amount.
+
+To try a different implementation, copy a body to a new file, edit it
+and use `--replace discounted --body my-discount.daj` with the same
+manifest. This checks the replacement in memory and rechecks the callers.
+Use `--find path/to/request.spec.daj` to check which operations meet a
+requested contract. An entry with `wrap_ok` set to true needs its
+guaranteed result wrapped in `ok(...)` for that caller.
+
+### What belongs in the library?
+
+The [core catalogue](catalogue/core.daj) supplies `Percent` once. A new
+project gets it automatically. The shop defines its own `Quantity`,
+`Cents`, records and error sets. Another project can quite reasonably
+use different rules. Each new entry needs a local review decision and
+reason. For functions, record which smaller pieces could be reused in
+`parts`. See the [example manifest](examples/quotation/quotation.toml).
+
+`private` keeps an entry local. `candidate` puts it forward for local
+review. Both stay on disk here. The catalogue lists private dependencies
+so a useful helper doesn't bring a customer's rules along unnoticed.
+Start private. A candidate should have an independent use for these exact
+rules and no private dependencies. If only a generalisation would be
+useful, describe it in `parts` and keep the actual component private.
+There is no upload step. Review the reasons yourself. The tool checks
+that they're present and can't judge whether they're good ones.
+
+The [domain subset](../../vision/core.md#validated-data-and-checked-failures)
+has its own source catalogue. Use `domain` for these examples. The
+earlier array commands and `.dajlib` files don't accept domain types yet.
+
+### Quotation trials
+
+With the virtual environment active, these commands work on Windows and
+Linux. The first runs offline. The other two require your own trusted
+local chat server on port 8011 and a fresh run name each time.
+
+~~~text
+python tools/core/domain_lab.py baseline
+python tools/core/domain_lab.py local shop-repair --setup "local revision and settings"
+python tools/core/domain_lab.py local shop-write --generate --setup "local revision and settings"
+python tools/core/domain_lab.py replay shop-write
+~~~
+
+The controls check 270 orders against independent integer arithmetic
+and reject three faults. One multiplies before widening, one rounds
+half a cent down and one reports the wrong input error. A fresh model
+request gets the [rule card](domain_card.md), synthetic types, fixed
+declaration and required helper interfaces. Repair cases also get the
+faulty body and diagnostic. Allow one further attempt after a failure.
+Save prompts, replies and decisions under ignored `.runs/`. Replay
+checks saved answers against today's verifier without contacting a model.
+
+|Local development exercise|First attempts verified|After one permitted retry|Combined checkout|
+|---|---|---|---|
+|Two new functions and three repairs|5/5|5/5|270/270|
+|Five new functions from declarations|4/5|5/5|270/270|
+
+Both used `local-chat` at temperature zero, with a 4,096 token output
+limit. The endpoint identified itself by alias. No human edited the
+answers. One first attempt returned `u32` where `Cents` was required.
+The model fixed it from the diagnostic. In the second run the model also
+completed the 11 local review entries. The first run preceded that extra
+review step. Both sets of decisions and combined checkouts were replayed.
+Independent rule readings used separate contexts on the same local
+model. This small exercise measures whether the example is workable.
+It cannot establish performance on unseen applications or across models.
+
+The first review nominated 10 of 11 definitions, including the checkout
+itself. Repeating just that request on the same generated code with
+explicit merchant privacy rules and a requirement for an independent
+use nominated only `percentage`. The trial now supplies those rules.
+Both reviews were structurally complete. Neither triggered publication.
+
 ## Verify an implementation
 
 [Install the solver](#optional-symbolic-checking) first. Run these from
@@ -306,7 +426,10 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
   library callers in the same update. Client apps can stay on their
   pinned version and migrate separately. Publishing the library never
   requires checking or rewriting those apps.
-- Each `[[component]]` needs `spec`, `body`, `purpose` and `gap`.
+- Each new `[[component]]` needs `spec`, `body`, `purpose`, `gap` and a
+  [local sharing review](#what-belongs-in-the-library) in `decision`,
+  `reason` and `parts`. Older snapshots without decisions open as
+  `unreviewed`. Review a component when submitting its next revision.
   Paths are relative to the manifest. `style` and `spec_style` default
   to `"rust"` and can independently be `"original"`.
 - `library FILE` lists components. Add `--json` for full revision IDs,
@@ -433,6 +556,7 @@ fast it runs.
 | `register MANIFEST --out FILE` | Build a fresh local library, optionally updating a snapshot with `--base`. |
 | `library FILE` | Inspect verified entries, search by contract or run a linked component. |
 | `lint FILE --library FILE` | Check a local function or consumer manifest for upgrades and verify the proposed result. |
+| `domain MANIFEST` | Check validated types, the local sharing review and all functions including their success and error paths. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or

@@ -1,0 +1,7 @@
+fn subtotal(quantity: Quantity, unit: Cents) -> r: Cents ! QuoteError
+  post r is err(overflow) == (u32(quantity) * u32(unit) > 4294967295)
+  post r is ok(g) => u32(g) == u32(quantity) * u32(unit)
+{
+  let wide = u64(u32(quantity)) * u64(u32(unit));
+  if wide > 4294967295 { err(overflow) } else { ok(Cents(u32(wide))) }
+}

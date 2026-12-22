@@ -11,6 +11,7 @@ from admission import admit_snapshot, require_current
 from discovery import describe_match, digest, executable_id, revision, signature
 from execute import execute
 from impl_verify import replay_failure, verify
+from library_io import review_entry
 from lower_contract import lower as contract
 from lower_program import dependencies, lower
 from parser import parse
@@ -32,6 +33,13 @@ class Source:
     gap: str
     style: str = "rust"
     spec_style: str = "rust"
+    decision: str = ""
+    reason: str = ""
+    parts: str = ""
+
+    def review(self, name):
+        return review_entry(name, dict(decision=self.decision, reason=self.reason, parts=self.parts),
+                            component=True)
 
     def __post_init__(self):
         if (not all(isinstance(s, str) and s.strip() for s in (self.spec, self.body, self.purpose, self.gap))
@@ -73,12 +81,14 @@ def _linked_proof(program, approved, programs, *, timeout_ms):
 class Library:
     """Each build produces a new snapshot. Never trust a saved 'verified' flag."""
 
-    def __init__(self, sources=(), *, base=None, timeout_ms=15000):
+    def __init__(self, sources=(), *, base=None, timeout_ms=15000, _reload=False):
         previous = base._sources if base else {}
         items = dict(previous)
         changed = set()
         for source in sources:
             spec = declaration(source.spec, source.spec_style)
+            if not _reload or source.decision or source.reason or source.parts:
+                source.review(spec.name)
             if spec.name in changed or spec.name in ARITIES or spec.name in NON_CORE_CALLS:
                 raise Diagnostic("NAME", spec.at, f"duplicate or reserved component {spec.name}")
             changed.add(spec.name)
@@ -130,6 +140,7 @@ class Library:
             core = revision(program)
             key = digest([core, toolchain])
             records[name] = dict(name=name, purpose=item.purpose, gap=item.gap,
+                                 review=item.review(name) if item.decision else dict(decision="unreviewed"),
                                  contract=interface, proof_key=key, imports=pins,
                                  revision=digest([core, pins]), search=[], toolchain=toolchain,
                                  proof="reused" if reused else "checked")

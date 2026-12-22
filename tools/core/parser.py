@@ -22,7 +22,7 @@ class Token:
     at: At
 
 
-def lex(source):
+def lex(source, *, domain=False):
     if len(source) > 65536:
         raise Diagnostic("LIMIT", At(1, 1), "source exceeds 65536 characters")
     tokens = []
@@ -30,6 +30,10 @@ def lex(source):
     for number, line in enumerate(lines, 1):
         i = 0
         while i < len(line):
+            if domain and line.startswith("@guaranteed", i) and re.match(r"@guaranteed\b", line[i:]):
+                tokens.append(Token("@guaranteed", At(number, i + 1)))
+                i += len("@guaranteed")
+                continue
             match = TOKEN.match(line, i)
             at = At(number, i + 1)
             if not match:
@@ -44,11 +48,12 @@ def lex(source):
 
 
 class Parser:
-    def __init__(self, source, style):
+    def __init__(self, source, style, *, domain=False):
         if style not in ("rust", "original"):
             raise ValueError("unknown syntax")
         self.rust = style == "rust"
-        self.tokens = lex(source)
+        self.domain = domain
+        self.tokens = lex(source, domain=domain)
         self.i = 0
 
     @property
@@ -105,12 +110,15 @@ class Parser:
             size = self.take().text if self.text.isdigit() else self.name()
             self.need("]")
             text = "[" + size + "]" + self.base().value
-        elif self.text in ("bool", "u8", "u32", "i32"):
+        elif self.text in ("bool", "u8", "u32", "i32") or (self.domain and self.text == "u64"):
             text = self.take().text
         else:
             text = self.typename()
         if self.accept("!"):
             text += "!" + self.typename()
+            if self.domain and text.endswith("!Invalid") and self.accept("["):
+                text += "[" + self.typename() + "]"
+                self.need("]")
         return Node("base", at, text)
 
     def comma_list(self, close, read):
@@ -134,7 +142,8 @@ class Parser:
         self.need("=")
         if self.accept("{"):
             parts = self.comma_list("}", lambda: self.named_type("field"))
-        elif self.text in ("u8", "u32", "i32", "bool", "?", "[") or TYPE.fullmatch(self.text):
+        elif (self.text in ("u8", "u32", "i32", "bool", "?", "[") or TYPE.fullmatch(self.text)
+              or (self.domain and self.text == "u64")):
             parts = (self.base(),)
         else:
             parts = [Node("variant", self.token.at, self.name())]
@@ -159,11 +168,12 @@ class Parser:
 
     def function(self):
         at = self.token.at
+        guaranteed = self.domain and self.accept("@guaranteed")
         kernel = self.accept("kernel")
         if self.rust and not kernel:
             self.need("fn")
         name = self.name()
-        parts = []
+        parts = [Node("guaranteed", at)] if guaranteed else []
         if self.accept("["):
             parts.append(Node("size", self.token.at, self.name()))
             self.need("]")
@@ -352,6 +362,14 @@ class Parser:
 
     def atom(self):
         start = self.token
+        if self.domain and self.accept("valid"):
+            self.need("[")
+            kind = self.typename()
+            self.need("]")
+            self.need("(")
+            arg = self.expr()
+            self.need(")")
+            return Node("validate", start.at, kind, (arg,))
         if self.accept("("):
             value = self.expr()
             self.need(")")
@@ -359,6 +377,10 @@ class Parser:
         if self.accept("["):
             return Node("array", start.at, "", self.comma_list("]", self.expr))
         if self.accept("{"):
+            if self.domain and self.text and self.tokens[self.i + 1].text == "with":
+                name = self.name()
+                self.need("with")
+                return Node("update", start.at, name, self.comma_list("}", self.pair))
             return Node("record", start.at, "", self.comma_list("}", self.pair))
         if self.accept("if"):
             condition = self.expr()
@@ -386,12 +408,17 @@ class Parser:
         return Node("name", start.at, name)
 
 
-def parse(source, style="rust", *, fragment="module"):
+def parse(source, style="rust", *, fragment="module", domain=False):
     """No guesses about which spelling or which fragment was requested."""
-    p = Parser(source, style)
+    p = Parser(source, style, domain=domain)
     try:
         if fragment == "module":
             root = p.module()
+        elif fragment == "types" and domain:
+            declarations = []
+            while p.text == "type":
+                declarations.append(p.declaration())
+            root = Node("types", p.token.at, "", tuple(declarations))
         elif fragment == "block":
             root = p.block()
         elif fragment == "proof":

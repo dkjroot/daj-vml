@@ -1,0 +1,6 @@
+fn percentage(raw: u8) -> r: Percent ! Invalid[Percent]
+  post r is err(invalid) == (raw > 100)
+  post r is ok(p) => u8(p) == raw
+{
+  valid[Percent](raw)
+}

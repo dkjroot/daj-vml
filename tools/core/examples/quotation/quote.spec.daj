@@ -1,0 +1,4 @@
+fn quote(line: Line) -> r: Quote ! QuoteError
+  post r is err(overflow) == (u32(line.quantity) * u32(line.unit) > 4294967295)
+  post r is ok(q) => u32(q.gross) == u32(line.quantity) * u32(line.unit)
+  post r is ok(q) => u32(q.total) == (u32(q.gross) * (100 - u32(u8(line.discount))) + 50) / 100

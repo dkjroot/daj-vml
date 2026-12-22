@@ -47,6 +47,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    domain = sub.add_parser("domain", help="verify a source catalogue of validated types and checked results")
+    domain.add_argument("path", type=Path)
+    mode = domain.add_mutually_exclusive_group()
+    mode.add_argument("--run", metavar="NAME")
+    mode.add_argument("--show", metavar="NAME")
+    mode.add_argument("--find", type=Path, metavar="SPEC")
+    mode.add_argument("--replace", metavar="NAME", help="check an alternative body without editing the catalogue")
+    domain.add_argument("--inputs", type=Path)
+    domain.add_argument("--body", type=Path)
     lint = sub.add_parser("lint", help="check local source or a consumer manifest for verified upgrades")
     lint.add_argument("path", type=Path)
     lint.add_argument("--library", required=True, type=Path)
@@ -97,6 +106,9 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "domain":
+            from domain_library import command
+            return command(args)
         if args.command == "lint":
             from upgrade import lint
             return lint(args)

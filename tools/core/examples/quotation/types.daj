@@ -1,0 +1,6 @@
+type Quantity = u32 valid it > 0
+type Cents = u32 valid true
+type Line = {quantity: Quantity, unit: Cents, discount: Percent} valid true
+type Quote = {gross: Cents, total: Cents} valid u32(total) <= u32(gross)
+type QuoteError = overflow
+type InputError = invalid_quantity | invalid_discount | overflow

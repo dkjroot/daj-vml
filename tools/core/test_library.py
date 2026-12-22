@@ -34,7 +34,8 @@ SELECTION, = manifest(EXAMPLES / "selection.toml")
 
 
 def component(spec, body):
-    return Source(spec, spec + "\n{ " + body + " }", "test operation", "test gap")
+    return Source(spec, spec + "\n{ " + body + " }", "test operation", "test gap",
+                  decision="private", reason="Test fixture.", parts="For this regression only.")
 
 
 def interface(name):
@@ -68,6 +69,11 @@ class Composition(unittest.TestCase):
                 self.assertEqual(xs, list(values))
         self.rejects("PRECONDITION", self.lib.run, "minimum", {"xs": []})
         self.rejects("FUEL", self.lib.run, "has", {"xs": [1, 2], "key": 1}, fuel=12)
+
+    def test_submission_review_required_even_for_private_components(self):
+        self.rejects("REVIEW", Library, [replace(SORT, parts="")])
+        self.rejects("REVIEW", Library, [replace(SORT, decision="publish")])
+        self.assertEqual(self.lib.interface("sort")["review"]["decision"], "candidate")
 
     def test_conditional_proof_sees_only_direct_interfaces(self):
         module = parse(ENTRIES["has"].body)

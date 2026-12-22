@@ -1,0 +1,1 @@
+type Percent = u8 valid it <= 100

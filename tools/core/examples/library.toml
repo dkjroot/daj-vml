@@ -2,41 +2,62 @@
 [[component]]
 spec = "sort.spec.daj"
 body = "sort.daj"
+decision = "candidate"
+reason = "General integer ordering with duplicate preservation."
+parts = "The inner insertion depends on the verified prefix invariant."
 purpose = "Sort integers in nondecreasing order, preserving duplicates."
 gap = "The initial library has no ordering operation."
 
 [[component]]
 spec = "search.spec.daj"
 body = "search.daj"
+decision = "private"
+reason = "Historical comparison for first-match search."
+parts = "Use the existing lower bound in the current implementation."
 purpose = "Find any matching position in sorted integers."
 gap = "Ordering alone provides no lookup."
 
 [[component]]
 spec = "lower.spec.daj"
 body = "lower.daj"
+decision = "candidate"
+reason = "An insertion boundary is useful beyond lookup."
+parts = "A shared safe midpoint operation is worth considering separately."
 purpose = "Find the first position at or above a key, or the length."
 gap = "Any-match lookup cannot locate an insertion boundary."
 
 [[component]]
 spec = "first.spec.daj"
 body = "first.daj"
+decision = "candidate"
+reason = "General lookup with predictable duplicate handling."
+parts = "Reuses lower. The final key comparison depends on its result."
 purpose = "Find the first matching position in sorted integers."
 gap = "Any-match lookup permits a later duplicate. Check the lower bound."
 
 [[component]]
 spec = "minimum.spec.daj"
 body = "minimum.daj"
+decision = "candidate"
+reason = "Useful for nonempty arrays."
+parts = "Reuses sort. Consider a one-pass implementation for large arrays."
 purpose = "Return a smallest element of a nonempty array."
 gap = "Use the first element of the sorted copy."
 
 [[component]]
 spec = "maximum.spec.daj"
 body = "maximum.daj"
+decision = "candidate"
+reason = "Useful for nonempty arrays."
+parts = "Reuses sort. Consider a one-pass implementation for large arrays."
 purpose = "Return a greatest element of a nonempty array."
 gap = "The minimum need not be a maximum. Use the last element of the sorted copy."
 
 [[component]]
 spec = "has.spec.daj"
 body = "has.daj"
+decision = "private"
+reason = "Demonstrates composition with extra sorting cost."
+parts = "Reuses sort and first."
 purpose = "Test membership without requiring sorted input."
 gap = "Compose sort and first-match lookup, hiding positions from the caller."

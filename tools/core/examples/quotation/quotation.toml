@@ -1,0 +1,35 @@
+types = "types.daj"
+
+# Every new type and operation needs a decision. Even candidates stay on this machine.
+[review]
+Quantity = { decision = "private", reason = "This shop sells only whole units." }
+Cents = { decision = "private", reason = "Single currency and a shop-specific limit." }
+Line = { decision = "private", reason = "The shop's order format." }
+Quote = { decision = "private", reason = "The shop's receipt format." }
+QuoteError = { decision = "private", reason = "The gross amount must fit even for free orders." }
+InputError = { decision = "private", reason = "Error priority belongs to this API." }
+percentage = { decision = "candidate", reason = "Uses only the shared Percent type.", parts = "A single validation operation." }
+subtotal = { decision = "private", reason = "Depends on the local monetary limit.", parts = "The wide product and limit check form one checked conversion." }
+discounted = { decision = "private", reason = "Rounding is a shop policy.", parts = "The retained percentage and rounding formula belong together." }
+quote = { decision = "private", reason = "Combines the shop's pricing rules.", parts = "Reuses subtotal and discounted. Only record assembly remains." }
+checkout = { decision = "private", reason = "Entry point of this shop only.", parts = "Reuses percentage and quote. Error mapping is specific to this API." }
+
+[[component]]
+spec = "percentage.spec.daj"
+body = "percentage.daj"
+
+[[component]]
+spec = "subtotal.spec.daj"
+body = "subtotal.daj"
+
+[[component]]
+spec = "discounted.spec.daj"
+body = "discounted.daj"
+
+[[component]]
+spec = "quote.spec.daj"
+body = "quote.daj"
+
+[[component]]
+spec = "checkout.spec.daj"
+body = "checkout.daj"

@@ -448,10 +448,38 @@ choices visible. A counter increment shouldn't score badly for lacking
 a law that would change its meaning. A claim that depends on a host
 contract only applies on hosts that meet it.
 
-**Reuse is a release requirement.** Every component a release uses must
-resolve to a registered revision, including components private to the
-application. The unit of reuse is a behaviour with a contract another
-caller can rely on. Local steps within a proof can stay together.
+**Reuse is a release requirement.** Every imported component must resolve
+to a registered revision, including private dependencies. A project can
+keep local types, functions and implementation details without turning
+each of them into a separately distributed module. The unit of reuse
+is a behaviour with a contract another caller can rely on.
+
+**Consideration is mandatory. Sharing is optional.** A model must check
+for an existing definition, consider the reusable pieces inside a change
+and account for every new type and operation. Include validation rules
+and error sets. Decide which pieces belong together. Give a reason for
+keeping each private or proposing it for sharing. A small piece may be
+specific to one customer, duplicate an existing capability, make a poor
+interface on its own or require private dependencies. Record those
+decisions locally. A candidate enters a local review list only.
+Start private. A candidate needs an independent use for its exact
+semantics and a review of every dependency. If a smaller, generalised
+operation could be shared, suggest it separately and keep the original
+implementation private.
+
+The review boundary includes names, descriptions, formulas, examples,
+tests, dependencies and the review itself. Nothing goes to an external
+catalogue, search service or model without authorisation. Before approving
+an export, review the entire dependency graph, rights and disclosure
+risks. A useful public abstraction may need a fresh specification with
+synthetic examples and a separate proof. Do not automatically promote a
+private dependency because a public candidate refers to it.
+
+The [validated catalogue](core.md#validated-data-and-checked-failures)
+requires a decision and reason for each new definition and an assessment
+of smaller pieces for each operation. It records private dependencies.
+It checks completeness of that record. The author and reviewer remain
+responsible for its substance.
 
 1. **Reuse.** Start with the required contract. Check the local index for
    that contract and search for other candidates that could satisfy it.

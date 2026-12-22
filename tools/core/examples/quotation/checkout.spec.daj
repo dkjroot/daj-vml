@@ -1,0 +1,6 @@
+fn checkout(quantity: u32, unit: u32, discount: u8) -> r: Quote ! InputError
+  post r is err(invalid_quantity) == (quantity == 0)
+  post r is err(invalid_discount) == (quantity > 0 and discount > 100)
+  post r is err(overflow) == (quantity > 0 and discount <= 100 and quantity * unit > 4294967295)
+  post r is ok(q) => u32(q.gross) == quantity * unit
+  post r is ok(q) => u32(q.total) == (u32(q.gross) * (100 - u32(discount)) + 50) / 100

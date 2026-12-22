@@ -1,0 +1,9 @@
+@guaranteed
+fn discounted(gross: Cents, discount: Percent) -> r: Cents
+  post u32(r) == (u32(gross) * (100 - u32(u8(discount))) + 50) / 100
+  post u32(r) <= u32(gross)
+{
+  let keep: u64 = 100 - u64(u8(discount));
+  let rounded = (u64(u32(gross)) * keep + 50) / 100;
+  Cents(u32(rounded))
+}

@@ -21,6 +21,17 @@ def distinct(pairs):
     return dict(pairs)
 
 
+def review_entry(name, entry, *, component=False):
+    """Local consideration is mandatory. No decision authorises publication."""
+    fields = {"decision", "reason", "parts"} if component else {"decision", "reason"}
+    if (not isinstance(entry, dict) or set(entry) != fields
+            or not all(isinstance(v, str) and v.strip() for v in entry.values())
+            or entry["decision"] not in ("private", "candidate")):
+        raise Diagnostic("REVIEW", At(1, 1), f"Review {name} locally. Record private or candidate, "
+                         "a reason" + (" and a parts assessment." if component else "."))
+    return entry.copy()
+
+
 def manifest(path):
     from library import Source
     data = tomllib.loads(read(path))
@@ -58,7 +69,7 @@ def load(path):
         raise Diagnostic("PIN", At(1, 1), "invalid or modified library bundle")
     # A checksum catches accidents. No saved proof or dependency claim is trusted.
     sources = [Source(**row) for row in data["sources"]]
-    library = Library(sources)
+    library = Library(sources, _reload=True)
     rebuilt = library.snapshot
     if data["format"] == 1:
         # M4 wrote sources in dependency order and pinned only linked revisions.
