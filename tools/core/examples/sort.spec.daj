@@ -1,0 +1,3 @@
+fn sort[n](xs: [n]i32) -> r: [n]i32
+  post sorted(r)
+  post all i < n: count(r, xs[i]) == count(xs, xs[i])

@@ -59,10 +59,13 @@ def attempt_report(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("parse", "check", "run", "prove"):
+    for command in ("parse", "check", "contract", "admit", "run", "prove"):
         p = sub.add_parser(command)
         p.add_argument("path", type=Path)
         p.add_argument("--style", choices=("rust", "original"), default="rust")
+        if command == "admit":
+            p.add_argument("case", type=Path, help="UTF-8 JSON containing inputs and result")
+            p.add_argument("--fuel", type=int, default=10000)
         if command == "prove":
             p.add_argument("--length", type=int, help="one exact array length from 0 to 8")
             p.add_argument("--timeout-ms", type=int, default=15000)
@@ -89,6 +92,19 @@ def main(argv=None):
         module = parse(source(args.path), args.style)
         if args.command == "parse":
             print(json.dumps(module.data(), indent=2))
+        elif args.command in {"contract", "admit"}:
+            from dataclasses import asdict
+            from lower_contract import lower
+            contract = lower(module)
+            if args.command == "contract":
+                print(json.dumps({"scope": "contract types only", "core": asdict(contract)}, indent=2))
+            else:
+                from admit import admit
+                case = json.loads(source(args.case), object_pairs_hook=distinct)
+                if type(case) is not dict or set(case) != {"inputs", "result"}:
+                    raise Diagnostic("INPUT", contract.at, "expected inputs and result")
+                admit(contract, case["inputs"], case["result"], fuel=args.fuel)
+                print("Permitted for this input. No implementation checked or proof attempted.")
         elif args.command == "check":
             check(module)
             print("Static checks passed. No proof attempted.")

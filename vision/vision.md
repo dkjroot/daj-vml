@@ -4,12 +4,13 @@ Status: draft vision, December 2026. The Stage 0 kit and a [small reference impl
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
-The vision is split into four documents:
+The vision and its first executable rules are organised as follows.
 
 | Document | Covers |
 |-|-|
 | **This overview** | Who DAJ is for, the thesis, the confidence model, how the pieces fit, the combined roadmap. |
 | [language.md](language.md) | The DAJ language itself: semantics, types, capabilities, verification, GPU, toolchain, trusted base, agent tooling. Everything a program needs, whatever kind of program it is. |
+| [core.md](core.md) | The first typed contract subset, its exact evaluation rules and the limits of the prototype. |
 | [platform.md](platform.md) | Building whole applications on DAJ: the designer–LLM workflow, application architecture, UI, persistence, recovery, access rules, testing, module discovery. Mostly libraries and tools, built on a small set of core language features. |
 | [training.md](training.md) | Teaching DAJ to a local model: a LoRA adapter trained on one consumer GPU from data the toolchain produces and checks, and how it's evaluated. |
 
@@ -155,7 +156,10 @@ makes it as easy as possible to get right:
 - `daj explain` renders a spec mechanically into structured plain English.
   The LLM writes the friendly explanation for the designer on top of it,
   and can check its own explanation against the mechanical one.
-- Examples are checked against the spec before any code exists.
+- Before any code exists, check examples and look for other answers the
+  spec permits on the same input. A designer expecting the first match
+  should see that both positions in `[4, 4]` are legal answers to a search
+  for `4`. Show the input, the outcomes and the choice to make.
 - Specs that promise nothing, contradict themselves or would be satisfied by
   a trivial implementation are reported.
 - Interactive previews and simulated runs let the designer try behaviour
@@ -246,14 +250,48 @@ at a selected length. The [sorting exercise](../tools/core/README.md#try-a-repai
 keeps concrete tests, solver scope and model attempts separate.
 The full demonstration below still needs a proof for arbitrary lengths.
 
-**First verifier demonstration: a local model takes a spec through proof repair.**
+### Four milestones for the first verified library
+
+Work through these in order on a small part of the language. They cut
+across phases 0 to 2 below. The later platform requirements still apply
+when we extend that part to effects, workers and the GPU.
+
+1. **Semantic foundations.** Start with binary search and sorting.
+   Give contracts a [typed Core](core.md) independent of spelling.
+   Check that Core separately from the front end. Then give the executable
+   subset precise rules for evaluation, bounds, local mutation, loops and
+   returns. Require matching interpretations of both spellings, rejection
+   of corrupted Core and agreement on concrete boundary cases.
+2. **Specification verifier.** Work from the declaration alone. Establish
+   definedness, admitted inputs and the existence of a legal result for
+   each admitted input, or report the outstanding obligations. Show the
+   designer where a weak search can miss a present key and a weak sort
+   can lose duplicates. Distinguish an intentional choice of matches from
+   a contradiction. Show the scope of every search for examples.
+3. **Implementation verifier.** Verify search, then sorting, for every
+   admitted length and value. Require safety, termination and the exact
+   approved contract. Reject deliberate faults and keep an insufficient
+   invariant distinct from a failing execution. Run the repair trials below.
+4. **Verified composition.** Register the checked components. Prove a
+   second consumer from interfaces alone. Reuse a compatible revision,
+   detect a renamed copy and refuse to infer first-match behaviour from
+   any-match search. Changing the implementation behind an unchanged
+   proved contract preserves caller proofs. Changing the contract requires
+   rechecking affected dependencies.
+
+At every step keep failing cases alongside good ones, examine changes
+independently and stop on any false acceptance. A timeout or unsupported
+construct leaves a claim open. Test the translation as well as the solver.
+Two solvers can agree about a mistranslated expression.
+
+### Sorting proof repair with a local model
 Use capable models while developing the parser, interpreter, verifier and
 diagnostics. Before scoring verified repairs, establish on known cases that
 the toolchain can check a standalone spec, identify a failed proof
 obligation and accept a sound repair. This needs only the subset exercised
 by the module.
 
-The first module is sorting. Its proposed contract returns the input values
+The repair module is sorting. Its proposed contract returns the input values
 in nondecreasing order and preserves the number of occurrences of every
 value. Sorting `[3, 1, 3]` yields `[1, 3, 3]`; returning `[1, 3]` would
 satisfy ordering alone and must fail the permutation rule. The choice of
@@ -278,7 +316,7 @@ success and pick a case that actually needs help. A local model that
 repeatedly needs a human to interpret diagnostics, supply an invariant or
 patch code is grounds to rethink the design.
 
-**Phases:**
+### Full language and platform phases
 
 0. **Core spec, syntax study and primer.** Core DAJ's typing rules and
    operational semantics. Start with Rust-style DAJ and compare it with
@@ -348,7 +386,7 @@ patch code is grounds to rethink the design.
    a derived count or a log prevented when the rule forbids it; a queued
    export denied after revocation; an explicit finish-after-revocation rule
    permitting only the stated disclosure.*
-7. **Hardening.** Proof certificates, independent Core checker, translation
+7. **Hardening.** Proof certificates, mechanisation of the Core checker, translation
    validation for more rewrites, mechanised Core semantics, evaluation of
    the candidate wasm2c path.
 

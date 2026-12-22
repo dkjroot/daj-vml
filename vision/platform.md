@@ -50,7 +50,12 @@ describe ─► draft spec ─► explain + decisions ─► preview ─► appr
    frames, access rules, recovery rules, examples.
 3. **Explain and decide.** `daj explain` renders the spec mechanically. The
    LLM writes the designer-facing explanation on top, checks it against the
-   mechanical rendering, and pairs rules with examples. Consequential
+   mechanical rendering, and pairs rules with examples. Before approval,
+   [probe the spec](language.md#84-examples-and-spec-checks) for outcomes
+   the designer may have overlooked. If the same failed rename can legally
+   leave either the old title or the new one, show both states. Record the
+   decision in the spec or its approved examples and rerun the checks.
+   An example alone never excludes the other outcome. Consequential
    choices become explicit questions, each with the alternatives and what
    they mean in practice ("when the broker doesn't reply, should the app
    assume the order failed, or show it as unknown until you check?").
@@ -71,8 +76,8 @@ new revision for approval. Implementations that still satisfy it stay; those
 that don't fail verification on the cases where the old and new rules
 differ.
 
-**Where confidence comes from.** The designer is trusting the LLM to judge
-intent (overview, [section 3](vision.md#3-the-confidence-model)). The
+**Where confidence comes from.** The designer judges intent with help
+from the LLM and the tools ([overview](vision.md#3-the-confidence-model)). The
 platform's job is to make that judgement small and well-supported: the
 floor holds regardless, the verifier checks conformance, and the remaining
 question, "is this what I meant?", is asked about a short spec with examples

@@ -1,0 +1,4 @@
+fn search[n](xs: [n]i32, key: i32) -> r: ?u32
+  pre sorted(xs)
+  post r is some(i) => i < n and xs[i] == key
+  post r is none => not contains(xs, key)

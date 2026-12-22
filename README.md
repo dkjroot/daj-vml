@@ -3,7 +3,8 @@ A programming language designed from the ground up for use by LLM and faultless 
 
 You can run [binary search](tools/core/examples/search.daj) in either spelling,
 try sorting an array with duplicates and see what happens if you remove
-a loop invariant. There's a small Python interpreter and an optional proof
+a loop invariant. You can also [check which answers a search allows](tools/core/README.md#check-a-contract)
+before writing the search itself. There's a small Python interpreter and an optional proof
 experiment. There's no DAJ compiler yet.
 
 ## What's in here
@@ -19,7 +20,7 @@ You need Python 3.11 or newer.
 
 ## Running the checks
 
-This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference core, task lifecycle and tokcost tests. You don't need a model or any downloads.
+This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference core, contract Core, task lifecycle and tokcost tests. You don't need a model or any downloads.
 
 Windows (PowerShell):
 

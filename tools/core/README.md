@@ -41,12 +41,50 @@ arithmetic uses mathematical integers. Division truncates towards zero.
 Only the selected branches run. A return from inside a loop goes straight
 to the postconditions.
 
+## Check a contract
+
+You can ask whether a particular result is allowed before writing any
+implementation. Both commands use only the Python standard library.
+
+Windows (PowerShell)
+
+~~~powershell
+python tools\core\daj.py contract tools\core\examples\search.spec.daj
+python tools\core\daj.py admit tools\core\examples\search.spec.daj tools\core\examples\search.case.json
+~~~
+
+Linux
+
+~~~bash
+python3 tools/core/daj.py contract tools/core/examples/search.spec.daj
+python3 tools/core/daj.py admit tools/core/examples/search.spec.daj tools/core/examples/search.case.json
+~~~
+
+The [case](examples/search.case.json) asks for the index of 4 in
+`[2, 4, 4, 6]`. In a copy, change `{"some": 1}` to `{"some": 2}` and
+both pass. Try `null` or `{"some": 4}` and the checker points to the
+clause forbidding that result. Remove the second postcondition in a copy
+of the declaration and `null` passes. For [sorting](examples/sort.spec.daj)
+try `{"inputs": {"xs": [3, 1, 3]}, "result": [1, 1, 3]}`.
+
+These commands parse a standalone declaration or extract the declaration
+of a parsed function. They ignore the body, even if it contains type
+errors. The [contract Core](../../vision/core.md) is a smaller language
+than the original front end. Its independent checker rechecks the
+translated types and scopes. Its evaluator shares input decoding and
+fuel accounting with the interpreter. An excluded input, a forbidden
+result and an undefined operation have different diagnostics. Use
+`--fuel` with `admit` to adjust its limit. Only the supplied case
+is tested. The `prove` command still uses the original tree.
+
 ## What the commands establish
 
 | Command | Evidence |
 |---|---|
 | `parse FILE` | A common tree in JSON. Comments, layout, redundant grouping and source positions are omitted from this view. |
 | `compare RUST_FILE ORIGINAL_FILE` | Structural equality of the trees. Different algorithms can still have the same behaviour. |
+| `contract FILE` | Independently type-checked declaration as JSON, with positions. |
+| `admit FILE CASE` | One permitted input and proposed result under that declaration, without execution of a body. |
 | `check FILE` | Scope, binding discipline, scalar and array types, clause types and permitted operations in the supported subset. |
 | `run FILE INPUT` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |

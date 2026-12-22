@@ -193,7 +193,7 @@ use std.order: sorted, contains, cmp
 ## Binary search over a sorted fixed-size array.
 fn find[n](xs: [n]i32, key: i32) -> r: ?u32
   pre sorted(xs)
-  post r is some(i) => xs[i] == key
+  post r is some(i) => i < n and xs[i] == key
   post r is none => not contains(xs, key)
   example find([1, 3, 5, 7], 5) == some(2)
   example find([1, 3, 5, 7], 4) == none
@@ -322,7 +322,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Error propagation|`try e`|
 |Function value|`\x, y -> x * y` (always pure)|
 |Logic|`and`, `or`, `not`, `=>`, `all x in r: p`, `any x in r: p`|
-|Parameter modes|`x: T` by value, `x: &T` by exclusive reference with `&x` at the call|
+|Parameter modes|`x: T` by value, `x: &T` for an exclusive loan, `x: &read T` for observation. Mark loans at the call too.|
 |Tagged template|`sql"… {v} …"`, `html"…"`|
 |Proofs|`inv`, `measure`, `lemma`, `ghost`, `assert e by { }`, `check(e)`|
 |Tests|`test "name" { … }`|
@@ -356,7 +356,7 @@ even though both would write the same value. The annotations give
 the compiler obligations, never authority to bypass a safety rule.
 
 The proposed keywords are `spec impl use grant type
-valid it with opaque once cap model kernel fn let mut if else while for in each
+valid it with refine opaque once cap model kernel fn let mut if else while for in each
 match return break continue try atomic and or not all any is pre post changes emits inv
 measure example lemma ghost assert by check test par scope spawn shared
 group`. Keeping it that small is part of the primer budget, and each
@@ -394,8 +394,8 @@ inside expressions, or the reader guessing where something ends.
 
 ### 5.4 The compiler is opinionated
 
-For everything you can do in DAJ there's **exactly one way to write it** and
-**one stored format**.
+DAJ has **one stored format**. Hard style rules must be decidable from
+syntax and types alone.
 
 **Layout is normalised, never argued about.** If the grammar gives the input
 a unique interpretation, the toolchain normalises its layout, verifies the
@@ -408,19 +408,27 @@ choosing between plausible meanings, the toolchain reports the ambiguous span
 and asks for the distinction the source must express. The previously
 verified revision remains intact.
 
-**Meaning has one form, and other forms are rejected:**
+**Use ordinary arithmetic precedence.** `* / %` bind tighter than `+ -`.
+Equal precedence associates to the left. `lo + (hi - lo) / 2` and
+`lo + ((hi - lo) / 2)` have identical meaning. Extra grouping is optional.
+
+**Keep acceptance independent of optional improvements.** A stronger
+prover finding a redundant runtime check must never turn accepted code
+into a build error. Keep the source type and evaluation of the argument,
+including any effects. Eliminate only the proved test. For example, a
+provably successful `valid[T](e)` still returns `ok` in `T ! Invalid[T]`.
+`daj review` can offer a checked rewrite of the surrounding code or suggest
+a range loop where it can establish equivalence. Neither is compulsory.
 
 - **No warnings.** Code is either accepted or rejected. Anything worth a
   warning in another language is an error here: unused variables, imports,
-  parameters or results; unreachable code; redundant conversions.
+  parameters or results, structurally unreachable code and no-op conversions.
 - **Redundant or roundabout forms are rejected,** with the canonical
   alternative attached as a patch. Some examples:
 
 |Written|Rejected because|Canonical form|
 |-|-|-|
-|`while i < n { …; i = i + 1; }` counting over a range|a range loop is `for`|`for i in 0..n { … }`|
 |`if c { true } else { false }`|redundant branch|`c`|
-|`check(e)` or `valid[T](e)` where the verifier can already prove `e` valid|a runtime check that can never fail|`e`|
 |`valid true` on a payload-free enum|nothing to validate|leave the rule off|
 |`u32(x)` where `x` is already `u32`|no-op conversion|`x`|
 |a fixed input/output case of a pure function written as a `test`|cases like this are `example` clauses|move it to an `example`|
@@ -642,6 +650,13 @@ needed for a large immutable argument. The compiler can share its storage
 as long as a caller can never observe aliasing. Passing a `once` value
 by value transfers ownership.
 
+`x: &read T` takes a call-scoped observation loan, written `&read x`
+at the call and labelled `@observe` in the interface. The owner keeps
+the obligation to consume a `once` value. Readers may overlap other
+readers. No overlapping write, move or exclusive loan is permitted
+until the last reader returns. Neither kind of loan can escape.
+`read` here is contextual after `&`.
+
 An exclusive loan must also be marked at the call, as in `swap(&a, &b)`.
 Reject `swap(&a, &a)` and overlapping loans of parts of a value unless
 disjointness is established. The caller can't access the lent part until
@@ -694,12 +709,23 @@ traps the current task.
 ### 6.3 Numbers
 
 * Integer types as in [3.3](#33-types-and-their-lowering). No implicit
-conversions, ever. Conversions are written as the target type applied to a
+numeric conversions. Conversions are written as the target type applied to a
 value (`u32(x)`); one that can lose information produces a proof
 obligation.
 * **Numeric literals are abstract** until context fixes their type, so `0`
 is a valid `u8`, `i64` or `f32` without suffixes. A literal whose type
-context can't fix is an error, not a silent default.
+context can't fix is an error. Resolve an executable binding from its
+annotation or initialiser, including operand types in that expression.
+Later uses never change its type. Write `let mut lo: u32 = 0;` and
+`let mut hi = n;` when `n` is a size. Reject bare `let mut lo = 0;`.
+* **Integer arithmetic in logic is exact.** This covers `pre`, `post`,
+`inv`, `measure` and `valid`, including a predicate evaluated at runtime.
+The input expression to `valid[T](e)` still uses executable rules.
+For `a + b <= 100`, the pair `(4294967295, 10)` must fail validation.
+Use proved adequate widths or exact arithmetic throughout. Reject a
+runtime predicate if exact evaluation within its resource contract
+can't be established. A nonzero divisor and a valid index are still
+required on every evaluated path.
 * **Overflow is a proof obligation**, not wrapping and not UB. Wrapping,
 saturating and checked arithmetic are separate, explicitly named builtins
 (`wrap_add(a, b)`, `sat_add(a, b)`, `checked_add(a, b) -> ?T`), mapping
@@ -727,7 +753,7 @@ fields directly:
 ```daj
 type Percent     = u8 valid it <= 100
 type Port        = u16 valid it >= 1
-type NonEmpty[T] = []T valid len(it) > 0
+refine NonEmpty[T] = []T valid len(it) > 0
 type Username    = Str valid 3 <= len(it) <= 32 and all c in it: is_name_char(c)
 type Booking     = {room: RoomId, start: Day, end: Day, guests: u8}
                    valid start < end and 1 <= guests <= 8
@@ -735,6 +761,16 @@ type Shape       = circle(r: Len) | rect(w: Len, h: Len) valid true
 
 fn first[T](xs: NonEmpty[T]) -> T { xs[0] }   # no bounds obligation left to prove
 ```
+
+**Domain identity is the default.** `type UserId = u32 valid it > 0` and
+an otherwise identical `OrderId` are distinct. Neither converts implicitly
+to the other or to `u32`. A public representation can be projected
+explicitly, as in `u8(percent)`. An opaque one stays private.
+`refine` declares a transparent restriction instead. A `NonEmpty[T]` may
+be read as an array, including indexing. Construction still needs its
+predicate. No erasure through mutable loans, containers or capability
+boundaries. Refining a nominal type preserves the underlying identity.
+These are proposed surface rules outside the initial [Core](core.md).
 
 - A value is valid when its own rule holds **and** every component is valid.
   So `valid true` means "no rule beyond those of my parts". It has to be
@@ -759,13 +795,18 @@ by which a value can come into existence goes through its rule:
 |Combinator and kernel results|Each produced element must satisfy its type's rule, with proof obligations in the function or kernel body.|
 |Defaults|There are none. No zero values, no default constructors, no partially built records.|
 
-So the only choices are "prove it's valid" and "check it at runtime and
-handle the failure". The compiler picks between them for you: `valid[T]`
-on a value it can already prove valid is rejected as redundant
-([5.4](#54-the-compiler-is-opinionated)), and a direct construction it can't
-prove is rejected with a counterexample. `check(e)` is the third, rarer
-option, for "this can't fail, but I can't prove it yet" (see
-[8.3](#83-explicit-runtime-checks)).
+Direct construction requires proof. `valid[T]` checks the rule and
+returns a checked result. `check(e)` can trap where the interface permits
+it ([8.3](#83-explicit-runtime-checks)). A missing proof must be reported
+accurately, with a counterexample only when one is available.
+
+A record update evaluates its field expressions against the same old
+value in written order, then validates the entire replacement before publishing it.
+`b.start = a` means `b = {b with start: a}`. Moving a booking from
+days 10–12 to 15–17 can use `b = {b with start: 15, end: 17}`.
+Writing 15 to the start on its own fails the ordering rule. Every
+loan must leave a valid value on both ordinary and error returns.
+The failure frame specifies which changes can persist.
 
 This is the "parse, don't validate" discipline, made mandatory. Untrusted data
 is turned into well-typed, validated values once, at the boundary, and from
@@ -807,7 +848,8 @@ running program; durable recovery is a platform concern
 ### 6.6 Algebraic data types and generics
 
 * Records, enums with payloads and exhaustive `match`. No inheritance, no
-classes, no subtyping.
+classes or general subtyping. The read rule for an explicit refinement
+is defined in [6.4](#64-every-type-is-validated).
 * `?T` (optional, with `some(x)` and `none`) and `T ! E` (result, with
 `ok(x)` and `err(e)`), with `try` for propagation. No `null`, no
 exceptions.
@@ -930,13 +972,13 @@ type ReadError   = not_found | denied | bad_utf8
 type LineNo      = u32 valid it >= 1
 type ConfigError = ReadError | syntax(line: LineNo) valid true   # includes every ReadError variant
 
-fn load_config(dir: Dir[read]) -> Config ! ConfigError {
-  let text = try read_text(dir, "app.toml");   # ReadError fits in ConfigError
+fn load_config(dir: &read Dir[read]) -> Config ! ConfigError {
+  let text = try read_text(&read dir, "app.toml");   # ReadError fits in ConfigError
   parse_config(text)
 }
 
-fn start(host: Host) -> !AppError {
-  match load_config(config_dir(host)) {
+fn start(dir: &read Dir[read]) -> !AppError {
+  match load_config(&read dir) {
     ok(cfg) => run(cfg),
     err(not_found) => run(defaults()),
     err(denied | bad_utf8) => return err(config_unreadable),
@@ -1046,10 +1088,12 @@ program start.
 
 * A function whose parameters contain no capabilities **is pure**. It can't
 do I/O, observe time or be nondeterministic. No annotation is needed.
-* **A capability passed without `&` can only be observed.** Reading a file
-or querying a store needs the capability; changing anything or sending
-anything needs `&` on it. So a signature already says whether a function can
-act on the world, and through which capabilities.
+* **The mode states what happens to the authority.** `get(&read s, k)`
+observes the store and leaves ownership with the caller. An observation
+is still an effect and grants no stable snapshot across calls.
+Writes and sends require exclusive authority. Moving a capability by
+value transfers responsibility for it, including finalisation. A borrowed
+read handle cannot be consumed, widened or sent to a worker.
 * **Function values are always pure.** A `\x -> …` expression can't capture a
 capability, so passing one to `map` or storing one in a record can never
 smuggle in effects. Code that uses capabilities is always a named function
@@ -1061,15 +1105,14 @@ Capabilities say *whether* a function can touch something. Frames
 ### 7.2 Capabilities are typed and attenuable
 
 ```daj
-fn load_config(dir: Dir[read]) -> Config ! ConfigError {
-  let text = try read_text(dir, "app.toml");   # can't escape `dir`, can't write
+fn load_config(dir: &read Dir[read]) -> Config ! ConfigError {
+  let text = try read_text(&read dir, "app.toml");   # can't escape `dir`, can't write
   parse_config(text)                        # pure
 }
 
-fn main(host: Host) -> !Error {
-  let cfg = try load_config(read_only(try subdir(host.fs, "config")));
-  let http = only_host(https(host.net), "api.example.com");
-  run(cfg, http)
+fn reload(dir: &read Dir[read]) -> Config ! ConfigError {
+  let cfg = try load_config(&read dir);
+  check_policy(&read dir, cfg)
 }
 ```
 
@@ -1189,13 +1232,26 @@ unreachable for those inputs.
   against each implementation when available. A passing example establishes
   one case. Where several outputs are allowed, checking an example asks
   whether its output is permitted.
-- **Vacuity checking**: an unsatisfiable `pre`, contradictory requirements,
-  or a `post` that the types already imply (so it proves nothing) is a
-  compile error. A contract that a trivial implementation would also satisfy
-  (a `sort` spec missing the permutation clause is satisfied by returning
-  `[]`) is reported by `daj review` for whoever signs off the spec. Only a
-  person can judge whether a spec is too weak, so it isn't a compiler error,
-  and it isn't a warning that can be quietly ignored either.
+- **Check the spec before the body.** First check its expressions are
+  defined wherever evaluated. Require at least one admitted input and a
+  legal outcome for **every** admitted input. An impossible precondition
+  or a permitted input with no legal result blocks approval. Report an
+  incomplete proof separately. Showing one successful input/output pair
+  cannot establish totality. Use the [contract Core](core.md) as the
+  initial language for these questions.
+- **Look for missing requirements.** Try distinct results for one input,
+  success and failure together, and different permitted states after
+  failure. Try implementations that always return a constant, always fail,
+  ignore a parameter or discard data. A single allowed failure does not
+  prove that failure is always allowed. Show specific inputs and outputs
+  and identify which claims hold universally, which hold within a bound
+  and which are still open. Replay witnesses against the contract.
+- **The designer judges intent.** With just the first search postcondition,
+  returning `none` for `[4]` and key `4` is allowed. With both clauses
+  that answer is forbidden, but either index in `[4, 4]` is still allowed.
+  Multiple legal choices and tautologies go to review. They need not be
+  defects. Finding no example within a budget proves nothing beyond the
+  cases exhaustively checked.
 - **Spec-derived property testing**: for contracts still in draft, the
   toolchain generates inputs satisfying `pre` and checks `post` at runtime,
   giving concrete counterexamples before a proof exists.
@@ -1254,7 +1310,7 @@ as an append-only **trace** of events.
 cap Store[K, V]
   model rows: Map[K, Row[V]]            # what the verifier thinks is stored
 {
-  fn get(s: Store[K, V], k: K) -> ?Row[V]
+  fn get(s: &read Store[K, V], k: K) -> ?Row[V]
     post r == lookup(s.rows, k)
 
   fn put_if(s: &Store[K, V], k: K, expected: Version, v: V) -> !Conflict
@@ -1954,7 +2010,7 @@ both emitters.
 
 |Component|Trusted?|How we shrink or check it|
 |-|-|-|
-|Parser and surface checker|No, if Core is re-checked|A small independent Core type checker re-checks the desugared output.|
+|Parser and lowering|Yes for fidelity to source|Recheck types independently from the first Core subset. A well-typed change from `<` to `<=` still needs semantic tests and ultimately translation validation.|
 |Core type checker|**Yes**|Kept tiny; formally specified; ideally mechanised in Lean later.|
 |Verification-condition generator|**Yes**|Small; specified against the Core semantics.|
 |SMT solver|Yes, initially|Proof certificates + small proof checker later.|
@@ -2088,10 +2144,10 @@ human-readable rendering, follows the same rules:
   variable, type, rule or obligation involved, not just a grammar
   production.
 - **Says why it's a rule.** It cites the rule's stable code and a one-line
-  reason ("a range loop is written with `for`", "this value reaches a
+  reason ("the index may equal the array length", "this value reaches a
   `Booking` without its rule being proven"), with a link to the reference
   entry.
-- **Shows the fix.** Where the fix is mechanical (a redundant check, a
+- **Shows the fix.** Where the fix is mechanical (a duplicate import, a
   missing error variant, a non-canonical form) it's attached as a patch the
   agent can apply directly. Where it isn't, the error shows a minimal
   compliant example or the counterexample that broke the proof. For frame
@@ -2156,9 +2212,9 @@ explicitly typed Core.
 Track ambiguous rules separately from implementation errors. Two
 examples are the parenthesisation of mixed arithmetic with unambiguous
 precedence and the type of a bare literal without an expected type.
-The prototype applies operator precedence and requests an annotation
-when it cannot infer a bounded numeric type. These behaviours are
-provisional until the next independently examined card revision.
+Use the decisions in sections 5.4 and 6.3 for the next card. Include
+calibration cases for both rules, including a later use that appears
+to fix an ambiguous literal. Preserve the frozen editions and grades.
 
 **With the toolchain**, render each task in Rust-style DAJ and in the
 original notation from the same Core program. Hold the model, approved
