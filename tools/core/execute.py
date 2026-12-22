@@ -33,8 +33,30 @@ def index(c, array, i):
 
 
 class Machine:
-    def __init__(self, budget):
+    def __init__(self, budget, links):
         self.budget = budget
+        self.links = links
+
+    def invoke(self, program, env):
+        try:
+            value = self.block(program.body, env.copy())
+        except Returned as result:
+            value = result.value
+        finish(program.contract, env, value, self.budget)
+        return value
+
+    def call(self, c, env):
+        program = self.links[c.value]
+        spec = program.contract
+        local = {p.name: self.step(arg, env)
+                 for p, arg in zip(spec.params, c.args, strict=True)}
+        if spec.size:
+            local[spec.size.name] = next(len(local[p.name]) for p in spec.params
+                                         if p.type.startswith("["))
+        for pre in spec.pre:
+            if not evaluate(pre, local, self.budget):
+                raise Diagnostic("CALL_PRE", c.at, f"{c.value} precondition failed")
+        return self.invoke(program, local)
 
     def block(self, block, env):
         # With no shadowing, only names present on entry can escape the block.
@@ -66,6 +88,8 @@ class Machine:
     def step(self, c, env):
         self.budget.tick(c)
         op, name, args = c.op, c.value, c.args
+        if op == "call":
+            return self.call(c, env)
         if op == "load":
             return env[name]
         if op == "int":
@@ -140,14 +164,34 @@ class Machine:
         raise Diagnostic("CORE", c.at, f"unhandled instruction {op}")
 
 
-def execute(program: Program, inputs, *, fuel=10000):
+def check_links(program, links):
+    """Check every reachable edge before running even a single branch."""
+    active, done = set(), set()
+
+    def visit(p):
+        name = p.contract.name
+        if name in active:
+            raise Diagnostic("LINK", p.contract.at, f"recursive dependency on {name}")
+        if name in done:
+            return
+        validate(p)
+        active.add(name)
+        for spec in p.imports:
+            target = links.get(spec.name)
+            if target is None or target.contract != spec:
+                raise Diagnostic("LINK", spec.at, f"missing or changed contract for {spec.name}")
+            visit(target)
+        active.remove(name)
+        done.add(name)
+
+    visit(program)
+
+
+def execute(program: Program, inputs, *, fuel=10000, links=None):
     """Recheck even externally supplied or transformed Core before any execution."""
-    validate(program)
+    links = dict(links or {})
+    check_links(program, links)
     spec = program.contract
     env, budget = begin(spec, inputs, fuel)
-    try:
-        value = Machine(budget).block(program.body, env.copy())
-    except Returned as result:
-        value = result.value
-    finish(spec, env, value, budget)
+    value = Machine(budget, links).invoke(program, env)
     return budget.json_value(program.body, value)

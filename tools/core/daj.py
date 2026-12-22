@@ -5,23 +5,10 @@ from pathlib import Path
 import sys
 
 from checker import check
+from library_io import commands, distinct, read as source, run as library_command
 from parser import parse
 from runtime import run
 from tree import Diagnostic
-
-
-def distinct(pairs):
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError("duplicate input key")
-    return dict(pairs)
-
-
-def source(path):
-    with path.open("rb") as f:
-        data = f.read(262145)
-    if len(data) > 262144:
-        raise ValueError("source file too large")
-    return data.decode("utf-8-sig")
 
 
 def attempt_report(args):
@@ -59,6 +46,7 @@ def attempt_report(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    commands(sub)
     for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review", "verify"):
         p = sub.add_parser(command)
         p.add_argument("path", type=Path)
@@ -67,6 +55,7 @@ def main(argv=None):
             p.add_argument("case", type=Path, help="UTF-8 JSON containing inputs and result")
             p.add_argument("--fuel", type=int, default=10000)
         if command == "verify":
+            p.add_argument("--library", type=Path, help="resolve calls from a verified snapshot")
             p.add_argument("--against", type=Path, required=True, help="standalone approved declaration")
             p.add_argument("--spec-style", choices=("rust", "original"), default="rust")
             p.add_argument("--timeout-ms", type=int, default=15000)
@@ -97,6 +86,8 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command in {"library", "register"}:
+            return library_command(args)
         if args.command == "replay":
             return attempt_report(args)
         if args.command == "compare":
@@ -114,15 +105,16 @@ def main(argv=None):
             print(json.dumps(module.data(), indent=2))
         elif args.command == "verify":
             from impl_verify import verify
-            from lower_contract import lower as contract
+            from library import declaration
             from lower_program import lower
-            reference = parse(source(args.against), args.spec_style)
-            if any(part.tag == "block" for fn in reference.children for part in fn.children):
-                raise Diagnostic("FIXED", reference.at, "--against requires a standalone declaration")
-            approved = contract(reference)
+            approved = declaration(source(args.against), args.spec_style)
             if not 1 <= args.timeout_ms <= 120000:
                 raise Diagnostic("LIMIT", approved.at, "timeout must be 1 to 120000 ms")
-            report = verify(lower(module), approved, timeout_ms=args.timeout_ms)
+            if args.library:
+                from library_io import load
+                report = load(args.library).prove(module, approved, timeout_ms=args.timeout_ms)
+            else:
+                report = verify(lower(module), approved, timeout_ms=args.timeout_ms)
             if args.json:
                 print(json.dumps(report, indent=2))
             else:
@@ -191,10 +183,13 @@ def main(argv=None):
             issue["state"] = exc.witness
         print(json.dumps(issue), file=sys.stderr)
         return 2 if exc.code in ("UNSUPPORTED", "LIMIT", "FUEL", "UNKNOWN", "DOMAIN") else 1
+    except FileExistsError:
+        print("Output already exists. Choose a fresh library filename.", file=sys.stderr)
+        return 2
     except ModuleNotFoundError as exc:
         if exc.name != "z3":
             raise
-        print("Install tools/core/requirements-proof.txt to enable prove, review and verify.", file=sys.stderr)
+        print("Install tools/core/requirements-proof.txt to enable proof and library commands.", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, IndexError, argparse.ArgumentTypeError,
             RecursionError) as exc:

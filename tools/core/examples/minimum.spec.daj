@@ -1,0 +1,4 @@
+fn minimum[n](xs: [n]i32) -> r: i32
+  pre n > 0
+  post contains(xs, r)
+  post all i < n: r <= xs[i]

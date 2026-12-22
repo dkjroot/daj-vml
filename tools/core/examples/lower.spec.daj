@@ -1,0 +1,5 @@
+fn lower[n](xs: [n]i32, key: i32) -> r: u32
+  pre sorted(xs)
+  post r <= n
+  post all j < r: xs[j] < key
+  post all j in r..n: xs[j] >= key

@@ -279,12 +279,14 @@ when we extend that part to effects, workers and the GPU.
    all 15 runnable references, deliberate faults and an insufficient loop
    invariant. The [local repair trials](../tools/core/README.md#local-repair-results)
    produced three verified repairs in four submissions.
-4. **Verified composition.** Register the checked components. Prove a
-   second consumer from interfaces alone. Reuse a compatible revision,
-   detect a renamed copy and refuse to infer first-match behaviour from
-   any-match search. Changing the implementation behind an unchanged
-   proved contract preserves caller proofs. Changing the contract requires
-   rechecking affected dependencies.
+4. **Verified composition. Complete for the first pure subset.** The
+   [offline library](../tools/core/README.md#use-verified-components)
+   registers seven components. Minimum and maximum reuse sort. First-match
+   search uses a lower bound. Membership uses sort and first-match search
+   through their interfaces alone. [Checks](../tools/core/test_library.py)
+   reject renamed copies, expose insufficient guarantees and exercise
+   [revision changes](core.md#verified-composition). Replacing the sort
+   preserves caller proofs. Changing its promises rechecks direct users.
 
 At every step keep failing cases alongside good ones, examine changes
 independently and stop on any false acceptance. A timeout or unsupported

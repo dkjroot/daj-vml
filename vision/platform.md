@@ -408,6 +408,13 @@ blocks release whatever the tests say.
 
 ## 9. Module discovery and registration
 
+The [local Core library](../tools/core/README.md#use-verified-components)
+implements the first part of this design for pure functions. It searches
+by required declaration, checks substitutions, pins revisions and rejects
+copies. The [Core rules](core.md#verified-composition) define what the
+prototype can enforce. Effects, capabilities and deployment properties
+below belong to the wider design.
+
 The [Stage 0 evaluation kit](../tools/stage0/README.md) tests the decision
 to reuse a component before there is a registry. Each reuse exercise
 supplies its entire catalogue, including argument and result types.

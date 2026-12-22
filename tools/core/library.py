@@ -1,0 +1,179 @@
+"""Build an offline, acyclic collection of verified pure Core components."""
+
+from copy import deepcopy
+from dataclasses import asdict, dataclass
+from types import MappingProxyType
+
+import z3
+
+from checker import ARITIES
+from discovery import compare, digest, executable_id, revision, signature
+from execute import execute
+from impl_verify import verify
+from lower_contract import lower as contract
+from lower_program import dependencies, lower
+from parser import parse
+from tree import At, Diagnostic
+
+
+def declaration(text, style="rust"):
+    module = parse(text, style)
+    if any(part.tag == "block" for fn in module.children for part in fn.children):
+        raise Diagnostic("FIXED", module.at, "expected a separate declaration without a body")
+    return contract(module)
+
+
+@dataclass(frozen=True)
+class Source:
+    spec: str
+    body: str
+    purpose: str
+    gap: str
+    style: str = "rust"
+    spec_style: str = "rust"
+
+    def __post_init__(self):
+        if (not all(isinstance(s, str) and s.strip() for s in (self.spec, self.body, self.purpose, self.gap))
+                or self.style not in ("rust", "original") or self.spec_style not in ("rust", "original")):
+            raise ValueError("expected declaration, implementation, purpose, gap and valid spellings")
+
+
+def resolve(module, programs):
+    imports = []
+    for name in dependencies(module):
+        if name not in programs:
+            raise Diagnostic("LINK", module.at, f"unregistered component {name}")
+        imports.append(programs[name].contract)
+    return lower(module, imports=imports)
+
+
+def _linked_proof(program, approved, programs, *, timeout_ms):
+    """Only the linker may promote a conditional proof using verified dependencies."""
+    for required in program.imports:
+        linked = programs.get(required.name)
+        if linked is None or linked.contract != required:
+            raise Diagnostic("LINK", required.at, f"unverified revision of {required.name}")
+    report = verify(program, approved, timeout_ms=timeout_ms)
+    if report["status"] == "conditional":
+        sample = report.pop("sample")
+        try:
+            execute(program, sample, links=programs, fuel=200000)
+        except Diagnostic as exc:
+            report.update(status="open", issue=dict(code="REPLAY", message=exc.message))
+        else:
+            report.update(status="verified", replayed=sample)
+    return report
+
+
+class Library:
+    """Each build produces a new snapshot. Never trust a saved 'verified' flag."""
+
+    def __init__(self, sources=(), *, base=None, timeout_ms=15000):
+        previous = base._sources if base else {}
+        items = dict(previous)
+        changed = set()
+        for source in sources:
+            spec = declaration(source.spec, source.spec_style)
+            if spec.name in changed or spec.name in ARITIES or spec.name in {"ok", "err", "atomic_add", "map"}:
+                raise Diagnostic("NAME", spec.at, f"duplicate or reserved component {spec.name}")
+            changed.add(spec.name)
+            items[spec.name] = source
+        if not items:
+            raise ValueError("empty library")
+
+        programs, records, copies, samples = {}, {}, {}, {}
+        toolchain = {"rules": "pure-core-4", "z3": z3.get_version_string()}
+        active = set()
+
+        def register(name):
+            if name in programs:
+                return
+            if name in active:
+                raise Diagnostic("CYCLE", At(1, 1), f"recursive dependency on {name}")
+            if name not in items:
+                raise Diagnostic("LINK", At(1, 1), f"unregistered component {name}")
+            active.add(name)
+            item = items[name]
+            approved = declaration(item.spec, item.spec_style)
+            module = parse(item.body, item.style)
+            for target in dependencies(module):
+                register(target)
+            program = resolve(module, programs)
+            if program.contract != approved:
+                raise Diagnostic("FIXED", module.at, f"{name} differs from its approved declaration")
+            identity = executable_id(program)
+            if identity in copies:
+                raise Diagnostic("COPY", module.at, f"{name} copies {copies[identity]}. Import it instead.")
+
+            # Reuse proof evidence only within this process and only when the
+            # checked body, annotations and every direct contract are identical.
+            reused = base is not None and base._programs.get(name) == program
+            if reused:
+                sample = base._samples[name]
+                execute(program, sample, links=programs, fuel=200000)
+            else:
+                proof = _linked_proof(program, approved, programs, timeout_ms=timeout_ms)
+                if proof["status"] != "verified":
+                    issue = proof["issue"]
+                    at = At(issue.get("line", 1), issue.get("column", 1))
+                    code = "UNKNOWN" if proof["status"] == "open" else "REJECTED"
+                    raise Diagnostic(code, at, f"{name} {issue['code']}. {issue['message']}")
+                sample = proof["replayed"]
+
+            search = []
+            for other, p in programs.items():
+                if signature(approved) != signature(p.contract):
+                    continue
+                match = compare(approved, p.contract, timeout_ms=min(timeout_ms, 3000))
+                if match["status"] == "compatible":
+                    raise Diagnostic("REUSE", approved.at, f"{other} already meets {name}. Import it instead.")
+                search.append(dict(name=other, revision=records[other]["revision"], **match))
+            pins = {s.name: records[s.name]["revision"] for s in program.imports}
+            interface = revision(approved)
+            core = revision(program)
+            key = digest([core, toolchain])
+            records[name] = dict(name=name, purpose=item.purpose, gap=item.gap,
+                                 contract=interface, proof_key=key, imports=pins,
+                                 revision=digest([core, pins]), search=search, toolchain=toolchain,
+                                 proof="reused" if reused else "checked")
+            programs[name], copies[identity], samples[name] = program, name, sample
+            active.remove(name)
+
+        for name in items:
+            register(name)
+        self._sources = MappingProxyType({name: items[name] for name in programs})
+        self._programs = MappingProxyType(programs)
+        self._samples = samples
+        self._records = records
+        self.snapshot = digest([(k, r["revision"]) for k, r in records.items()])
+
+    @property
+    def records(self):
+        return deepcopy(self._records)
+
+    def sources(self):
+        return [asdict(s) for s in self._sources.values()]
+
+    def interface(self, name):
+        if name not in self._sources:
+            raise Diagnostic("LINK", At(1, 1), f"unregistered component {name}")
+        item = self._sources[name]
+        return dict(deepcopy(self._records[name]), spec=item.spec, style=item.spec_style)
+
+    def find(self, wanted):
+        return [dict(name=name, revision=self._records[name]["revision"],
+                     contract=self._records[name]["contract"], purpose=self._sources[name].purpose,
+                     **compare(wanted, p.contract))
+                for name, p in self._programs.items() if signature(wanted) == signature(p.contract)]
+
+    def prove(self, module, approved, *, timeout_ms=15000):
+        program = resolve(module, self._programs)
+        report = _linked_proof(program, approved, self._programs, timeout_ms=timeout_ms)
+        report.update(snapshot=self.snapshot,
+                      imports={s.name: self._records[s.name]["revision"] for s in program.imports})
+        return report
+
+    def run(self, name, inputs, *, fuel=10000):
+        if name not in self._programs:
+            raise Diagnostic("LINK", At(1, 1), f"unregistered component {name}")
+        return execute(self._programs[name], inputs, links=self._programs, fuel=fuel)

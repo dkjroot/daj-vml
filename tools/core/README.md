@@ -75,11 +75,12 @@ It covers bounded integers, Booleans, numeric options, flat numeric
 arrays with one shared size, local mutation, conditional branches,
 annotated loops and returns. Use a statement for a conditional update
 or early return. Keep conditional operands pure. Array literals, nested
-arrays and general function calls are outside this subset.
+arrays and unrestricted calls are outside this subset. The
+[local library](#use-verified-components) adds calls to verified components.
 
 The checks exercise both engines on all 15 runnable Stage 0 reference
 pairs and compare the paired sorting examples with Python's ordering.
-The proof experiment still uses the surface tree. Agreement on the
+The fixed-length proof experiment still uses the surface tree. Agreement on the
 examples gives no guarantee for a different input.
 
 ## Check a contract
@@ -229,6 +230,89 @@ parts still have to be trusted. Use `review` separately to look for
 surprising cases the contract allows. A proof can't tell you that you
 asked for the wrong thing.
 
+## Use verified components
+
+[Install Z3](#optional-symbolic-checking) first. The example
+[manifest](examples/library.toml) builds a small local library. Each
+entry names a declaration and a separate implementation and says what
+gap it fills. Try asking it for a search that finds the **first** match.
+
+Run these from the repo root. Pick fresh output names if you've run them
+before. The files contain the DAJ sources, so keep private libraries local.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python tools\core\daj.py register tools\core\examples\library.toml --out demo.dajlib
+.venv\Scripts\python tools\core\daj.py library demo.dajlib --find tools\core\examples\first.spec.daj
+.venv\Scripts\python tools\core\daj.py library demo.dajlib --show first
+.venv\Scripts\python tools\core\daj.py library demo.dajlib --run has --inputs tools\core\examples\has.json
+.venv\Scripts\python tools\core\daj.py register tools\core\examples\selection.toml --base demo.dajlib --out updated.dajlib
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py register tools/core/examples/library.toml --out demo.dajlib
+.venv/bin/python tools/core/daj.py library demo.dajlib --find tools/core/examples/first.spec.daj
+.venv/bin/python tools/core/daj.py library demo.dajlib --show first
+.venv/bin/python tools/core/daj.py library demo.dajlib --run has --inputs tools/core/examples/has.json
+.venv/bin/python tools/core/daj.py register tools/core/examples/selection.toml --base demo.dajlib --out updated.dajlib
+~~~
+
+Two operations have the right types. `search` may return either copy
+of a duplicate. The tool shows an input and a result allowed by
+`search` but forbidden by `first`. The [first-match function](examples/first.daj)
+uses the [lower bound](examples/lower.spec.daj) instead. Its whole body is
+
+~~~daj
+{
+  let i = lower(xs, key);
+  if i < n and xs[i] == key { some(i) } else { none }
+}
+~~~
+
+Now look at [has](examples/has.daj). It computes
+`first(sort(xs), key) is some(i)`. Its proof uses just two interfaces,
+even though `first` itself uses `lower`. Running it returns `true` for
+key 3 in `[3, 1, 3]`. This deliberately exercises composition. For a
+single membership query a linear scan would be cheaper.
+
+The last command swaps insertion sort for selection sort. It checks the
+new sort against the same declaration. All six other proofs can be
+reused during that update. The linked revisions of `minimum`, `maximum`
+and `has` change to pin the new sort. The old library still runs.
+
+### Try a different caller
+
+To see the gap for yourself, run the following with the virtual
+environment active. Use `python3` on Linux. The first command should
+verify. The second should exit 2 with the first-match clause still open.
+
+~~~text
+python tools/core/daj.py verify tools/core/examples/first.daj --against tools/core/examples/first.spec.daj --library demo.dajlib
+python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tools/core/examples/first.spec.daj --library demo.dajlib
+~~~
+
+- Write ordinary function calls. The library resolves each name to one
+  exact revision. `verify` tries a caller without adding it. To add a
+  component, put it in a manifest and use `register --base` with a new
+  output filename. Use the same component name to replace an entry.
+  Changing a contract rechecks callers and can block the update.
+- Each `[[component]]` needs `spec`, `body`, `purpose` and `gap`.
+  Paths are relative to the manifest. `style` and `spec_style` default
+  to `"rust"` and can independently be `"original"`.
+- `library FILE` lists components. Add `--json` for full revision IDs,
+  direct imports and the registration search. `--show NAME` displays
+  the declaration. `--find SPEC` checks compatible calls by argument
+  position. Exit 0 means at least one verified match, 1 means none found,
+  and 2 means the search was inconclusive or couldn't run.
+- Opening a bundle rebuilds the verified library from its local sources.
+  This costs time but keeps editable saved proof flags out of the trust
+  boundary. `*.dajlib` is ignored by Git. See the
+  [composition rules](../../vision/core.md#verified-composition)
+  for proof reuse, copy detection and limits.
+
 ## What the commands establish
 
 | Command | Evidence |
@@ -243,6 +327,8 @@ asked for the wrong thing.
 | `run FILE INPUT [--engine surface or core]` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
 | `review FILE` | Checks the declaration in the stated scope and reports choices for the designer. Requires Z3. |
 | `verify FILE --against SPEC` | All admitted lengths and values for an implementation of a separate declaration. Requires Z3. |
+| `register MANIFEST --out FILE` | Build a fresh local library, optionally updating a snapshot with `--base`. |
+| `library FILE` | Inspect verified entries, search by contract or run a linked component. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or
@@ -265,8 +351,9 @@ or a failed fixed-length obligation, 2 for usage errors and inconclusive checks.
   conditionals, local mutation, loops and quantified clauses. Five of
   these tasks ask only for postconditions. A well-typed postcondition
   can still be much too weak.
-* Records, refined types, results, selection, catalogue linking and
-  parallel work are outside the executable subset. Parsing a construct
+* Records, refined types, checked errors, pattern matching and parallel
+  work are outside the executable subset. Linking supports pure Core
+  components in a local library. Parsing a construct
   makes no promise that it can be checked or run. There is no GPU backend.
 * The standalone checker recognises `hits` (prefix count), `ordered`
   (sorted prefix) and `same` (equal multisets). Replay restricts these

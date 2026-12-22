@@ -73,6 +73,35 @@ def _count(xs, key, end, visit):
     return z3.If(raw < 0, 0, z3.If(raw > end, end, raw))
 
 
+def membership_facts(clause, env, n):
+    """Consequence of equal multiplicities over all keys of one full array.
+
+    Counts on those distinct keys already sum to n. Both arrays have length
+    n, so neither can contain a value absent from the other. Recognise only
+    the full range and an actual element of one of the two counted arrays.
+    """
+    if clause.op != "all":
+        return
+    start, stop, predicate = clause.args
+    if (start.op != "integer" or start.value != "0" or stop.op != "var"
+            or not z3.eq(env[stop.value], n) or predicate.op != "=="):
+        return
+    left, right = predicate.args
+    if left.op != "count" or right.op != "count":
+        return
+    a, key = left.args
+    b, other = right.args
+    if a.op != "var" or b.op != "var" or key != other or key.op != "index":
+        return
+    base, index = key.args
+    if base not in (a, b) or index.op != "var" or index.value != clause.value:
+        return
+    for xs, ys in ((env[a.value], env[b.value]), (env[b.value], env[a.value])):
+        i, j = z3.FreshInt(), z3.FreshInt()
+        match = z3.Exists(j, z3.And(inside(j, n), xs[i] == ys[j]))
+        yield z3.ForAll(i, z3.Implies(inside(i, n), match))
+
+
 class Logic(Formula):
     """Reuse scalar logic. No fixed-shape expansion for arrays or quantifiers."""
 

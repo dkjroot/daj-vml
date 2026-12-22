@@ -1,0 +1,132 @@
+"""Local manifest and portable library snapshots. All proof decisions are rebuilt."""
+
+import json
+from pathlib import Path
+import tomllib
+
+from tree import At, Diagnostic
+
+
+def read(path, limit=262144):
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise Diagnostic("LIMIT", At(1, 1), f"{path.name} is too large")
+    return raw.decode("utf-8-sig")
+
+
+def distinct(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate input key")
+    return dict(pairs)
+
+
+def manifest(path):
+    from library import Source
+    data = tomllib.loads(read(path))
+    if set(data) != {"component"} or not isinstance(data["component"], list) or not data["component"]:
+        raise ValueError("expected [[component]] entries")
+    for row in data["component"]:
+        yield Source(**{**row, "spec": read(path.parent / row["spec"]),
+                        "body": read(path.parent / row["body"])})
+
+
+LIMIT = 8 * 1024 * 1024
+
+
+def save(library, path):
+    from discovery import digest
+    data = dict(format=1, snapshot=library.snapshot, sources=library.sources(),
+                records=library.records)
+    bundle = json.dumps(dict(data, checksum=digest(data)), indent=2) + "\n"
+    if len(bundle) > LIMIT:
+        raise Diagnostic("LIMIT", At(1, 1), "library exceeds 8 MiB")
+    # Never overwrite a pinned library, even for an implementation update.
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        f.write(bundle)
+
+
+def load(path):
+    from discovery import digest
+    from library import Library, Source
+    data = json.loads(read(path, LIMIT), object_pairs_hook=distinct)
+    if not isinstance(data, dict):
+        raise Diagnostic("PIN", At(1, 1), "expected a library bundle")
+    checksum = data.pop("checksum", None)
+    if (set(data) != {"format", "snapshot", "sources", "records"} or data["format"] != 1
+            or checksum != digest(data)):
+        raise Diagnostic("PIN", At(1, 1), "invalid or modified library bundle")
+    # A checksum catches accidents. No saved proof or dependency claim is trusted.
+    library = Library(Source(**row) for row in data["sources"])
+    if data["snapshot"] != library.snapshot:
+        raise Diagnostic("PIN", At(1, 1), "rebuilt library differs from pinned revisions")
+    return library
+
+
+def show(library, action, *, as_json):
+    rows = list(library.records.values())
+    if as_json:
+        print(json.dumps(dict(snapshot=library.snapshot, components=rows), indent=2))
+        return
+    print(f"{action} {len(rows)} verified components in {library.snapshot}")
+    for row in rows:
+        print(f"{row['name']} {row['revision'][:12]}  proof {row['proof']}  {row['purpose']}")
+        for match in row["search"]:
+            if match["status"] == "open":
+                print(f"  Unresolved candidate {match['name']}. {match['reason']}")
+
+
+def commands(sub):
+    register = sub.add_parser("register", help="verify a local manifest and write a fresh snapshot")
+    register.add_argument("manifest", type=Path)
+    register.add_argument("--base", type=Path, help="extend or replace entries in this snapshot")
+    register.add_argument("--out", type=Path, required=True)
+    register.add_argument("--json", action="store_true")
+    p = sub.add_parser("library", help="inspect, search or run a verified snapshot")
+    p.add_argument("path", type=Path)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--show", metavar="NAME")
+    group.add_argument("--find", type=Path, metavar="REQUIRED_SPEC")
+    group.add_argument("--run", metavar="NAME")
+    p.add_argument("--inputs", type=Path)
+    p.add_argument("--fuel", type=int, default=10000)
+    p.add_argument("--spec-style", choices=("rust", "original"), default="rust")
+    p.add_argument("--json", action="store_true")
+
+
+def run(args):
+    from library import Library, declaration
+    if args.command == "register":
+        base = load(args.base) if args.base else None
+        library = Library(manifest(args.manifest), base=base)
+        save(library, args.out)
+        show(library, "Registered", as_json=args.json)
+        return 0
+    if bool(args.run) != bool(args.inputs):
+        raise ValueError("use --run and --inputs together")
+    library = load(args.path)
+    if args.run:
+        value = library.run(args.run, json.loads(read(args.inputs), object_pairs_hook=distinct),
+                            fuel=args.fuel)
+        print(json.dumps(value))
+    elif args.show:
+        item = library.interface(args.show)
+        print(json.dumps(item, indent=2) if args.json else item["spec"].rstrip())
+    elif args.find:
+        matches = library.find(declaration(read(args.find), args.spec_style))
+        if args.json:
+            print(json.dumps(dict(snapshot=library.snapshot, candidates=matches), indent=2))
+        else:
+            if not matches:
+                print("No matching signatures in this snapshot.")
+            for item in matches:
+                print(f"{item['name']} {item['revision']}  {item['status']}  {item['purpose']}")
+                if "example" in item:
+                    print("  Replayed gap", json.dumps(item["example"]))
+                if "reason" in item:
+                    print("  Unresolved", item["reason"])
+        if not any(item["status"] == "compatible" for item in matches):
+            return 2 if any(item["status"] == "open" for item in matches) else 1
+    else:
+        show(library, "Loaded", as_json=args.json)
+    return 0

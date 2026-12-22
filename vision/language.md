@@ -1263,6 +1263,9 @@ unreachable for those inputs.
 
 ### 8.5 Modularity and caching
 
+The [Core prototype](core.md#verified-composition) implements the pure
+call rule and reuses proofs in memory during a library update.
+
 A caller's proof must hold for every outcome the callee's signature and
 contract permit. If two routes tie for shortest, one implementation can
 consistently choose the northern route and its replacement the southern one;

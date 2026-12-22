@@ -1,6 +1,6 @@
 # Core DAJ
 
-This document defines the contract and executable subset for [Milestones 1 to 3](vision.md#four-milestones-for-the-first-verified-library).
+This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library).
 Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
@@ -181,7 +181,8 @@ exercise the two evaluators separately.
 
 ### Types and control flow
 
-- A program pairs a checked contract with a block. Each instruction
+- A program pairs a checked contract with a block and, for a composition,
+  its imported contracts. Each instruction
   carries an operation, result type and source position. It can also
   carry an operation-specific payload and ordered children. Only a loop
   carries invariants and a measure. They are logic terms, never executable
@@ -274,7 +275,7 @@ paths share the parser, surface checker, input decoding, work budget
 and JSON encoding. The Core checker is independent of surface inference.
 It cannot detect every well-typed mistranslation.
 
-This subset excludes array literals, arrays of arrays, general calls,
+This subset excludes array literals, arrays of arrays, recursive calls,
 fallible results, loans, effects and concurrency. The original interpreter
 supports some extra constructs. The experimental fixed-length prover
 still consumes the surface tree. [Declaration review](#reviewing-a-declaration)
@@ -362,3 +363,87 @@ array elements. This limits which witnesses can be shown or confirmed.
 It does not restrict the universal proof. Termination here concerns
 Core semantics. The prototype makes no claims about physical memory,
 elapsed time, task fuel, emitted code or release property annotations.
+
+## Verified composition
+
+The [offline library](../tools/core/README.md#use-verified-components)
+registers pure Core functions. An entry has one approved declaration,
+one implementation, a purpose and a record of the gap it fills. In this
+prototype the manifest author selects the approved file. There is no
+signing service or automatic judgement of intent.
+
+### Calls and proof assumptions
+
+A program carries the typed contracts of exactly its direct calls. The
+independent checker validates them, rejects duplicate or self imports
+and checks argument and result types. Bind parameters by position.
+The callee's array size denotes the caller's shared length, whatever
+either size is called. Scalar components need no size. Calls are
+expressions in code. Clauses use the existing logic operations only.
+
+1. Evaluate arguments left to right with value semantics. A skipped
+   operand or branch creates no obligation. At a reached call, prove the
+   callee's preconditions with the actual arguments. A caller can use a
+   guard or facts from earlier calls to do this.
+2. Give the call a fresh, arbitrary result of the declared type. Assume
+   only its postconditions on that path. Even repeated applications to
+   identical inputs get independent choices in this proof. A caller
+   cannot infer a particular tie-breaker from the implementation.
+3. The body proof with imports is **conditional**. It sees no callee
+   bodies. Discharging the assumptions requires a verified, terminating
+   implementation of each exact imported contract. Without this step
+   an impossible postcondition could make any caller appear correct.
+4. Register in dependency order. Reject missing components and cycles,
+   including calls on dead branches. Check the linked program on an
+   admitted example before accepting it. Linked execution checks every
+   call's preconditions, body and postconditions in fresh local scopes
+   under one shared work budget. Only the selected implementation runs.
+
+For example, [minimum](../tools/core/examples/minimum.daj) uses the first
+element of a sorted copy. To show that this element occurred in the
+original array, the translator recognises a particular consequence of a
+full count clause. If two arrays of length `n` have equal counts on
+every value of one of them, their sets of values coincide. Sum the counts
+over the distinct keys of that array. The total is already `n`, leaving
+no room for another key. The rule requires the entire range and the same
+indexed key from one counted array on both sides. It is a trusted
+mathematical rule. [Translation tests](../tools/core/test_library.py)
+check it against explicit counts through length five and reject weaker
+clauses. This rule uses no function names or sorting implementations.
+
+### Finding and pinning a component
+
+[Discovery](../tools/core/discovery.py) considers the same argument and
+result types up to the name of the shared size. A forwarding proof checks
+that the requested preconditions suffice to call a candidate and that
+**every** permitted answer satisfies the requested postconditions.
+A concrete gap must replay against both declarations. Solver uncertainty
+and unreplayable states remain open. A strong match may satisfy a weaker
+request. Any-match lookup cannot promise first-match behaviour.
+
+[Registration](../tools/core/library.py) checks each new definition
+against entries already registered in the build. A normalised executable
+copy is rejected even after renaming parameters, locals or the function,
+changing spelling or editing loop annotations. Normalisation preserves
+types, operations, binding structure and call targets. A different body
+under a new name is also rejected if a registered candidate demonstrably
+meets the requirement. Alternative implementations can replace an entry
+in a new snapshot. Unresolved candidates remain visible in the search
+record. This checks one local library and positional substitutions.
+It cannot decide arbitrary program equivalence or find every composition.
+
+- The interface ID hashes the full typed declaration, omitting positions.
+  The proof key covers typed code, annotations, the declaration, direct
+  imported contracts, the rule version and Z3 version.
+- The linked revision hashes the typed program and exact linked revisions
+  of direct dependencies. This includes transitive changes. A snapshot
+  pins the ordered list of names and revisions.
+- Updating a library reuses an already checked proof in memory only
+  when the typed program and all direct interfaces are unchanged.
+  Recheck a changed body and callers with changed direct contracts.
+  Relink and replay even when a caller's proof survives. A failed
+  update leaves the old snapshot available.
+- Bundles contain source, index and a checksum. On loading, rebuild the
+  proofs and compare the resulting snapshot ID. A checksum detects
+  accidental edits and supplies no publisher authentication. Trust in
+  the chosen declaration still belongs to the person selecting it.

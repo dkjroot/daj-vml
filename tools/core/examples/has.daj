@@ -1,0 +1,5 @@
+fn has[n](xs: [n]i32, key: i32) -> r: bool
+  post r == contains(xs, key)
+{
+  first(sort(xs), key) is some(i)
+}

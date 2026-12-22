@@ -1,0 +1,4 @@
+fn maximum[m](values: [m]i32) -> answer: i32
+  pre m > 0
+  post contains(values, answer)
+  post all i < m: values[i] <= answer

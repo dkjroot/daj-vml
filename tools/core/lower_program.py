@@ -1,16 +1,29 @@
 """Lower one complete, surface-checked DAJ function to typed executable Core."""
 
-from checker import check
+from checker import ARITIES, check
 from executable_core import OPTIONS, Code, Program, validate
 from lower_contract import logic_lowerer, lower as contract, unsupported
 
 
-def lower(module):
+def dependencies(module):
+    """Find direct executable imports. Signatures come only from the library."""
+    def visit(node):
+        if node.tag == "call" and node.value not in ARITIES:
+            yield node.value
+        for child in node.children:
+            yield from visit(child)
+
+    return sorted(set(visit(module)))
+
+
+def lower(module, *, imports=()):
     spec = contract(module)
     body = module.children[0].children[-1]
     if body.tag != "block":
         unsupported(body, "execution needs a function body")
-    types = check(module)
+    imports = tuple(imports)
+    names = {s.name for s in imports}
+    types = check(module, imports=imports)
     logic = logic_lowerer(types)
 
     def code(node):
@@ -57,6 +70,8 @@ def lower(module):
             return Code("compare", kind, node.at, value, tuple(map(code, args)))
         if tag == "is":
             return Code("is_" + args[1].value, kind, node.at, args=(code(args[0]),))
+        if tag == "call" and value in names:
+            return Code("call", kind, node.at, value, tuple(map(code, args)))
         if tag in {"return", "none", "index"}:
             op = tag
         elif tag == "unary":
@@ -67,6 +82,6 @@ def lower(module):
             unsupported(node, f"cannot lower executable {tag} {value}")
         return Code(op, kind, node.at, args=tuple(map(code, args)))
 
-    program = Program(spec, code(body))
+    program = Program(spec, code(body), imports)
     validate(program)
     return program

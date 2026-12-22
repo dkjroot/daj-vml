@@ -23,11 +23,12 @@ class Code:
 class Program:
     contract: Contract
     body: Code
+    imports: tuple[Contract, ...] = ()
 
 
 LIMITS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1), "u8": (0, 255)}
 OPTIONS = {"?" + kind for kind in DOMAINS}
-NAMED = {"load", "int", "bool", "compare", "let", "mut", "set", "store"}
+NAMED = {"call", "load", "int", "bool", "compare", "let", "mut", "set", "store"}
 STATEMENTS = {"let", "mut", "set", "store", "return", "while"}
 
 
@@ -77,8 +78,26 @@ def primitive(c, kinds):
 
 
 class Check:
-    def __init__(self, result):
-        self.result = result
+    def __init__(self, program):
+        spec = program.contract
+        self.result = spec.result.type
+        self.size = spec.size
+        self.imports = {}
+        self.called = set()
+        for other in program.imports:
+            validate_contract(other)
+            require(spec, other.name != spec.name and other.name not in self.imports,
+                    "self import or duplicate component")
+            require(spec, other.name not in {"some", "len", "u32", "sorted", "contains",
+                                             "count", "ordered", "same", "hits"},
+                    "import shadows a primitive")
+            self.imports[other.name] = other
+
+    def call_type(self, c, kind):
+        if array := ARRAY.fullmatch(kind):
+            require(c, self.size is not None, "missing shared size for array argument")
+            return f"[{self.size.name}]{array[2]}"
+        return kind
 
     def expr(self, c, env, mutable, *, tail=False):
         shape(c)
@@ -107,6 +126,13 @@ class Check:
             require(c, left == right or "never" in (left, right), "branch types disagree")
             return label(c, right if left == "never" else left)
         kinds = tuple(self.expr(arg, env, mutable) for arg in c.args)
+        if c.op == "call":
+            require(c, c.value in self.imports, "unresolved component call")
+            spec = self.imports[c.value]
+            self.called.add(c.value)
+            require(c, kinds == tuple(self.call_type(c, p.type) for p in spec.params),
+                    "component argument types disagree")
+            return label(c, self.call_type(c, spec.result.type))
         return label(c, primitive(c, kinds))
 
     def block(self, block, outer, writable, *, pure=False):
@@ -167,5 +193,7 @@ def validate(program: Program):
     if spec.size:
         env[spec.size.name] = "u32"
     env.update((param.name, param.type) for param in spec.params)
-    result = Check(spec.result.type).block(program.body, env, set())
+    checker = Check(program)
+    result = checker.block(program.body, env, set())
+    require(spec, checker.called == checker.imports.keys(), "unused component import")
     require(program.body, result in {spec.result.type, "never"}, "wrong or missing result")

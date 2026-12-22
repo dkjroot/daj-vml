@@ -8,7 +8,7 @@ from admit import begin
 from contract_core import validate as validate_contract
 from executable_core import validate
 from execute import execute
-from impl_logic import Logic, arbitrary, choose, inside
+from impl_logic import Logic, arbitrary, choose, inside, membership_facts
 from spec_logic import Budget, Inconclusive, OPS, Option, bounded, concrete, fixed
 from tree import Diagnostic
 
@@ -44,6 +44,8 @@ class Verifier:
         self.spec = program.contract
         self.budget = Budget(timeout_ms)
         self.n = z3.FreshInt() if self.spec.size else None
+        self.imports = {s.name: s for s in program.imports}
+        self.call_facts = []
         self.inputs = {}
         self.checks = {}
         self.exits = 0
@@ -57,7 +59,7 @@ class Verifier:
                 for name, v in env.items()}
 
     def require(self, state, term, condition, code, message):
-        failure = z3.simplify(z3.And(state.path, z3.Not(condition)))
+        failure = z3.simplify(z3.And(state.path, *self.call_facts, z3.Not(condition)))
         model = None if z3.is_false(failure) else self.budget.query(failure)
         if model is not None:
             # Prefer a short, inspectable induction witness. Shrinking is
@@ -123,6 +125,8 @@ class Verifier:
             self.finish(final, answer)
         if not self.exits:
             raise Inconclusive("no result paths")
+        if self.imports:
+            return  # A conditional proof has no access to implementations.
         try:
             execute(self.program, self.example, fuel=200000)
         except Diagnostic as exc:
@@ -135,18 +139,50 @@ class Verifier:
         for clause in self.spec.post:
             scope = replace(state, env={**self.initial, result: answer})
             holds = self.logic(scope, clause)
-            self.require(state, clause, holds, "POSTCONDITION",
-                         "Result does not follow. At loop exit, facts about changed locals "
-                         "must follow from the invariants and false guard.")
+            message = "Result does not follow."
+            if self.imports:
+                message += " Check every result allowed by the imported contracts."
+            if state.heads:
+                message += " At loop exit rely on the invariants and false guard for changed locals."
+            self.require(state, clause, holds, "POSTCONDITION", message)
             state = state.assume(holds)
 
     def check_index(self, state, c, i):
         self.require(state, c, inside(i, self.n), "BOUNDS",
                      "Show 0 <= index < length on this path.")
 
+    def call(self, state, c):
+        spec = self.imports[c.value]
+        args = {p.name: self.expr(state, arg)
+                for p, arg in zip(spec.params, c.args, strict=True)}
+        if spec.size:
+            args[spec.size.name] = self.n
+        scope = replace(state, env=args)
+        for i, clause in enumerate(spec.pre, 1):
+            holds = self.logic(scope, clause)
+            self.require(state, c, holds, "CALL_PRE",
+                         f"Prove precondition {i} of {spec.name} at this call.")
+            scope = scope.assume(holds)
+
+        # Each application gets an independent result. Never pick a favourite
+        # witness. Only a verified, total callee may discharge this assumption.
+        result, domain = arbitrary(c.type, self.n)
+        scope = scope.put(spec.result.name, result).assume(domain)
+        for clause in spec.post:
+            scope = scope.assume(self.logic(scope, clause, pairs=True))
+            if spec.size:
+                for fact in membership_facts(clause, scope.env, self.n):
+                    scope = scope.assume(fact)
+        # Fresh values and the evaluation guard keep skipped calls from
+        # constraining sibling paths, including short-circuited operands.
+        self.call_facts.append(z3.Implies(state.path, scope.path))
+        return result
+
     def expr(self, state, c):
         self.budget.remaining()
         op, name, args = c.op, c.value, c.args
+        if op == "call":
+            return self.call(state, c)
         if op == "load":
             return state.env[name]
         if op == "int":
@@ -311,10 +347,14 @@ def verify(program, approved, *, timeout_ms=15000):
     try:
         proof.start()
         proof.budget.remaining()
-        report.update(status="verified", exits=proof.exits, replayed=proof.example)
+        if program.imports:
+            report.update(status="conditional", exits=proof.exits, sample=proof.example,
+                          requires=sorted(proof.imports))
+        else:
+            report.update(status="verified", exits=proof.exits, replayed=proof.example)
     except Outstanding as err:
         report["issue"] = err.issue
-        failure = replay_failure(program, err.issue)
+        failure = None if program.imports else replay_failure(program, err.issue)
         if failure:
             report.update(status="failed", execution=failure)
     except Diagnostic as err:

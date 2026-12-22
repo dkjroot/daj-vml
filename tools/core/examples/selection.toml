@@ -1,0 +1,5 @@
+[[component]]
+spec = "sort.spec.daj"
+body = "selection.daj"
+purpose = "Sort integers in nondecreasing order, preserving duplicates."
+gap = "Alternative implementation of the same contract using selection sort."

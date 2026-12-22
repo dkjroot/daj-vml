@@ -27,7 +27,8 @@ class Binding:
 
 
 class Checker:
-    def __init__(self):
+    def __init__(self, imports=()):
+        self.imports = {spec.name: spec for spec in imports}
         self.types: dict[int, str] = {}
         self.scopes: list[dict[str, Binding]] = [{}]
         self.sizes: set[str] = set()
@@ -166,6 +167,8 @@ class Checker:
             return match[2] if match else None
         if node.tag == "call":
             self.check_call(node)
+            if node.value in self.imports:
+                return self.import_type(node, self.imports[node.value].result.type)
             if node.value in {"len", "u32", "count", "hits"}:
                 return "u32"
             if node.value in {"sorted", "contains", "same", "ordered"}:
@@ -317,10 +320,22 @@ class Checker:
         if pattern.value == "some":
             self.fresh(pattern.children[0])
 
+    def import_type(self, node, kind):
+        if kind.startswith("["):
+            if len(self.sizes) != 1:
+                self.fail(node, "an array call needs the caller's shared size")
+            return f"[{next(iter(self.sizes))}]" + kind.split("]")[1]
+        return kind
+
     def check_call(self, node: Node):
         name = node.value
         if name in {"map", "atomic_add", "ok", "err"} or name[:1].isupper():
             self.unsupported(node, f"call {name} is outside the core")
+        if name in self.imports:
+            arity = len(self.imports[name].params)
+            if len(node.children) != arity:
+                self.fail(node, f"{name} takes {arity} arguments")
+            return
         if name not in ARITIES:
             self.fail(node, f"unknown or forbidden call {name}", "NAME")
         if len(node.children) != ARITIES[name]:
@@ -329,6 +344,13 @@ class Checker:
     def call(self, node: Node, expected: str | None, logic: bool) -> str:
         self.check_call(node)
         name, args = node.value, node.children
+        if name in self.imports:
+            if logic:
+                self.unsupported(node, "component calls belong in executable code")
+            spec = self.imports[name]
+            for arg, p in zip(args, spec.params, strict=True):
+                self.expr(arg, self.import_type(node, p.type))
+            return self.import_type(node, spec.result.type)
         if name == "some":
             if expected is not None and not expected.startswith("?"):
                 self.fail(node, f"some does not have type {expected}")
@@ -430,6 +452,6 @@ class Checker:
         return "unit"
 
 
-def check(module: Node) -> dict[int, str]:
+def check(module: Node, *, imports=()) -> dict[int, str]:
     """Check the core's static types and return expression annotations for evaluation."""
-    return Checker().check_module(module)
+    return Checker(imports).check_module(module)

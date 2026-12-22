@@ -8,6 +8,8 @@ tools/tokcost/.cache/
 # Private prompts, model submissions and review sheets
 tools/stage0/.runs/
 tools/core/.runs/
+# Local library bundles include implementation sources
+*.dajlib
 __pycache__/
 .venv/
 

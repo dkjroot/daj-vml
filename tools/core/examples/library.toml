@@ -1,0 +1,42 @@
+# Local Core components. Files are relative to this manifest.
+[[component]]
+spec = "sort.spec.daj"
+body = "sort.daj"
+purpose = "Sort integers in nondecreasing order, preserving duplicates."
+gap = "The initial library has no ordering operation."
+
+[[component]]
+spec = "search.spec.daj"
+body = "search.daj"
+purpose = "Find any matching position in sorted integers."
+gap = "Ordering alone provides no lookup."
+
+[[component]]
+spec = "lower.spec.daj"
+body = "lower.daj"
+purpose = "Find the first position at or above a key, or the length."
+gap = "Any-match lookup cannot locate an insertion boundary."
+
+[[component]]
+spec = "first.spec.daj"
+body = "first.daj"
+purpose = "Find the first matching position in sorted integers."
+gap = "Any-match lookup permits a later duplicate. Check the lower bound."
+
+[[component]]
+spec = "minimum.spec.daj"
+body = "minimum.daj"
+purpose = "Return a smallest element of a nonempty array."
+gap = "Use the first element of the sorted copy."
+
+[[component]]
+spec = "maximum.spec.daj"
+body = "maximum.daj"
+purpose = "Return a greatest element of a nonempty array."
+gap = "The minimum need not be a maximum. Use the last element of the sorted copy."
+
+[[component]]
+spec = "has.spec.daj"
+body = "has.daj"
+purpose = "Test membership without requiring sorted input."
+gap = "Compose sort and first-match lookup, hiding positions from the caller."
