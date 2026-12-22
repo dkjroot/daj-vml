@@ -6,7 +6,8 @@ try sorting an array with duplicates and see what happens if you remove
 a loop invariant. You can also [check which answers a search allows](tools/core/README.md#check-a-contract)
 before writing the search itself. With the optional solver you can
 [ask DAJ to find surprising answers](tools/core/README.md#review-a-specification)
-for you. There's a small Python interpreter and an experimental verifier. There's no DAJ compiler yet.
+for you. You can now [compile binary search to WebAssembly](tools/core/README.md#build-and-run-wasm)
+and try the same file in a browser and on a server.
 
 ## What's in here
 
@@ -18,6 +19,7 @@ for you. There's a small Python interpreter and an experimental verifier. There'
 - [Rename a document](tools/core/README.md#rename-a-document) in a simulated store. Try a helper that clears the body as well, or one that leaves the title changed after an error.
 - [Interrupt a rename](tools/core/README.md#interrupt-a-rename) just before or after commit. Reopen the SQLite store, let someone else edit the document and see what happens when the original request comes back.
 - [Close a busy shop](tools/core/README.md#close-a-busy-shop) with two workers waiting to reply and four orders queued. Try stopping it, then interrupting it, and see what happened to each order.
+- [Open the Wasm workbench](tools/core/README.md#build-and-run-wasm) to compare eight compiled examples with the interpreter. Try a search with duplicates, then switch to First match.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks and blind marking by hand or by a separate model. It keeps both cards so you can [replay the original syntax comparison](tools/stage0/README.md#paired-results).
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
@@ -43,6 +45,8 @@ python3 tools/run_checks.py
 ```
 
 For the optional solver tests, [install Z3](tools/core/README.md#optional-symbolic-checking) and add `--with-proof`.
+For the compiler and browser tests, [install the Wasm dependencies](tools/core/README.md#build-and-run-wasm)
+and use `--with-wasm`. This includes the proof checks.
 
 It prints one line per check and a summary, and exits non-zero if anything failed.
 

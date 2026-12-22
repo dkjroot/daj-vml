@@ -1999,6 +1999,11 @@ See [section 19](#19-hard-problems-and-honest-risks).
 
 ## 13. Toolchain and compilation
 
+The [first working compiler](core.md#first-wasm-compiler) lowers the verified
+pure Core subset directly to baseline Wasm and retains runtime checks.
+The diagram below shows the longer-term design. VIR, optimising rewrites,
+component packaging and GPU emission remain future work.
+
 ```
 .daj source
    │  parse, resolve, type, plane, capability, ownership and guard checks

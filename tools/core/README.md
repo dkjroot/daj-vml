@@ -3,8 +3,9 @@
 The quickest way to see what this does is to run binary search, change
 the input and try it again. Write new code in Rust-style DAJ. We've kept
 the old spelling for replaying the Stage 0 comparison.
-This is a Python reference implementation for part of
-the [Stage 0 language](../stage0/card.md). There is no code generator.
+There's a Python interpreter and a [Wasm compiler](#build-and-run-wasm)
+for the pure Core subset. The [Stage 0 language](../stage0/card.md)
+also describes features the compiler doesn't handle yet.
 
 ## Run it
 
@@ -41,6 +42,110 @@ executable integer intermediate and checks guards before reads. Clause
 arithmetic uses mathematical integers. Division truncates towards zero.
 Only the selected branches run. A return from inside a loop goes straight
 to the postconditions.
+
+## Build and run Wasm
+
+Try this from the repository root with Python 3.11 or later. Reuse your
+project virtual environment if you've already made one. The requirements
+include Z3, Wasmtime and Playwright. The automated browser check uses
+Playwright's bundled Chromium headless shell. The compiler and server
+don't need a browser installed.
+
+Windows (PowerShell)
+
+~~~powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r tools\core\requirements-wasm.txt
+$env:PLAYWRIGHT_SKIP_BROWSER_GC = "1"
+python -m playwright install chromium --only-shell
+python tools\run_checks.py --with-wasm
+~~~
+
+Linux
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r tools/core/requirements-wasm.txt
+PLAYWRIGHT_SKIP_BROWSER_GC=1 python -m playwright install chromium --only-shell
+python tools/run_checks.py --with-wasm
+~~~
+
+On a minimal Linux installation you'll also need Chromium's system
+libraries. Playwright lists missing packages if the shell can't start.
+
+With the environment active, the following commands work on both systems.
+
+~~~text
+python tools/core/daj.py wasm tools/core/examples/search.daj --against tools/core/examples/search.spec.daj --out search.wasm --inputs tools/core/examples/search.json
+python tools/core/wasm_lab.py
+~~~
+
+The first command checks the implementation against your approved
+declaration and runs the compiled bytes in Wasmtime. The example returns
+`{"some": 2}`. The other 2 is at index 1. Either is allowed. Leave out
+`--inputs` to build without an extra run. Use a fresh output filename.
+Keep the JSON build report if you need to reproduce the check. It
+identifies the contract, the full typed graph and the binary separately.
+Different postconditions can produce identical machine instructions.
+
+The second command starts the [workbench](wasm_lab.py). Open
+[localhost](http://127.0.0.1:8099/) in a browser. The page checks that
+the bytes it downloads match the server's SHA-256, runs them locally
+and shows the two Wasm answers alongside the Core interpreter's answer.
+Try `3, 1, 3` with Binary search. All three should refuse it. Switch to
+Insertion sort and you'll get `[1,3,3]`. Choose Download Wasm to keep
+the current module. Ctrl+C stops the server. Use `--port 8100` if 8099
+is busy. The server accepts up to 32 elements for these examples and
+only serves the fixed programs. It doesn't accept uploaded code.
+
+To compile a function that uses other components, supply a verified snapshot.
+
+~~~text
+python tools/core/daj.py register tools/core/examples/library.toml --out demo.dajlib
+python tools/core/daj.py wasm tools/core/examples/has.daj --library demo.dajlib --against tools/core/examples/has.spec.daj --out has.wasm --inputs tools/core/examples/has.json
+~~~
+
+The result is `true`. The compiler links `sort`, `first` and `lower` into
+`has.wasm`. It needs no imports. To use your own build on a web page,
+serve the file and [loader](wasm_loader.js) alongside it.
+
+~~~html
+<script src="wasm_loader.js"></script>
+<script type="module">
+  const bytes = await (await fetch("has.wasm")).arrayBuffer()
+  const has = await loadDaj(bytes)
+  console.log(has.run({xs: [3, 1, 3], key: 3}))
+</script>
+~~~
+
+Use trusted DAJ build output. The [first compiler](../../vision/core.md#first-wasm-compiler)
+handles integer and Boolean values, optional integers, flat arrays,
+loops and linked pure calls. It declines preconditions it can't lower
+exactly. It doesn't compile the validated-data, store or task extensions.
+The execution limit is 4,096 elements per array plus a work budget.
+
+### Wasm checks
+
+[Automated comparisons](test_wasm.py) run 2,423 cases across eight
+programs on the two Wasm engines and Core. Additional cases cover value
+copies, signed arithmetic, short-circuiting, budgets, failed proofs and
+module downloads. These tests run offline. Agreement is evidence about
+the tested executions. We haven't proved the translation correct.
+
+For a separate, optional reading of the [boundary rules](wasm_card.md),
+use the following commands with your local model on port 8011. Choose
+a fresh run name. Replay needs no model.
+
+~~~text
+python tools/core/wasm_read.py local wasm-reading
+python tools/core/wasm_read.py replay wasm-reading
+~~~
+
+The local `local-chat` alias agreed with the key on 14 of 14 independent
+yes/no questions, each in a fresh context. This was an uncalibrated
+development check. The model revision wasn't reported.
 
 ## Run executable Core
 

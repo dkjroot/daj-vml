@@ -27,8 +27,10 @@ CHECKS = [
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-proof", action="store_true", help="require Z3 and run proof tests")
+    parser.add_argument("--with-wasm", action="store_true", help="include proofs, Wasmtime and bundled Chromium")
     checks = CHECKS.copy()
-    if parser.parse_args().with_proof:
+    options = parser.parse_args()
+    if options.with_proof or options.with_wasm:
         checks.append(("specification verifier", [sys.executable, "-m", "unittest", "-q", "test_spec"],
                        TOOLS / "core"))
         checks.append(("implementation verifier", [sys.executable, "-m", "unittest", "-q", "test_impl"],
@@ -46,6 +48,9 @@ def main() -> int:
         checks.append(("structured concurrency", [sys.executable, "-m", "unittest", "-q", "test_tasks"],
                        TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
+                       TOOLS / "core"))
+    if options.with_wasm:
+        checks.append(("Wasm compiler and hosts", [sys.executable, "-m", "unittest", "-q", "test_wasm"],
                        TOOLS / "core"))
     failed = []
     for name, cmd, cwd in checks:

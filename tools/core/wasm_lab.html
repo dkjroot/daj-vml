@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>DAJ · Wasm workbench</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f6ef;color:#192e29;font:16px/1.5 system-ui,sans-serif}
+main,header{max-width:968px;margin:auto;padding:0 28px}
+header,header div,.heading,.meta,.controls{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{height:82px;border-bottom:1px solid #cfd4c9}
+b{font-size:23px;letter-spacing:-1px}
+header div:before{content:"";width:23px;height:23px;transform:skew(-18deg);background:repeating-linear-gradient(90deg,#cb5129 0 5px,transparent 5px 9px)}
+small,label,.meta,code,input,#status,#strip{font:14px/1.5 Consolas,monospace}
+small,label{color:#495e54}
+h1{font-size:clamp(34px,5vw,52px);letter-spacing:-.05em;line-height:1.1;margin:0}
+.heading{margin:42px 0 22px;flex-wrap:wrap}
+select,button,input{font-size:16px;padding:11px 14px;border:1px solid #b3c0b6;border-radius:7px;background:white;color:inherit}
+select,button{cursor:pointer;font-weight:600}
+section{background:#12372f;color:#eff6ee;padding:24px 28px;border-radius:14px}
+form{display:flex;gap:14px;align-items:flex-end}
+label{display:block;color:#b7cdc5}
+label:first-child{flex:1;min-width:0}
+input{display:block;margin-top:6px;width:100%;color:#fff;background:#1e473d;border-color:#517268}
+input[type=number]{width:130px}
+button{padding:12px 25px;background:#ffac70;border:0;color:#222d26}
+button:hover{background:#ffc196}
+#strip{display:flex;gap:7px;flex-wrap:wrap;padding:20px 0;min-height:104px;align-items:center}
+#strip span{border:1px solid #629383;min-width:44px;padding:7px 10px;border-radius:6px;text-align:center;font-size:18px}
+#strip span.hit{background:#ffac70;color:#132f28;border-color:#ffac70}
+#strip i{display:block;font:12px Consolas,monospace;opacity:.75}
+.meta{border-top:1px solid #416356;padding-top:14px;color:#bad5ca;flex-wrap:wrap}
+a{color:inherit;text-underline-offset:4px}
+h2{letter-spacing:-.04em;font-size:24px}
+#status{padding:5px 11px;border-radius:5px;background:#d4ebd9;color:#155636}
+#status.bad{background:#ffe4d7;color:#832606}
+.row{display:grid;grid-template-columns:1fr 1fr 2fr;gap:14px;padding:15px 0;border-top:1px solid #cfd4c9;align-items:baseline}
+code{font-size:16px;font-weight:bold;overflow-wrap:anywhere;text-align:right}
+p{color:#475e53;font-size:15px;margin-bottom:36px}
+[hidden]{display:none}
+@media(max-width:640px){header,main{padding:0 16px}section{padding:17px}form{flex-wrap:wrap}label:first-child{flex-basis:100%}button{flex:1}.row{grid-template-columns:1fr 1fr}.row small{display:none}.controls{gap:7px}.heading{margin-top:26px}h2{font-size:20px}#status{font-size:12px}}
+</style>
+<header><div><b>DAJ</b> <small>/ &nbsp; WASM</small></div><small>127.0.0.1 · Local</small></header>
+<main>
+<div class="heading"><h1>Wasm workbench</h1>
+<select aria-label="Operation" id="op">
+<option value="search">Binary search</option><option value="first">First match</option>
+<option value="lower">Lower bound</option><option value="has">Membership</option>
+<option value="sort">Insertion sort</option><option value="selection">Selection sort</option>
+<option value="minimum">Minimum</option><option value="maximum">Maximum</option>
+</select></div>
+<section>
+<form>
+<label>Array · i32<input id="values" spellcheck="false" autocomplete="off" value="-8, -3, 1, 2, 2, 5, 9, 12, 18"></label>
+<label id="keyField">Key<input id="key" type="number" step="1" value="2"></label>
+<button>Run &nbsp; →</button>
+</form>
+<div id="strip" aria-label="Input values with zero-based indices"></div>
+<div class="meta"><a id="download" download>Download Wasm</a><span id="info"></span></div>
+</section>
+<div class="controls"><h2>Execution results</h2><output id="status" aria-live="polite">Loading</output></div>
+<div class="row">Browser<small>WebAssembly</small><code id="browser"></code></div>
+<div class="row">Server<small>Wasmtime</small><code id="server"></code></div>
+<div class="row">Reference<small>DAJ Core</small><code id="core"></code></div>
+<p id="note"></p>
+</main>
+<script src="/loader.js"></script>
+<script>
+const byId = id => document.getElementById(id);
+const op = byId("op");
+let revision = 0;
+
+async function compare(name, inputs) {
+    const [file, reply] = await Promise.all([
+        fetch("/" + name + ".wasm"),
+        fetch("/compare/" + name, {method:"POST", headers:{"Content-Type":"application/json"},
+                                    body:JSON.stringify(inputs)})
+    ]);
+    if (!file.ok || !reply.ok) throw Error("The local server could not run this example.");
+    const bytes = await file.arrayBuffer();
+    const report = await reply.json();
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    if (Array.from(hash, b => b.toString(16).padStart(2,"0")).join("") !== report.sha256)
+        throw Error("Server and browser received different modules.");
+    const image = await loadDaj(bytes);
+    let browser;
+    try { browser = {result:image.run(inputs)}; }
+    catch (err) { browser = {error:err.message}; }
+    return {...report, browser, bytes:bytes.byteLength};
+}
+
+async function run() {
+    const ticket = ++revision, name = op.value;
+    const keyed = ["search", "lower", "first", "has"].includes(name);
+    byId("keyField").hidden = !keyed;
+    const status = byId("status"), note = byId("note"), strip = byId("strip");
+    strip.replaceChildren();
+    status.className = "";
+    status.textContent = "Running";
+    note.textContent = byId("info").textContent = "";
+    byId("download").href = "/" + name + ".wasm";
+    const rows = ["browser", "server", "core"];
+    for (const id of rows) byId(id).textContent = "—";
+    try {
+        const text = byId("values").value.trim();
+        const parts = text ? text.split(",").map(x => x.trim()) : [];
+        if (parts.length > 32 || parts.some(x => !/^-?[0-9]+$/.test(x)) ||
+            (keyed && !byId("key").value)) throw Error("Enter up to 32 comma-separated integers and fill in the key if shown.");
+        const xs = parts.map(Number);
+        const inputs = {[name === "maximum" ? "values" : "xs"]:xs};
+        if (keyed) inputs.key = Number(byId("key").value);
+        if (xs.concat(keyed ? [inputs.key] : []).some(x => x < -2147483648 || x > 2147483647))
+            throw Error("Use integers from −2147483648 to 2147483647.");
+        const report = await compare(name, inputs);
+        if (ticket !== revision) return;
+        byId("info").textContent = report.bytes.toLocaleString("en") + " bytes · SHA-256 " + report.sha256.slice(0,12);
+        const result = report.browser.result;
+        xs.forEach((v,i) => {
+            const cell = document.createElement("span"), index = document.createElement("i");
+            index.textContent = i;
+            cell.append(String(v), index);
+            if (result?.some === i || (name === "lower" && result === i)) cell.className = "hit";
+            strip.append(cell);
+        });
+        for (const id of rows) byId(id).textContent = report[id].error ?? JSON.stringify(report[id].result);
+        if (!rows.every(id => JSON.stringify(report[id]) === JSON.stringify(report.core)))
+            throw Error("The results disagree.");
+        if (report.core.error === "PRECONDITION") throw Error(xs.length ? "Search needs a sorted array. Try one of the sorts first." : "This operation requires a nonempty array.");
+        if (report.core.error) throw Error(report.core.error);
+        status.textContent = "All three agree";
+        note.textContent = name === "search" ? "Binary search can return any matching index. Choose First match to find the earliest duplicate."
+            : name === "lower" ? "The result is the first index at or above the key, or the array length."
+            : "The browser and server ran identical Wasm bytes. The reference interpreter ran the typed DAJ program.";
+    } catch (error) {
+        if (ticket !== revision) return;
+        status.className = "bad";
+        status.textContent = "Check results";
+        note.textContent = error.message;
+    }
+}
+byId("values").oninput = byId("key").oninput = () => {
+    revision++;
+    byId("strip").replaceChildren();
+    for (const id of ["browser", "server", "core"]) byId(id).textContent = "—";
+    byId("status").className = "";
+    byId("status").textContent = "Run to update";
+};
+op.onchange = run;
+document.querySelector("form").onsubmit = event => { event.preventDefault(); run(); };
+run();
+</script>
+</html>

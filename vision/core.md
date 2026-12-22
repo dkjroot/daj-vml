@@ -1,7 +1,8 @@
 # Core DAJ
 
-This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library)
-and the [validated-data extension](#validated-data-and-checked-failures) for Milestone 5.
+This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library),
+the [domain extensions](#validated-data-and-checked-failures) through
+[bounded task scopes](#bounded-task-scopes) and the [first Wasm compiler](#first-wasm-compiler).
 Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
@@ -853,3 +854,81 @@ The [finite model](../tools/tasks/lifecycle.py) and [threaded tests](../tools/co
 provide separate evidence. Neither is a proof of the Python scheduler.
 Network transport, store access, transaction recovery in workers and
 dependencies between pools remain outside this executable subset.
+
+## First Wasm compiler
+
+The [build command](../tools/core/README.md#build-and-run-wasm) accepts
+Rust-style pure executable Core. The input is an implementation and a
+separately approved declaration. The compiler uses the existing verifier
+including termination, loop invariants, bounds, arithmetic and
+postconditions. With a library, rebuild its proof decisions, reject
+deprecated imports and close every conditional obligation against the
+selected revisions. Only a verified root may proceed. Traverse and
+independently type-check the closed graph again before emission.
+
+The [emitter](../tools/core/wasm_emit.py) translates typed operations to
+structured WebAssembly text. Wasmtime assembles and validates the bytes.
+The [builder](../tools/core/wasm_build.py) requires an import-free module
+and checks a proof sample against Core before returning it. Output creation
+is exclusive. A failed proof, an unsupported lowering or disagreement
+on that sample stops the build. The program never supplies Wasm text.
+
+### Baseline semantics
+
+- Evaluate operands left to right. Use structured branches to skip
+  unselected operands and evaluate a middle comparison operand once.
+  Stores evaluate the new value before the target index. Preserve early
+  returns, nested loops and lexical scope.
+- Represent each scalar by its exact numeric value in an `i64`. Check
+  the DAJ range after arithmetic. Products of two `u32` values fit in
+  unsigned 64 bits. A product with the top bit set fails the signed
+  lower-bound check for `u32`. No narrowed value is visible before
+  checking. Signed division and remainder operate on the wider operands,
+  so `i32` minimum modulo −1 is zero and division by −1 overflows `i32`.
+- Every array access checks its logical index before forming a byte
+  address. Each array binding has its own fixed slot. Initialisation and
+  assignment copy values with `memory.copy`. Snapshot array-valued calls
+  into distinct call-site slots so a second call cannot overwrite the
+  first argument. Static slots rely on an acyclic, synchronous call graph
+  and a fresh instance per invocation. Inputs are immutable in DAJ.
+- Entry and helper preconditions execute in Wasm. Supported predicates
+  include scalar comparisons and chains, Boolean connectives, option
+  presence, array length, indexing and sortedness. Only representable
+  literals and exact conversions are allowed. Reject unsupported
+  mathematical operations, including general precondition arithmetic,
+  instead of approximating them with wrapping instructions. Loop proof
+  annotations and postconditions stay in the verifier and interpreter.
+
+### Module boundary, edition 1
+
+The `daj.abi` custom section holds UTF-8 JSON with version, entry name,
+ordered parameter names and types, result type, capacity, absent-option
+sentinel and trap codes. The module exports `memory`, `run` and `error`.
+The [browser loader](../tools/core/wasm_loader.js) and native host accept
+JSON parameter objects. Validate exact keys, numeric ranges, Boolean
+types, option shapes and equal array lengths before encoding. The hosts
+are trusted to supply stable values and the correct layout.
+
+|Boundary|Representation|
+|---|---|
+|Invocation|First argument is the shared length, zero without arrays. Remaining arguments are the non-array parameters in declaration order. All are `i64`.|
+|Integer, Boolean|Signed or zero extended integer, 0 for false, 1 for true.|
+|Optional integer|−4294967296 for absent, otherwise the payload. This leaves every admitted numeric value distinct from absence.|
+|Array input|Array number j, starting at zero, occupies the first n four-byte little-endian cells from byte offset j × 16384. The host supplies no pointers.|
+|Result|One `i64`. An array result is the byte offset of n cells to copy out before discarding the instance.|
+|Failure|The module traps. Read the integer `error` global for the reason. Zero denotes an unexpected trap. No failed call returns a DAJ value.|
+
+Array length is capped at 4,096 elements and the module has at most 128
+array slots, with fixed memory and no imports. Each run has two million
+work units. Charge one per DAJ function entry and loop head, plus n per
+array copy or sortedness check. This budget constrains execution in both
+hosts. It differs from interpreter fuel and gives no wall-clock guarantee.
+The host limit leaves the verifier's all-length obligations unchanged.
+
+The [tests](../tools/core/test_wasm.py) compare the same binary on both
+hosts with the independent Core interpreter. They check the exact choice
+of duplicate index even when the contract would permit another. Source
+proofs, Wasm structural validation and finite comparisons establish
+different things. We still trust the emitter, assembler, engines and host
+adapters. This milestone makes no performance claim. Domain types,
+capabilities, transactions, scheduling and GPU code are outside this target.

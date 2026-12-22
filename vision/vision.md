@@ -1,6 +1,7 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit and a [small reference implementation](../tools/core/README.md) run today. A production compiler and general verifier remain proposals.
+Status: draft vision, December 2026. The Stage 0 kit, [reference interpreter](../tools/core/README.md)
+and [first Wasm compiler](core.md#first-wasm-compiler) run today. A production compiler and general verifier remain proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -232,7 +233,7 @@ Each phase ends with something measurable. Language work comes first;
 platform work builds on it.
 
 **Stage 0 is ready for a source-only trial.** The [evaluation kit](../tools/stage0/README.md)
-lets us ask a model for DAJ before we have a compiler. Its frozen subset
+lets us examine model-written DAJ independently of compiler coverage. Its frozen subset
 and 40 tasks cover writing and repairing code, writing and reading specs,
 finding weak promises, filling proof gaps, reusing components and describing
 parallel work in code. Its two frozen cards preserve the syntax study.
@@ -253,8 +254,8 @@ repeatability. For a decision about the language, include a different
 model family or a human reader. Compare against the hidden key only after
 recording judgements. If two readings are defensible, clarify the rule,
 add a regression and issue a fresh edition. Preserve the old results.
-Do this again when a compiler exists, especially when the tool and the
-reader disagree. No Stage 0 judgement counts as a successful type check,
+Repeat these checks against the compiler where available, especially
+when the tool and the reader disagree. No Stage 0 judgement counts as a successful type check,
 test or verification.
 
 Audit repeated submissions as well as calibration cases. If an examiner
@@ -357,8 +358,13 @@ below still describe the requirements for a complete release.
    and joins on every scope exit. [Local trials](../tools/core/README.md#scope-trials)
    cover writing and repairing launches. Network I/O, shared stores and
    multi-stage pipelines remain separate work.
-9. **First Wasm compiler.** Run the same verified subset on a server and
-   in a browser. Compare both with the reference interpreter.
+9. **First Wasm compiler. Complete for pure executable Core with restricted
+   preconditions.** The [compiler](core.md#first-wasm-compiler) builds
+   import-free modules from verified Rust-style DAJ. The [workbench](../tools/core/README.md#build-and-run-wasm)
+   runs the same bytes through Wasmtime on a local server and WebAssembly
+   in the browser. The [comparison suite](../tools/core/test_wasm.py)
+   checks eight examples against the interpreter, including both sorts,
+   binary search and linked calls. Compiler correctness remains unproved.
 10. **First GPU execution.** Verify a data-parallel operation and compare
     its CPU and WGSL results under the declared numerical contract.
 

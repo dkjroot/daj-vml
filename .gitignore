@@ -10,6 +10,7 @@ tools/stage0/.runs/
 tools/core/.runs/
 # Local library bundles include implementation sources
 *.dajlib
+*.wasm
 __pycache__/
 .venv/
 

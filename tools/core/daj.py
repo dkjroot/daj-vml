@@ -47,6 +47,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
+    wasm.add_argument("path", type=Path)
+    wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
+    wasm.add_argument("--library", type=Path, help="verified .dajlib snapshot for imports")
+    wasm.add_argument("--out", type=Path, required=True, help="fresh destination for the .wasm file")
+    wasm.add_argument("--inputs", type=Path, help="also execute these JSON inputs using Wasmtime")
+    wasm.add_argument("--timeout-ms", type=int, default=15000)
     tasks = sub.add_parser("tasks", help="check a bounded scope and optionally run a JSON batch")
     tasks.add_argument("path", type=Path)
     tasks.add_argument("--library", type=Path, required=True)
@@ -113,6 +120,9 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "wasm":
+            from wasm_build import command
+            return command(args)
         if args.command in {"tasks", "worker-demo"}:
             import z3
             from spec_logic import Inconclusive
@@ -236,9 +246,12 @@ def main(argv=None):
         print(json.dumps(issue), file=sys.stderr)
         return 2 if exc.code in ("UNSUPPORTED", "LIMIT", "FUEL", "UNKNOWN", "DOMAIN") else 1
     except FileExistsError:
-        print("Output already exists. Choose a fresh library filename.", file=sys.stderr)
+        print("Output already exists. Choose a fresh filename.", file=sys.stderr)
         return 2
     except ModuleNotFoundError as exc:
+        if exc.name == "wasmtime":
+            print("Install tools/core/requirements-wasm.txt to build Wasm.", file=sys.stderr)
+            return 2
         if exc.name != "z3":
             raise
         print("Install tools/core/requirements-proof.txt to enable proof and library commands.", file=sys.stderr)

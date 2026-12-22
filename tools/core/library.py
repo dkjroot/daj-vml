@@ -180,12 +180,16 @@ class Library:
         return sorted(matches, key=lambda m: (bool(m["replacement"]), m["status"] != "compatible", m["name"]))
 
     def prove(self, module, approved, *, timeout_ms=15000):
+        return self.link(module, approved, timeout_ms=timeout_ms)[2]
+
+    def link(self, module, approved, *, timeout_ms=15000):
+        """Return the exact program, immutable link environment and proof report together."""
         program = resolve(module, self._programs)
         require_current(program, self._records)
         report = _linked_proof(program, approved, self._programs, timeout_ms=timeout_ms)
         report.update(snapshot=self.snapshot,
                       imports={s.name: self._records[s.name]["revision"] for s in program.imports})
-        return report
+        return program, self._programs, report
 
     def run(self, name, inputs, *, fuel=10000):
         if name not in self._programs:

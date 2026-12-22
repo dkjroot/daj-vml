@@ -1,0 +1,4 @@
+# Assembly, validation, native host and the browser differential tests.
+-r requirements-proof.txt
+wasmtime==51.0.0
+playwright==1.66.1
