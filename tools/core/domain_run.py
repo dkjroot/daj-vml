@@ -101,6 +101,8 @@ class Machine:
             result = self.eval(fn.body, inputs)
         except Propagate as error:
             result = {"err": error.args[0]}
+        if fn.atomic and "!" in fn.kind and "err" in result:
+            self.state = self.entry
         self.finish(fn, inputs, result)
         self.model, self.entry, self.frame = parent
         return result

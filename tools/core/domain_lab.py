@@ -81,6 +81,20 @@ class Exercise:
     check: Callable
     unit: str
     faults: dict
+    earlier_cards: tuple = ()
+
+    def tasks(self):
+        local = self.review()
+        return [name for name in Catalogue.sources(self.manifest)[1] if name in local]
+
+    def review(self):
+        return tomllib.loads(read(self.manifest))["review"]
+
+    def assemble(self, accepted, review):
+        declarations, sources, decisions = Catalogue.sources(self.manifest)
+        if set(accepted) != set(self.tasks()) or set(review) != set(self.review()):
+            raise ValueError("expected exactly the new operations and local review entries")
+        return Catalogue(declarations, {**sources, **accepted}, {**decisions, **review})
 
 
 SHOP = Exercise(MANIFEST, CARD, READINGS, REVIEW_RULES, MUTATIONS, check_orders, "orders",
@@ -93,6 +107,15 @@ def documents():
     return Exercise(docs.MANIFEST, card, docs.READINGS, docs.REVIEW_RULES, docs.MUTATIONS,
                     docs.check_transitions, "transitions",
                     dict(current="CAPABILITY", retitle="FRAME", rename="POSTCONDITION"))
+
+
+def transactions():
+    import transaction_lab as tx
+    card = documents().card + "\n" + read(HERE / "transaction_card.md")
+    revised = card + "\n" + read(HERE / "transaction_layout.md")
+    return Exercise(tx.MANIFEST, revised, tx.READINGS, tx.REVIEW_RULES, tx.MUTATIONS,
+                    tx.check_transactions, "transaction scenarios",
+                    dict(rename_once="ATOMIC", erase_once="POSTCONDITION"), (card,))
 
 
 def evaluate(name, body, required, exercise=SHOP):
@@ -129,7 +152,8 @@ def replay(name, exercise=SHOP):
     lib, _ = baseline(exercise)
     folder = HERE / ".runs" / label(name)
     plan = json.loads(read(folder / "plan.json"))
-    if plan["rules"] != digest(exercise.card) or plan["tasks"] != list(lib.raw):
+    cards = (exercise.card, *exercise.earlier_cards)
+    if plan["rules"] not in {digest(card) for card in cards} or plan["tasks"] != exercise.tasks():
         raise ValueError("different rules or task list")
     accepted = {}
     for operation in plan["tasks"]:
@@ -145,26 +169,27 @@ def replay(name, exercise=SHOP):
             if report["status"] == "verified":
                 accepted[operation] = lib.raw[operation][0], text
                 break
-    if len(accepted) == len(lib.raw):
-        review = tomllib.loads(read(exercise.manifest))["review"]
+    if len(accepted) == len(plan["tasks"]):
+        review = exercise.review()
         if (folder / "review" / "result.json").exists():
             if json.loads(read(folder / "review" / "result.json"))["status"] == "complete":
                 review = json.loads(read(folder / "review" / "response.json"))["text"]
                 review = json.loads(review, object_pairs_hook=distinct)
-        combined = Catalogue(read(exercise.manifest.parent / "types.daj"), accepted, review)
+        combined = exercise.assemble(accepted, review)
         print(f"Combined replay passed on {exercise.check(combined)} {exercise.unit}.")
-    print(f"Reproduced decisions. {len(accepted)} of {len(lib.raw)} functions verified.")
+    print(f"Reproduced decisions. {len(accepted)} of {len(plan['tasks'])} functions verified.")
 
 
 def trial(args, exercise=SHOP):
     lib, cases = baseline(exercise)
-    types = read(exercise.manifest.parent / "types.daj")
+    types, _, _ = Catalogue.sources(exercise.manifest)
+    tasks = exercise.tasks()
     if args.generate:
         cases = {}
     folder = HERE / ".runs" / label(args.name)
     folder.mkdir(parents=True, exist_ok=False)
     save(folder / "plan.json", dict(setup=args.setup, model=args.model, snapshot=lib.snapshot,
-         rules=digest(exercise.card), tasks=list(lib.raw), repairs=list(cases), rounds=2, readings=len(exercise.readings)))
+         rules=digest(exercise.card), tasks=tasks, repairs=list(cases), rounds=2, readings=len(exercise.readings)))
 
     def ask(key, prompt):
         path = folder / key
@@ -184,7 +209,8 @@ def trial(args, exercise=SHOP):
             "Do not generate code for this question.\n" + case)
     print("Independent readings recorded.", flush=True)
     accepted = {}
-    for name, (spec, _) in lib.raw.items():
+    for name in tasks:
+        spec, _ = lib.raw[name]
         required = lib.records[name]["imports"]
         headers = "\n".join(lib.raw[k][0] for k in sorted(required))
         task = ("Implement the approved function. Use every supplied helper.\n"
@@ -204,14 +230,13 @@ def trial(args, exercise=SHOP):
                 accepted[name] = (spec, body)
                 break
             previous = body, report
-    if len(accepted) == len(lib.raw):
-        decisions = tomllib.loads(read(exercise.manifest))["review"]
-        combined = Catalogue(types, accepted, decisions)
+    if len(accepted) == len(tasks):
+        combined = exercise.assemble(accepted, exercise.review())
         summary = dict(snapshot=combined.snapshot, **{exercise.unit: exercise.check(combined)})
         save(folder / "combined.json", summary)
         print("All submitted functions verified together.", summary[exercise.unit], exercise.unit, "passed.", flush=True)
         prompt = ("Act as a local library reviewer. Return only a JSON object for the following synthetic "
-                  "submission. Percent already belongs to the core. For each other declared type, capability and function "
+                  "submission. Percent already belongs to the core. For each new type, capability and function "
                   "use its name as the key. The value must contain decision (private or candidate) and reason "
                   "(a nonempty string). For functions also include parts (a nonempty assessment of smaller "
                   "reusable pieces). No publication.\n" + read(SHARED) + types
@@ -221,7 +246,7 @@ def trial(args, exercise=SHOP):
             review = json.loads(answer, object_pairs_hook=distinct)
             if not isinstance(review, dict):
                 raise ValueError("missing review")
-            reviewed = Catalogue(types, accepted, review)
+            reviewed = exercise.assemble(accepted, review)
         except ValueError as error:
             assessment = dict(status="rejected", reason=str(error))
         else:
@@ -234,7 +259,9 @@ def trial(args, exercise=SHOP):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--documents", action="store_true", help="use the document store instead of the shop")
+    examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--documents", action="store_true", help="use the document store instead of the shop")
+    examples.add_argument("--transactions", action="store_true", help="exercise atomic requests and recovery")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("baseline")
     sub.add_parser("replay").add_argument("name", type=label)
@@ -245,7 +272,7 @@ if __name__ == "__main__":
     local.add_argument("--setup", required=True)
     local.add_argument("--generate", action="store_true", help="start all cases from declarations alone")
     options = parser.parse_args()
-    exercise = documents() if options.documents else SHOP
+    exercise = transactions() if options.transactions else documents() if options.documents else SHOP
     if options.action == "local":
         trial(options, exercise)
     elif options.action == "replay":

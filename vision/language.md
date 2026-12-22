@@ -330,8 +330,10 @@ experiments only. A released grammar accepts one spelling per construct.
 |Requirements on the compiler|`@host`, `@device`, `@shared` (plane), `@par` (must parallelise), `@notrap`|
 
 These property annotations are **proposed release requirements**.
-The reference interpreter, Core implementation verifier and frozen
-Stage 0 grammar do not implement them. Put required properties on a
+The domain catalogue checks [guarantees](core.md#validated-data-and-checked-failures)
+and a [single-store subset](core.md#single-store-transactions) of atomicity,
+transactions and idempotence. The frozen Stage 0 grammar and the array
+verifier retain their earlier scope. Put required properties on a
 spec and check each implementation against them. The interface also
 reports properties established without a source annotation. Keep the
 source short when a property follows from the signature.
@@ -1386,6 +1388,11 @@ one order") is a postcondition.
 
 ### 9.3 Atomic blocks
 
+The [working example](../tools/core/examples/transactions/rename_once.daj)
+uses one outer block. Its host handles protocol outcomes separately
+from the DAJ result for a fresh call. The following rules also cover
+future nested blocks and calls from DAJ clients.
+
 `@atomic(db)` on an operation is a promise to callers. The whole
 observable transition takes effect at one point between invocation and
 definitive completion. An unknown reply leaves the decision open to
@@ -1543,6 +1550,11 @@ test "a dropped broker reply is not resubmitted" {
   reports.
 
 ### 9.7 Transactional modules
+
+In the [reference implementation](core.md#single-store-transactions),
+`@transactional spec Docs` binds an existing model to the supplied
+provider. The interpreter owns the handle. The interfaces below also
+describe the obligations of future user-defined providers.
 
 Every `@transactional` module or capability must implement the same
 protocol. The domain defines its concrete state, receipt and closed

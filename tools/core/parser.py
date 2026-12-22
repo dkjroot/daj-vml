@@ -30,10 +30,12 @@ def lex(source, *, domain=False):
     for number, line in enumerate(lines, 1):
         i = 0
         while i < len(line):
-            if domain and line.startswith("@guaranteed", i) and re.match(r"@guaranteed\b", line[i:]):
-                tokens.append(Token("@guaranteed", At(number, i + 1)))
-                i += len("@guaranteed")
-                continue
+            if domain and line[i] == "@":
+                annotation = re.match(r"@(guaranteed|atomic|idempotent|transactional)\b", line[i:])
+                if annotation:
+                    tokens.append(Token(annotation[0], At(number, i + 1)))
+                    i += len(annotation[0])
+                    continue
             match = TOKEN.match(line, i)
             at = At(number, i + 1)
             if not match:
@@ -177,12 +179,21 @@ class Parser:
 
     def function(self):
         at = self.token.at
-        guaranteed = self.domain and self.accept("@guaranteed")
+        parts = []
+        while self.domain and self.text in {"@guaranteed", "@atomic", "@idempotent"}:
+            start = self.take()
+            tag = start.text[1:]
+            if any(p.tag == tag for p in parts):
+                self.error(f"duplicate {start.text}")
+            argument = ""
+            if tag != "guaranteed" and self.accept("("):
+                argument = self.name()
+                self.need(")")
+            parts.append(Node(tag, start.at, argument))
         kernel = self.accept("kernel")
         if self.rust and not kernel:
             self.need("fn")
         name = self.name()
-        parts = [Node("guaranteed", at)] if guaranteed else []
         if self.accept("["):
             parts.append(Node("size", self.token.at, self.name()))
             self.need("]")
@@ -209,6 +220,9 @@ class Parser:
                 parts.append(Node("changes", start.at, "", tuple(targets)))
             while self.text == clause:
                 parts.append(self.clause())
+        if self.domain and self.text == "atomic" and self.tokens[self.i + 1].text == "&":
+            self.error("missing function braces. After the last clause write { atomic &store { ... } } "
+                       "using the name of your store parameter")
         if self.text == "{":
             parts.append(self.block())
         return Node("kernel" if kernel else "fn", at, name, tuple(parts))
@@ -381,6 +395,10 @@ class Parser:
 
     def atom(self):
         start = self.token
+        if self.domain and self.text == "atomic" and self.tokens[self.i + 1].text == "&":
+            self.take()
+            self.need("&")
+            return Node("atomic_block", start.at, self.name(), (self.block(),))
         if self.domain and self.accept("valid"):
             self.need("[")
             kind = self.typename()
@@ -437,8 +455,13 @@ def parse(source, style="rust", *, fragment="module", domain=False):
             root = p.module()
         elif fragment == "types" and domain:
             declarations = []
-            while p.text in {"type", "cap"}:
-                declarations.append(p.capability() if p.text == "cap" else p.declaration())
+            while p.text in {"type", "cap", "@transactional"}:
+                if p.text == "@transactional":
+                    marker = p.take()
+                    p.need("spec")
+                    declarations.append(Node("provider", marker.at, p.typename()))
+                else:
+                    declarations.append(p.capability() if p.text == "cap" else p.declaration())
             root = Node("types", p.token.at, "", tuple(declarations))
         elif fragment == "block":
             root = p.block()

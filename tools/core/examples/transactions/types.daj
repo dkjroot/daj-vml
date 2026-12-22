@@ -1,0 +1,2 @@
+@transactional spec Docs
+type RequestId = u64 valid it > 0

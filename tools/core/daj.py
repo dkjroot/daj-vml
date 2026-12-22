@@ -47,6 +47,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    tx = sub.add_parser("interrupted-rename", help="reopen a temporary transaction store and retry a rename")
+    tx.add_argument("--at", choices=("before_commit", "after_commit"), default="after_commit")
     domain = sub.add_parser("domain", help="verify validated types, checked results and simulated store operations")
     domain.add_argument("path", type=Path)
     mode = domain.add_mutually_exclusive_group()
@@ -106,6 +108,16 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "interrupted-rename":
+            import sqlite3
+            import z3
+            from spec_logic import Inconclusive
+            from transaction_lab import demo
+            try:
+                return demo(args.at)
+            except (sqlite3.Error, Inconclusive, z3.Z3Exception) as exc:
+                print(f"Transaction demonstration incomplete ({type(exc).__name__}).", file=sys.stderr)
+                return 2
         if args.command == "domain":
             from domain_library import command
             return command(args)

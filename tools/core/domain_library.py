@@ -34,10 +34,17 @@ def shape(fn):
     return tuple(t for _, t in fn.params), fn.kind.split("!")[0]
 
 
+def key_position(fn):
+    return list(dict(fn.params)).index(fn.idempotent) if fn.idempotent else None
+
+
 def compare(types, wanted, candidate, timeout_ms):
     """Prove a positional call, including the success injection into a checked result."""
     if shape(wanted) != shape(candidate):
         return dict(status="different types")
+    if (bool(wanted.atomic) != bool(candidate.atomic) or key_position(wanted) != key_position(candidate)
+            or (wanted.idempotent == "" and candidate.idempotent != "")):
+        return dict(status="incompatible", gap="operation properties")
     errors = set(variants(types, candidate.kind)) - set(variants(types, wanted.kind))
     if errors:
         return dict(status="incompatible", extra_errors=sorted(errors))
@@ -99,6 +106,17 @@ class Catalogue:
             nodes = parse(source, fragment="types", domain=True).children
             lines = source.splitlines()
             for index, node in enumerate(nodes):
+                if node.tag == "provider":
+                    model = self.types.get(node.value)
+                    require(node, model and model.size and not model.transactional,
+                            "@transactional spec needs one existing store model", "ATOMIC")
+                    require(node, model.fields[0][0] not in {"audit", "receipts"},
+                            "audit and receipts belong to the transaction provider", "ATOMIC")
+                    record = self.records[node.value]
+                    self.types[node.value] = replace(model, transactional=True)
+                    record.update(transactional=True, spec=record["spec"] + "\n@transactional spec " + node.value,
+                                  revision=digest([revision(self.types[node.value]), record["imports"]]))
+                    continue
                 t = typed_domain(node, self.types)
                 review = dict(decision="core") if shared else review_entry(t.name, decisions.get(t.name))
                 Proof(self.types, timeout_ms).check_type(t)
@@ -183,13 +201,17 @@ class Catalogue:
                     raise Diagnostic("UNKNOWN", fn.at, f"unresolved overlap between {name} and {other}")
         self.snapshot = digest({k: [r["revision"], r["review"]] for k, r in self.records.items()})
 
-    @classmethod
-    def load(cls, path, *, override=None, timeout_ms=5000):
+    @staticmethod
+    def sources(path, *, base=False):
         data = tomllib.loads(read(path))
+        parent = data.pop("base", None) if not base else None
         if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
                 or not isinstance(data["component"], list)):
             raise ValueError("expected types, review and component entries")
-        sources = {}
+        types, sources, reviews = Catalogue.sources(path.parent / parent, base=True) if parent else ("", {}, {})
+        if reviews.keys() & data["review"].keys():
+            raise ValueError("local decisions cannot override a base review")
+        reviews.update(data["review"])
         for row in data["component"]:
             if set(row) != {"spec", "body"}:
                 raise ValueError("expected spec and body")
@@ -197,14 +219,20 @@ class Catalogue:
             node = function(spec)
             require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
             sources[node.value] = spec, read(path.parent / row["body"])
+        return types + read(path.parent / data["types"]) + "\n", sources, reviews
+
+    @classmethod
+    def load(cls, path, *, override=None, timeout_ms=5000):
+        declarations, sources, reviews = cls.sources(path)
         if override:
             name, body = override
             sources[name] = sources[name][0], body
-        return cls(read(path.parent / data["types"]), sources, data["review"], timeout_ms=timeout_ms)
+        return cls(declarations, sources, reviews, timeout_ms=timeout_ms)
 
     def run(self, name, inputs):
         machine = Machine(self.types, self.functions)
         fn = self.functions[name]
+        require(fn, not fn.atomic, "invoke a transaction through the store protocol", "ATOMIC")
         result = machine.run(fn, inputs)
         if fn.loan:
             return dict(result=result, state={fn.loan[0]: machine.state})

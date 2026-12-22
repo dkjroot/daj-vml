@@ -28,6 +28,7 @@ class Domain:
     errors: tuple = ()
     rule: Expr | None = None
     size: int = 0  # Nonzero only for a simulated capability with one table.
+    transactional: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class Function:
     at: At = field(compare=False)
     body: Expr | None = None
     changes: tuple = ()
+    atomic: str = ""
+    idempotent: str | None = None  # None absent, empty for a pure transformation.
 
     @property
     def loan(self):
@@ -149,6 +152,10 @@ class Checker:
         params, pre, post = [], [], []
         changes = ()
         result = body = None
+        annotations = {p.tag: p.value for p in fn.children if p.tag in {"atomic", "idempotent", "guaranteed"}}
+        atomic = ""
+        key = annotations.get("idempotent")
+        effects = set()
         for p in fn.children:
             if p.tag == "param":
                 kind = p.children[0].value
@@ -163,29 +170,73 @@ class Checker:
                 params.append((p.value, kind))
             elif p.tag == "result":
                 self.params = dict(params)
+                if "atomic" in annotations:
+                    require(p, self.loan and not self.loan[1].startswith("&read ")
+                            and annotations["atomic"] in {"", self.loan[0]}
+                            and self.types[type_name(self.loan[1])].transactional,
+                            "@atomic needs the exclusive loan of a @transactional store", "ATOMIC")
+                    atomic = self.loan[0]
+                if key:
+                    identity = self.types.get(self.params.get(key))
+                    require(p, atomic and identity and identity.base == "u64",
+                            "keyed @idempotent needs @atomic and a nominal u64 request parameter", "IDEMPOTENT")
                 result, self.output = p.value, p.children[0].value
                 check_kind(p, self.output, self.types, result=True)
+                if key == "":
+                    require(p, not self.loan and len(params) == 1 and params[0][1] == self.output,
+                            "plain @idempotent requires a pure T to T function", "IDEMPOTENT")
                 bind(env, p, result, None)
             elif p.tag == "pre":
                 pre.append(self.expr(p.children[0], env, "bool", logic=True))
             elif p.tag == "changes":
-                changes = tuple(self.cell(c, env, writing=True) for c in p.children)
+                cells = []
+                for c in p.children:
+                    if atomic and c.tag in {"get", "index"} and self.protocol_target(c, atomic, key):
+                        require(c, c.tag not in effects, "duplicate protocol target", "FRAME")
+                        effects.add(c.tag)
+                    else:
+                        cells.append(self.cell(c, env, writing=True))
+                changes = tuple(cells)
                 require(p, len(set(changes)) == len(changes), "duplicate changes target", "FRAME")
             elif p.tag == "post":
                 self.in_post = True
                 post.append(self.expr(p.children[0], {**env, result: self.output}, "bool", logic=True))
                 self.in_post = False
             elif p.tag == "block":
+                if atomic:
+                    require(p, len(p.children) == 1 and p.children[0].tag == "tail"
+                            and p.children[0].children[0].tag == "atomic_block"
+                            and p.children[0].children[0].value == atomic,
+                            f"put the entire operation inside atomic &{atomic} {{ ... }}", "ATOMIC")
+                    # Lower the outer block to the protocol on Function, with only
+                    # its isolated body available to the transition verifier.
+                    p = p.children[0].children[0].children[0]
                 body = self.expr(p, env, self.output)
-            elif p.tag != "guaranteed":
+            elif p.tag not in annotations:
                 raise Diagnostic("UNSUPPORTED", p.at, f"{p.tag} outside the domain subset")
         require(fn, post, "missing postcondition")
-        require(fn, "!" not in self.output or fn.children[0].tag != "guaranteed",
-                "@guaranteed cannot declare checked failures", "GUARANTEE")
-        return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at, body, changes)
+        if atomic:
+            required = f"{atomic}.audit" + (f", {atomic}.receipts[{key}]" if key else "")
+            require(fn, effects == ({"get", "index"} if key else {"get"}),
+                    f"include {required} in changes", "FRAME")
+        require(fn, "guaranteed" not in annotations or ("!" not in self.output and not atomic),
+                "@guaranteed cannot declare checked failures or a fallible store protocol", "GUARANTEE")
+        return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
+                        body, changes, atomic, key)
+
+    @staticmethod
+    def protocol_target(node, store, key):
+        field = node
+        if node.tag == "index":
+            field, index = node.children
+            if not key or index.tag != "name" or index.value != key:
+                return False
+        return (field.tag == "get" and field.value == ("audit" if node.tag == "get" else "receipts")
+                and field.children[0].tag == "name" and field.children[0].value == store)
 
     def expr(self, node, env, expected=None, *, logic=False):
         tag, name, args = node.tag, node.value, node.children
+        require(node, tag != "atomic_block", "only one outer atomic block is supported", "ATOMIC")
 
         def read(n, want=None):
             return self.expr(n, env, want, logic=logic)
@@ -359,6 +410,7 @@ class Checker:
         if tag == "call":
             fn = self.functions.get(name)
             require(node, fn is not None, f"unknown component {name}", "LINK")
+            require(node, not fn.atomic, "a transaction entry point cannot be called as a helper", "ATOMIC")
             require(node, len(args) == len(fn.params), f"wrong argument count for {name}")
             self.calls.add(name)
             actual = []

@@ -1,0 +1,22 @@
+@atomic(db)
+@idempotent(request)
+fn erase_once(db: &Docs, request: RequestId, id: DocId, seen: u32) -> r: u32 ! RenameError
+  changes db.docs[u32(id)].body, db.docs[u32(id)].version, db.audit, db.receipts[request]
+  post r is err(stale) == (seen != old(db.docs[u32(id)].version))
+  post r is err(overflow) == (seen == old(db.docs[u32(id)].version) and seen == 4294967295)
+  post r is err(stale) or r is err(overflow) => db.docs[u32(id)].body == old(db.docs[u32(id)].body) and db.docs[u32(id)].version == old(db.docs[u32(id)].version)
+  post r is ok(v) => v == old(db.docs[u32(id)].version) + 1
+  post r is ok(v) => db.docs[u32(id)].version == v and db.docs[u32(id)].body == 0
+{
+  atomic &db {
+    let version = current(&read db, id);
+    if version != seen {
+      err(stale)
+    } else {
+      db.docs[u32(id)].body = 0;
+      let next = try successor(version);
+      db.docs[u32(id)].version = next;
+      ok(next)
+    }
+  }
+}

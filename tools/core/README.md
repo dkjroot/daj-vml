@@ -388,6 +388,105 @@ Both local reviews covered ten entries. Both nominated `successor` and
 its `Limit` error set, with no private dependencies. All source and
 decisions stayed local.
 
+## Interrupt a rename
+
+What happens if the database saves your edit and the application never
+gets the reply? Try it both ways. [Install the solver](#optional-symbolic-checking)
+first. These commands run from the repository root and use Python's
+`sqlite3` module. Each creates a temporary database, closes and reopens
+it, and removes it when the example finishes.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv/Scripts/python.exe tools/core/daj.py interrupted-rename --at before_commit
+.venv/Scripts/python.exe tools/core/daj.py interrupted-rename --at after_commit
+.venv/Scripts/python.exe tools/core/daj.py domain tools/core/examples/transactions/transactions.toml --show rename_once
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py interrupted-rename --at before_commit
+.venv/bin/python tools/core/daj.py interrupted-rename --at after_commit
+.venv/bin/python tools/core/daj.py domain tools/core/examples/transactions/transactions.toml --show rename_once
+~~~
+
+Alice sends request 101 to rename the middle document at version 7.
+She gets `outcome_unknown` and a transaction ID in both runs. The
+example shows the store at the interruption for our benefit. Alice has
+to resolve the ID to find out what happened.
+
+|When the client disappears|After reopening|After recovery|How Alice gets version 8|
+|---|---|---|---|
+|Before commit|Pending, no change|Aborted|A fresh attempt with the same request and a new transaction ID|
+|After commit|Committed, one audit entry|Still committed|The original receipt|
+
+Bob changes the title again, taking the document to version 9.
+Now look at `replay` and `final` in the output. Alice gets her original
+version 8 answer. The title is still Bob's, the body is still 420 and
+there are two audit entries, one per edit. A new request based on
+version 7 would get `stale`. Reusing Alice's key with a different title
+would get `key_mismatch`.
+
+The [transactional rename](examples/transactions/rename_once.daj)
+uses the [existing rename](examples/documents/rename.daj). Its
+`atomic &db` block gives that function a private copy to work on.
+The [second operation](examples/transactions/erase_once.daj) deliberately
+clears the body before checking for version overflow. On overflow the
+original body survives. The [provider](transaction.py) handles the audit
+and receipts for both operations. Its Python interface is the only way
+to invoke a transaction in this subset. The ordinary `domain --run`
+command refuses to bypass it.
+
+The verifier checks each fresh DAJ operation for every admitted input.
+Its report identifies the dependency on the [store protocol](../../vision/core.md#single-store-transactions).
+The local checks also run two connections against the same database
+and stop a disposable child process during an audit insert and just
+after commit. The demo itself simulates the lost client. It never stops
+your database server or edits any of your documents.
+
+### Transaction trials
+
+With the virtual environment active, use these commands on Windows or
+Linux. The baseline and saved-answer replay work offline. The two local
+runs need a trusted chat server on port 8011 and fresh names.
+
+~~~text
+python tools/core/domain_lab.py --transactions baseline
+python tools/core/domain_lab.py --transactions local tx-write --generate --setup "local revision and settings"
+python tools/core/domain_lab.py --transactions local tx-repair --setup "local revision and settings"
+python tools/core/domain_lab.py --transactions replay tx-write
+~~~
+
+The two tasks are `rename_once` and `erase_once`. The [controls](transaction_lab.py)
+reject an atomic block targeting the wrong store and a reversed version
+test. The independent checks cover 384 combinations of operation, row,
+stored version, expected version and interruption, plus the two restart
+examples. Each task gets the fixed declaration and required helper
+interfaces. The model gets one further attempt after a diagnostic.
+
+|Local development run|First attempts verified|After one permitted retry|Combined scenarios|
+|---|---|---|---|
+|Generate, original transaction card|0/2|0/2|No complete program|
+|Repair, original transaction card|2/2|2/2|386/386|
+|Generate, clarified layout|1/2|2/2|386/386|
+
+All four attempts in the first run left out the outer function braces.
+The parser said it expected another function. We kept the [original
+rules](transaction_card.md), added a [layout example](transaction_layout.md)
+and made that diagnostic explain the missing braces. In the separate
+follow-up, the model fixed a loan error in the rename on its second
+attempt. No one edited the generated code. Offline replay reproduced
+all three runs, including the failures.
+
+All runs used the local `local-chat` alias at temperature zero with a
+4,096 token output limit. Each run included ten independent questions
+in fresh contexts on the same endpoint. The yes/no answers agreed with
+the intended rules. These are small development exercises with an
+unconfirmed model revision. Both completed reviews nominated `RequestId`
+for local reuse and kept the operations private. Nothing was published.
+
 ## Verify an implementation
 
 [Install the solver](#optional-symbolic-checking) first. Run these from

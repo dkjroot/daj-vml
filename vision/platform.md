@@ -254,6 +254,13 @@ success.
 
 ### 5.2 Atomic actions
 
+The [SQLite exercise](../tools/core/README.md#interrupt-a-rename)
+implements the [single-store protocol](core.md#single-store-transactions).
+It validates the generation of the whole store, so two independent row
+updates can conflict. The resulting conservative conflicts are acceptable
+for this experiment. Finer validation must still cover every read used
+to make a decision.
+
 An action that changes durable state requires [`@atomic`](language.md#93-atomic-blocks)
 by default. Its implementation can use an `atomic` block over one
 [`@transactional` store](language.md#97-transactional-modules).
@@ -319,6 +326,15 @@ Reusing the old key for another title fails. If the retention period
 has ended, the client must reconcile the request before starting a
 fresh one. Releasing protected data still requires [current
 authorisation](#7-access-rules).
+
+The first provider retains request bindings and decisions for the
+store's lifetime. It records a terminal application rejection in the
+retry metadata so a stale request cannot become a successful one later.
+The protected documents and audit stay unchanged on rejection.
+Cancellation and a rejected commit attempt have no terminal application
+answer. A new attempt with the same payload may proceed after resolution.
+This policy needs a retention and reconciliation design before supporting
+expiry or migration.
 
 ### 6.2 Outcome unknown is an outcome
 

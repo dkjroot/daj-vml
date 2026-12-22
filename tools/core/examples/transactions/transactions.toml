@@ -1,0 +1,15 @@
+base = "../documents/documents.toml"
+types = "types.daj"
+
+[review]
+RequestId = { decision = "candidate", reason = "Positive 64-bit identifiers also suit sequence-based job submissions. They carry no account or document data." }
+rename_once = { decision = "private", reason = "The document service's version and retry policy.", parts = "Reuse rename and the store's checked receipt protocol." }
+erase_once = { decision = "private", reason = "Clearing the body is specific to this document format.", parts = "Reuse current, successor and the same store protocol." }
+
+[[component]]
+spec = "rename_once.spec.daj"
+body = "rename_once.daj"
+
+[[component]]
+spec = "erase_once.spec.daj"
+body = "erase_once.daj"

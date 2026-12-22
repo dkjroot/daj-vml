@@ -30,6 +30,12 @@ def fit(value, kind):
     return z3.And(low <= value, value <= high)
 
 
+def equal_value(left, right):
+    if isinstance(left, dict):
+        return z3.And(*(equal_value(left[k], right[k]) for k in left))
+    return left == right
+
+
 class Proof:
     def __init__(self, types, timeout_ms):
         self.types = types
@@ -185,10 +191,24 @@ class Proof:
         self.state = self.entry
 
     def finish(self, guard, result):
+        staged = self.state
+        if self.fn.atomic and isinstance(result, Result):
+            self.state = choose(result.tag == 0, staged, self.entry)
         env = {**self.inputs, self.fn.result: result}
         for term in self.fn.post:
             claim = self.expr(term, env, guard, True)
             self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
+        self.state = staged
+
+    def repeat(self, first):
+        """Unkeyed, pure idempotence also requires closure under the precondition."""
+        fn = self.fn
+        again = {fn.params[0][0]: first}
+        self.prove(fn, True, self.clauses(fn.pre, again, True), "IDEMPOTENT",
+                   "the first result must be admitted as a second input")
+        second = self.expr(fn.body, again, True)
+        self.prove(fn, True, equal_value(first, second), "IDEMPOTENT",
+                   "applying this operation twice may change the result")
 
     def call(self, site, fn, arguments, guard):
         env = {name: a for (name, _), a in zip(fn.params, arguments, strict=True)}
@@ -203,6 +223,10 @@ class Proof:
         answer, domain = self.fresh(fn.kind)
         env[fn.result] = answer
         self.state, valid = self.outcomes(targets, guard)
+        if fn.atomic and isinstance(answer, Result):
+            # Discovery compares fresh calls. A failing atomic candidate
+            # cannot use a permitted field to exhibit a changed failure state.
+            self.state = choose(answer.tag == 0, self.state, before)
         post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre))
         self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
         if targets:
@@ -319,13 +343,25 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
     runtime = Machine(types, implementations)
     try:
         proof.start(fn)
-        proof.finish(True, proof.expr(fn.body, proof.inputs, True))
+        answer = proof.expr(fn.body, proof.inputs, True)
+        proof.finish(True, answer)
+        if fn.idempotent == "":
+            proof.repeat(answer)
     except Diagnostic as issue:
         if hasattr(issue, "witness"):
             # Models involving arbitrary imported results need not correspond
             # to any execution of the selected implementations.
             try:
-                runtime.run(fn, issue.witness)
+                first = runtime.run(fn, issue.witness)
+                if issue.code == "IDEMPOTENT":
+                    try:
+                        second = runtime.run(fn, {fn.params[0][0]: first})
+                    except Diagnostic as fault:
+                        if fault.code == "PRECONDITION":
+                            raise Diagnostic("IDEMPOTENT", fn.at, "second input rejected") from fault
+                        raise
+                    if first != second:
+                        raise Diagnostic("IDEMPOTENT", fn.at, "second application differs")
             except Diagnostic as fault:
                 if fault.code not in {"INPUT", "PRECONDITION", "FUEL"}:
                     issue.message += f". Execution reproduced {fault.code}."
@@ -339,4 +375,11 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
         runtime.run(fn, proof.sample)
     except Diagnostic as exc:
         raise Inconclusive(f"proof sample failed replay ({exc.code})") from exc
-    return dict(status="verified", guaranteed="!" not in fn.kind, checks=proof.checks, sample=proof.sample)
+    report = dict(status="verified", guaranteed="!" not in fn.kind and not fn.atomic,
+                  checks=proof.checks, sample=proof.sample)
+    if fn.atomic:
+        report.update(atomic=fn.atomic, protocol="conditional on the transaction provider",
+                      audit="one entry per fresh success")
+    if fn.idempotent is not None:
+        report["idempotent"] = fn.idempotent or "pure transformation"
+    return report

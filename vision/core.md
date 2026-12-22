@@ -662,8 +662,96 @@ if the title already matched. The body and other rows are outside the
 frame. The verifier checks the approved declaration separately from the
 implementation, including helpers.
 
-This prototype has no real storage, transactions, audit trace, concurrent
-observers or host grant enforcement. Integer identifiers stand in for
+The standalone simulation has no durable storage, audit or host grant
+enforcement. Integer identifiers stand in for
 text. The model only covers its stated shape. Tests and proofs share the
 parser and type checker. The symbolic translation and solver remain
 trusted. See [the wider design](language.md#91-capability-state-models).
+
+## Single-store transactions
+
+Milestone 7 adds a [provider](../tools/core/transaction.py) to the
+[existing document model](../tools/core/examples/documents/types.daj).
+The [manifest](../tools/core/examples/transactions/transactions.toml)
+can extend one base catalogue. Load its sources and local decisions,
+reject overrides of inherited names and reviews, then check the whole
+graph together. The new [declarations](../tools/core/examples/transactions/types.daj)
+select the built-in provider with `@transactional spec Docs`. The
+capability revision includes that selection. A database pins the
+catalogue snapshot, capability and protocol edition. Reopening under
+different rules requires a migration, which this subset does not offer.
+
+### What the source promises
+
+- `@atomic(db)` requires an exclusive loan of the selected store. Plain
+  `@atomic` infers the only loan. The function body contains exactly one
+  `atomic &db { ... }` expression. A transaction entry point cannot be
+  called as an ordinary helper. Nested transactions and external effects
+  are outside the subset.
+- The model has one additional provider-owned append-only audit and
+  a request index. List `db.audit` in `changes`. For a keyed request,
+  also list `db.receipts[request]`. The program has no direct access
+  to either. A fresh success produces one audit record with the caller,
+  operation, arguments, transaction identity and result, even for a
+  same-value update. Keep this data local and treat it as private.
+- Prove the DAJ body for all admitted fresh inputs and table contents.
+  On each path verify helper permissions, bounds and row validity.
+  On success check postconditions against the staged state. On an
+  escaping error, including propagation by `try`, check them against
+  the entry snapshot. A rollback never excuses an unauthorised write.
+- The DAJ declaration describes the application result for an admitted
+  fresh invocation. The host wraps it in a separate protocol outcome.
+  Atomic operations cannot claim `@guaranteed`. Discovery respects
+  atomicity and request key position when comparing fresh contracts.
+  A different operation name has a separate request history.
+- Pure `@idempotent` requires a plain `T` to `T` signature. Under the
+  original precondition, prove the first result meets that precondition
+  and evaluating the operation again yields the same value, field by
+  field. An unconfirmed counterexample stays open. In-place unkeyed
+  idempotence is future work.
+
+### Attempts and logical requests
+
+`@idempotent(request)` uses a nominal `u64` parameter. Scope its value
+to the database, caller and operation. Compare every value argument
+using canonical JSON after type validation. Keep bindings for the entire
+lifetime of the database. The first admitted attempt binds the key.
+A different payload gives `key_mismatch` even while an attempt is pending.
+A terminal application decision replays before any state-dependent
+precondition. Its postconditions describe the original transition.
+Replay has the separate promise of an identical answer and no new
+effects, even if the document has since changed.
+
+1. `begin` checks for replay, validates a fresh call and reserves a
+   transaction identity with a pending record. The caller gets an opaque
+   handle specific to that connection. A failed begin grants no handle.
+2. `stage` evaluates the verified implementation privately against the
+   captured snapshot. A trap initiates cleanup. A pending view is never
+   visible through another connection.
+3. Finalisation consumes the handle. Under a SQLite write lock, require
+   a pending identity, the same whole-store generation and an undecided
+   request. A conflict aborts this attempt. On success publish the new
+   table, generation, audit, receipt and transaction decision in a single
+   SQLite commit. An escaping application error discards the staged
+   changes and records its rejection in protocol metadata. There is no
+   application audit entry or generation change for that rejection.
+4. Explicit `rollback` discards the attempt. Neither cancellation nor
+   a conflict spends the request's single application decision. A lost
+   finalisation reply gives `outcome_unknown` or `cleanup_unknown`
+   with the transaction identity. Never finalise a second time.
+5. `resolve` reads the authoritative decision. Pending and unavailable
+   leave the outcome open. At restart, `recover` fences **all** pending
+   attempts for this store by marking them aborted under the same lock.
+   Old handles on other connections cannot publish. Run this only at a
+   coordinated restart. The runtime makes no automatic retry.
+
+The store serialises final decisions. The generation check prevents a
+stale read from authorising a write. Claiming the request while the same
+lock is held also excludes competing decisions that leave the generation
+unchanged. The [tests](../tools/core/test_transaction.py) exercise these
+laws with overlapping connections, failed audit insertion, lost replies
+and interrupted child processes. The Python provider, caller identity,
+SQLite and underlying storage remain trusted. The solver verifies the
+application transition conditional on that protocol. This exercise
+does not establish power-loss durability, authenticate users, implement
+retention limits or coordinate multiple stores.

@@ -41,6 +41,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("state and capabilities", [sys.executable, "-m", "unittest", "-q", "test_state"],
                        TOOLS / "core"))
+        checks.append(("transactions and restart", [sys.executable, "-m", "unittest", "-q", "test_transaction"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

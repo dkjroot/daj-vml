@@ -341,8 +341,14 @@ below still describe the requirements for a complete release.
    checks every direct and delegated write, rejects a helper that also
    clears the body and proves preservation on stale and overflow errors.
    Persistence, audit appends and concurrent clients come later.
-7. **Atomicity, idempotency and transactions.** Retry the same request,
-   interrupt a commit and recover with one change and one audit entry.
+7. **Atomicity, idempotency and transactions. Complete for one local store.**
+   [Interrupt a rename](../tools/core/README.md#interrupt-a-rename) before
+   or after commit. Resolve the attempt, retry the logical request and
+   preserve a later editor's work. The [transaction subset](core.md#single-store-transactions)
+   checks the DAJ transition, including rollback, and relies on a tested
+   SQLite provider for isolation, one audit entry and replay. Pure
+   idempotence has a separate proof. [Trials](../tools/core/README.md#transaction-trials)
+   include generation, repair and a follow-up with clearer syntax guidance.
 8. **Structured concurrency.** Demonstrate bounded queues, cancellation,
    status, wakeable shutdown and joining under load with no lost work.
 9. **First Wasm compiler.** Run the same verified subset on a server and
