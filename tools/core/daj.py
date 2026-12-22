@@ -59,13 +59,19 @@ def attempt_report(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("parse", "check", "contract", "admit", "core", "run", "prove"):
+    for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review"):
         p = sub.add_parser(command)
         p.add_argument("path", type=Path)
         p.add_argument("--style", choices=("rust", "original"), default="rust")
         if command == "admit":
             p.add_argument("case", type=Path, help="UTF-8 JSON containing inputs and result")
             p.add_argument("--fuel", type=int, default=10000)
+        if command == "review":
+            sizes = p.add_mutually_exclusive_group()
+            sizes.add_argument("--length", type=int, choices=range(9), help="one exact size")
+            sizes.add_argument("--through", type=int, choices=range(9), help="sizes 0 to N (default 3 for arrays)")
+            p.add_argument("--timeout-ms", type=int, default=15000)
+            p.add_argument("--json", action="store_true")
         if command == "prove":
             p.add_argument("--length", type=int, help="one exact array length from 0 to 8")
             p.add_argument("--timeout-ms", type=int, default=15000)
@@ -101,6 +107,19 @@ def main(argv=None):
         module = parse(source(args.path), args.style)
         if args.command == "parse":
             print(json.dumps(module.data(), indent=2))
+        elif args.command == "review":
+            from lower_contract import lower
+            from spec_report import render
+            from spec_verify import review
+            declaration = lower(module)
+            if (args.length is not None or args.through is not None) and not declaration.size:
+                raise Diagnostic("DOMAIN", declaration.at, "scalar declarations take no length")
+            if not 1 <= args.timeout_ms <= 120000:
+                raise Diagnostic("LIMIT", declaration.at, "timeout must be 1 to 120000 ms")
+            report = review(declaration, length=args.length, through=args.through,
+                            timeout_ms=args.timeout_ms)
+            print(json.dumps(report, indent=2) if args.json else render(report))
+            return {"consistent": 0, "invalid": 1, "empty": 1, "open": 2}[report["status"]]
         elif args.command == "core":
             from dataclasses import asdict
             from lower_program import lower
@@ -147,7 +166,7 @@ def main(argv=None):
     except ModuleNotFoundError as exc:
         if exc.name != "z3":
             raise
-        print("Install tools/core/requirements-proof.txt to enable prove.", file=sys.stderr)
+        print("Install tools/core/requirements-proof.txt to enable prove and review.", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, IndexError, argparse.ArgumentTypeError,
             RecursionError) as exc:

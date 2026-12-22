@@ -118,6 +118,67 @@ result and an undefined operation have different diagnostics. Use
 `--fuel` with `admit` to adjust its limit. Only the supplied case
 is tested. The `prove` command still uses the original tree.
 
+## Review a specification
+
+[Install the optional solver](#optional-symbolic-checking) first. These
+commands use the virtual environment from that section. They need no
+model, network connection or implementation.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python tools\core\daj.py review tools\core\examples\search.weak.spec.daj
+.venv\Scripts\python tools\core\daj.py review tools\core\examples\search.spec.daj
+.venv\Scripts\python tools\core\daj.py review tools\core\examples\sort.weak.spec.daj --length 3
+.venv\Scripts\python tools\core\daj.py review tools\core\examples\sort.spec.daj --through 3 --json
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py review tools/core/examples/search.weak.spec.daj
+.venv/bin/python tools/core/daj.py review tools/core/examples/search.spec.daj
+.venv/bin/python tools/core/daj.py review tools/core/examples/sort.weak.spec.daj --length 3
+.venv/bin/python tools/core/daj.py review tools/core/examples/sort.spec.daj --through 3 --json
+~~~
+
+The [weak search](examples/search.weak.spec.daj) says what a match
+looks like. It never says when you have to return one. A function that
+always says `none` meets the contract. The [second version](examples/search.spec.daj)
+closes that gap and still lets you choose between two matches.
+
+The [weak sort](examples/sort.weak.spec.daj) keeps each distinct value
+at least once. Try `[1, 1, 2]`. It permits `[1, 2, 2]` even though a 1
+has gone missing. The [stronger version](examples/sort.spec.daj) counts
+occurrences. The tool finds its own examples, so yours may differ.
+
+**What the verdict means**
+
+|Verdict|Exit|Meaning in the reported scope|
+|-|-|-|
+|Consistent|0|The clauses are defined, at least one input is admitted and every admitted input has a legal answer. Read the examples before deciding whether that's what you meant.|
+|Empty|1|No input satisfies the preconditions in the selected scope. A single excluded length alongside admitted lengths is reported separately.|
+|Invalid|1|A reached clause is undefined or an admitted input has no legal result.|
+|Open|2|A resource limit, solver uncertainty, incomplete probe or replay disagreement prevented a complete review.|
+
+The verifier reads the declaration alone. A supplied body must parse but
+is ignored. It starts with [typed contract Core](../../vision/core.md#reviewing-a-declaration).
+It considers the full scalar ranges. Arrays default to lengths 0 through 3
+with every possible element value. Choose `--length N` or `--through N`
+for N from 0 to 8. No other lengths are certified. Quantifiers can visit
+up to eight indices apiece. A longer range can still work if evaluation
+always stops early. The default solver and translation time budget is
+15 seconds across the review. Use `--timeout-ms` for 1 to 120000 ms.
+
+With `--json`, each entry in `shapes` includes the individual checks and
+probe findings. A consistent entry includes an `example` object you can
+save and pass to `admit`. The report shows both results for a permitted
+choice. An `absent` finding means the search ruled that example out
+within the given scope. A `refuted` probe rules out a proposed property
+such as a constant result. Neither is a claim about other lengths.
+A model can use these cases to propose a stronger declaration. Changing
+what's promised is still the designer's decision.
+
 ## What the commands establish
 
 | Command | Evidence |
@@ -130,6 +191,7 @@ is tested. The `prove` command still uses the original tree.
 | `admit FILE CASE` | One permitted input and proposed result under that declaration, without execution of a body. |
 | `check FILE` | Scope, binding discipline, scalar and array types, clause types and permitted operations in the supported subset. |
 | `run FILE INPUT [--engine surface or core]` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
+| `review FILE` | Checks the declaration in the stated scope and reports choices for the designer. Requires Z3. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or

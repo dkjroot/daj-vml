@@ -29,6 +29,8 @@ def main() -> int:
     parser.add_argument("--with-proof", action="store_true", help="require Z3 and run proof tests")
     checks = CHECKS.copy()
     if parser.parse_args().with_proof:
+        checks.append(("specification verifier", [sys.executable, "-m", "unittest", "-q", "test_spec"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

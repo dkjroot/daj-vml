@@ -64,7 +64,7 @@ causes wraparound. Arguments and results at the boundary remain bounded.
 |`not`, `and`, `or`, `=>`|Boolean operands and result. Skip the right side of false conjunction, true disjunction or false antecedent.|
 |`is_none`, `is_some`, `when_some`|Test absence or presence on a numeric option. Lower `o is some(x) => p` to `when_some`. For absence it is true without evaluating `p`. Otherwise bind the payload as `x` in the Boolean consequence alone and return its value.|
 |`len`, `index`|Length yields `Z/u32`. Indexing with `Z/u32` requires `0 <= i < n` and returns `Z/T` for element type `T`.|
-|`sorted`, `contains`, `count`|Sorted means nondecreasing over all ordered pairs of indices. Membership and multiplicity compare the array's elements with one `Z/T` term of the same domain. The first two predicates return Boolean, count returns `Z/u32`.|
+|`sorted`, `contains`, `count`|Sorted means nondecreasing over all ordered pairs of indices. For a `Z/T` term of the element domain, `contains` asks whether at least one element matches. Repeating a membership test never requires a second occurrence. `count` gives the number of matching positions. The first two predicates return Boolean, count returns `Z/u32`.|
 |`u32`|Retag an exact `Z/u8` expression as `Z/u32` without changing its mathematical value.|
 |`hits`, `ordered`, `same`|Stage 0 helpers. Count matches in a prefix, check a sorted prefix, or compare two same-type arrays as multisets. A prefix length `k` must satisfy `0 <= k <= n`.|
 |`all`, `any`|Evaluate both `Z/u32` endpoints in the enclosing scope. Both must fit `u32`. Bind a fresh `u32` index only in the Boolean predicate. Visit the half-open range in increasing order until the first decisive result. Empty or reversed ranges yield true for `all` and false for `any`. The shorthand `i < n` starts at zero.|
@@ -88,6 +88,87 @@ This is a concrete test. It establishes neither that a contract is
 satisfiable for every input nor that an implementation conforms. The
 prototype shares JSON decoding and the work budget with the Stage 0
 interpreter.
+
+## Reviewing a declaration
+
+The [specification verifier](../tools/core/README.md#review-a-specification)
+works on the checked contract alone. A successful review means the rules
+below hold within the reported scope. A contract can pass and still
+permit something the designer never meant.
+
+### Obligations and verdicts
+
+For each input `x` of the declared types, let `P(x)` mean that all
+preconditions hold. For a result `r` of the declared type, let `Q(x,r)`
+mean that all postconditions hold. With a shared array size, fix one
+length at a time and range over **every** element value.
+
+1. Each precondition must be defined on every typed input that reaches
+   it. A false clause stops evaluation. A division by zero or an invalid
+   index on a reached path is an error, even if it would exclude the input.
+2. Find at least one typed input satisfying `P`. A length with no such
+   input is excluded. If the entire selected scope is empty, report
+   `empty` and decline to certify it. Excluding just length zero can be
+   intentional.
+3. For every admitted input and **every typed proposed result**, each
+   reached postcondition must be defined. A false clause rejects the
+   candidate and skips later clauses. That differs from an undefined
+   clause, which makes the declaration invalid.
+4. Every admitted input must have **at least one** legal result. Search
+   for an input with no typed `r` satisfying `Q(x,r)`. A single such
+   input makes the declaration invalid, even if other inputs work.
+   Multiple legal answers for the same input are consistent.
+
+`consistent` requires all four checks in the selected scope, allowing
+individually excluded lengths. `invalid` takes precedence when a fault is
+established. A timeout, unsupported expansion or inconclusive solver
+response leaves an `open` obligation. Incomplete optional probes are
+reported separately and make an otherwise successful review open.
+Unselected lengths always remain open. A review checks no function body
+and grants no approval of intent.
+
+### Evidence and limits
+
+The translator uses mathematical integers with explicit boundary ranges.
+It tracks the conditions under which an operation executes, including
+option patterns, the order of clauses, comparison chains and early exits
+from quantifiers. Each quantifier expands up to eight consecutive indices
+from its lower endpoint. If a ninth can be reached, report an open check.
+This limit applies separately to each quantifier, even in a scalar spec.
+Nested expansion and solver time are also bounded.
+
+A proof that candidate result expressions cover every admitted input
+suffices for existence. For example, sorting an input symbolically gives
+one candidate array. The verifier must still establish the declared
+postconditions for it. Failure of these guesses leads to a search over
+the complete result type. For a missing result the verifier replays the
+input and repeats the result search with that input fixed. This second
+query shares the translation and solver. It is not an independent proof.
+
+Concrete cases go through the separate contract evaluator. Disagreement
+blocks a successful report. The formula translation and solver remain
+trusted. Release verification of a body, proof certificates and proofs
+for arbitrary array lengths are outside this check.
+
+### Questions for the designer
+
+Separate legal examples from claims about all admitted inputs.
+
+- Can the same input yield two answers, including absence and a value?
+  Can a present key be missed or a repeated input lose occurrences?
+  These probes use compatible types. Only the designer can say whether
+  search or preservation of duplicates was intended.
+- Would returning `none` every time work? Could one constant answer work
+  on the entire domain? These claims hold per reported length. A single
+  permitted `none` does not prove either claim.
+- Does varying one parameter while keeping the other inputs fixed ever
+  change the set of legal results? Require two distinct admitted values
+  before claiming independence. This checks the relation on the admitted
+  domain. It does not decide every way a particular implementation might
+  ignore a parameter.
+- Does a postcondition add any restriction after its predecessors? Are
+  all results legal? Such findings can be harmless for some lengths,
+  especially the empty array. Keep them for human review.
 
 ## Executable Core
 
@@ -194,5 +275,4 @@ It cannot detect every well-typed mistranslation.
 This subset excludes array literals, arrays of arrays, general calls,
 fallible results, loans, effects and concurrency. The original interpreter
 supports some extra constructs. The experimental fixed-length prover
-still consumes the surface tree. The [next milestone](vision.md#four-milestones-for-the-first-verified-library)
-asks questions about all legal outcomes of a declaration.
+still consumes the surface tree. [Declaration review](#reviewing-a-declaration) operates on typed contracts independently of both implementation paths.

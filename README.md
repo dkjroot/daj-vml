@@ -4,8 +4,9 @@ A programming language designed from the ground up for use by LLM and faultless 
 You can run [binary search](tools/core/examples/search.daj) in either spelling,
 try sorting an array with duplicates and see what happens if you remove
 a loop invariant. You can also [check which answers a search allows](tools/core/README.md#check-a-contract)
-before writing the search itself. There's a small Python interpreter and an optional proof
-experiment. There's no DAJ compiler yet.
+before writing the search itself. With the optional solver you can
+[ask DAJ to find surprising answers](tools/core/README.md#review-a-specification)
+for you. There's a small Python interpreter and an experimental verifier. There's no DAJ compiler yet.
 
 ## What's in here
 

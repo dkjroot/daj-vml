@@ -264,12 +264,14 @@ when we extend that part to effects, workers and the GPU.
    interpreters on all 15 runnable Stage 0 reference pairs, exercise
    boundary failures and reject malformed Core. A well-typed change of
    a loop guard still needs a semantic check. These are concrete tests.
-2. **Specification verifier.** Work from the declaration alone. Establish
-   definedness, admitted inputs and the existence of a legal result for
-   each admitted input, or report the outstanding obligations. Show the
-   designer where a weak search can miss a present key and a weak sort
-   can lose duplicates. Distinguish an intentional choice of matches from
-   a contradiction. Show the scope of every search for examples.
+2. **Specification verifier. Complete for the first subset in a declared scope.**
+   [Review a declaration](../tools/core/README.md#review-a-specification)
+   before implementing it. Check definedness, admission and existence of
+   a result for every admitted input. Replay examples that expose missed
+   matches, duplicate loss and deliberately permitted choices. The
+   [verdict rules](core.md#reviewing-a-declaration) cover all scalar
+   values at selected lengths. Unchecked lengths and inconclusive
+   obligations remain open. No automatic approval of intent.
 3. **Implementation verifier.** Verify search, then sorting, for every
    admitted length and value. Require safety, termination and the exact
    approved contract. Reject deliberate faults and keep an insufficient
