@@ -42,6 +42,18 @@ def finding(row, code):
 
 
 class SpecTests(unittest.TestCase):
+    def test_replayable_fault_precedes_incomplete_expansion(self):
+        row = single("""fn f(x: u32) -> r: bool
+ post x == 0 => 1 / x == 1
+ post x > 0 => (all j < x: true)""")
+        self.assertEqual((row["status"], row["issue"]["code"]), ("invalid", "DIV_ZERO"))
+
+    def test_constant_without_symbolic_input_fields(self):
+        for head, options in [("fn f()", {}), ("fn f[n](xs: [n]u8)", {"length": 0})]:
+            row = single(head + " -> r: u8\n post r == 7", **options)
+            probe = finding(row, "CONSTANT")
+            self.assertEqual((probe["status"], probe["results"]), ("proved", [7]))
+
     def test_search_detects_omission_and_retains_intentional_choice(self):
         weak, full = example("search.weak"), example("search")
         bad, good = review(weak), review(full)

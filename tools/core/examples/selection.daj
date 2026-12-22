@@ -1,0 +1,30 @@
+fn sort[n](xs: [n]i32) -> r: [n]i32
+  post sorted(r)
+  post all i < n: count(r, xs[i]) == count(xs, xs[i])
+{
+  let mut ys = xs;
+  let mut i: u32 = 0;
+  while i < n
+    inv i <= n
+    inv all k in 1..i: ys[k - 1] <= ys[k]
+    inv i > 0 => (all k in i..n: ys[i - 1] <= ys[k])
+    inv all k < n: count(ys, xs[k]) == count(xs, xs[k])
+    measure n - i
+  {
+    let mut m = i;
+    let mut j = i + 1;
+    while j < n
+      inv i <= m < j <= n
+      inv all k in i..j: ys[m] <= ys[k]
+      measure n - j
+    {
+      if ys[j] < ys[m] { m = j; }
+      j = j + 1;
+    }
+    let tmp = ys[i];
+    ys[i] = ys[m];
+    ys[m] = tmp;
+    i = i + 1;
+  }
+  ys
+}

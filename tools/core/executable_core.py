@@ -112,6 +112,9 @@ class Check:
     def block(self, block, outer, writable, *, pure=False):
         shape(block)
         require(block, block.op == "block", "expected a block")
+        if pure:
+            require(block, len(block.args) == 1 and block.type not in {"unit", "never"},
+                    "pure operand must contain exactly one value")
         env, mutable = outer.copy(), writable.copy()
         result = "unit"
         for c in block.args:

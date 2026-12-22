@@ -59,11 +59,11 @@ class Shape:
                 for name, value in self.inputs.items()}
 
     def defined(self, stage, formula, domain):
-        if formula.incomplete and self.budget.query(domain, z3.Or(*formula.incomplete)) is not None:
-            raise Inconclusive(f"{stage} may need more than eight quantifier iterations")
         model = self.budget.query(domain, z3.Or(*formula.unsafe)) if formula.unsafe else None
         check = stage + "_defined"
         if model is None:
+            if formula.incomplete and self.budget.query(domain, z3.Or(*formula.incomplete)) is not None:
+                raise Inconclusive(f"{stage} may need more than eight quantifier iterations")
             self.row["checks"][check] = "proved"
             return True
         inputs = self.data(model)

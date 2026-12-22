@@ -11,7 +11,7 @@ for you. There's a small Python interpreter and an experimental verifier. There'
 ## What's in here
 
 - You can [compare the typed programs](tools/core/README.md#run-executable-core) for both versions of insertion sort and run them with an independent Core checker.
-- The [reference tools](tools/core/README.md) parse both spellings, check and run a subset and let you try a proof at a particular array length.
+- You can [verify binary search and two different sorts](tools/core/README.md#verify-an-implementation) for every admitted array length and value. Both sorts have to meet the same contract, including keeping every duplicate.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks, two versions of the language card and blind marking by hand or by a separate model. You can [compare the two versions](tools/stage0/README.md#paired-results) task by task. Start there if you want to try a model or see how you'd mark the answers.
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.

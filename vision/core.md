@@ -1,6 +1,6 @@
 # Core DAJ
 
-This document defines the small contract and executable subset for [Milestone 1](vision.md#four-milestones-for-the-first-verified-library).
+This document defines the contract and executable subset for [Milestones 1 to 3](vision.md#four-milestones-for-the-first-verified-library).
 Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
@@ -211,7 +211,9 @@ exercise the two evaluators separately.
 
 Before lowering, group `* / %` more tightly than `+ -`. Operators at
 the same arithmetic precedence associate to the left. Parentheses can
-change that grouping. Evaluate operands once, left to right, subject to
+change that grouping. An option test with `is` binds more tightly than
+a comparison and less tightly than arithmetic. For example, `r == x is none`
+compares `r` with `(x is none)`. Evaluate operands once, left to right, subject to
 the short-circuit rules below. Local reads use the current value. Typed literals include
 `true`, `false` and in-range integers. A minus directly on a number
 belongs to the signed literal, so `-2147483648` fits in `i32`.
@@ -275,4 +277,88 @@ It cannot detect every well-typed mistranslation.
 This subset excludes array literals, arrays of arrays, general calls,
 fallible results, loans, effects and concurrency. The original interpreter
 supports some extra constructs. The experimental fixed-length prover
-still consumes the surface tree. [Declaration review](#reviewing-a-declaration) operates on typed contracts independently of both implementation paths.
+still consumes the surface tree. [Declaration review](#reviewing-a-declaration)
+operates on typed contracts independently of both implementation paths.
+
+## Verifying a body
+
+[Verify an implementation](../tools/core/README.md#verify-an-implementation)
+against a separate contract. The caller chooses the approved declaration.
+Both it and the program must pass independent Core validation. Compare
+their typed declarations structurally, including names, types, size,
+clause order and binders. Source positions and surface spelling disappear.
+Changing even one precondition to exclude a troublesome input fails this
+comparison. Deciding whether the approved contract says enough remains
+a human responsibility.
+
+### What a successful proof means
+
+For all typed inputs, the preconditions are defined in evaluation order.
+At least one admitted input must replay. For every admitted input, all
+reached postconditions are defined for every typed candidate result.
+For every such input the body terminates without a Core fault and its
+result satisfies every postcondition against the original inputs. This
+also establishes that a result exists. No fixed-length review result is
+assumed in this argument.
+
+The [implementation verifier](../tools/core/impl_verify.py) starts from
+arbitrary typed inputs. Array length ranges over 0 through 4,294,967,295.
+Array reads outside that length have no DAJ meaning. The verifier must
+prove bounds before using a reached read or write. Every intermediate
+executable arithmetic result must fit its type. Logic arithmetic is exact.
+Only reached paths incur safety obligations. For a quantified predicate,
+a failing index must lie within the range and all previous indices must
+have continued. The first fault is therefore covered even when later
+predicate evaluations would be undefined.
+
+The verifier splits execution at branches. A pure conditional inside an
+operand produces a value. A return ends just that path. The final value of
+the outer block and every early return must establish the same contract.
+
+### Loop induction
+
+1. Prove each invariant on entry and show the initial measure is defined
+   and nonnegative. This includes loops whose guard is initially false.
+2. Replace every outer variable the loop can write with a fresh typed
+   value. Include writes inside nested loops and replace a whole array
+   on an element write. Preserve facts about unchanged values. The old
+   path still refers to the old values.
+3. Assume the invariants and a nonnegative measure at this arbitrary
+   head. Check guard safety. On a true guard verify one iteration.
+   Every continuing path must re-establish the invariants and strictly
+   decrease the measure to a nonnegative integer. A return must instead
+   satisfy the function contract. Nested loops use this same rule.
+4. Continue from the arbitrary head with the false guard. Only facts
+   established about that head may justify subsequent code. A model of
+   a failed obligation can describe a head that execution never reaches.
+
+### Array reasoning and trust
+
+The [symbolic translation](../tools/core/impl_logic.py) uses functional
+arrays and quantified indices. Search uses pairwise order in its
+precondition. To prove sortedness it suffices to show adjacent order,
+since repeated transitivity over a finite index interval gives every
+ordered pair. Both definitions include empty and singleton arrays.
+
+For a prefix of length `k`, write `C(a, v, k)` for the count of value
+`v` in that prefix. The translation allows an arbitrary initial count
+function bounded between zero and `k`. Extending a prefix by one adds
+one exactly when the new element matches. Replacing `a[i]` with `x`
+changes the count by `[x == v] - [a[i] == v]` if `0 <= i < k`, and
+by zero otherwise. Each bracket is one for true and zero for false.
+These rules include the actual count function for every array.
+Proving an obligation for every allowed interpretation therefore covers
+the real counts. A model can give spurious counts, so failure to prove a
+claim alone supplies no execution counterexample. Equal lengths and
+matching counts for every value occurring in the input leave no room
+for any other result value.
+
+A `verified` judgement depends on the translation, these mathematical
+rules, Core validation and the pinned solver. A replayed example also
+checks the concrete evaluator. There is no independent proof certificate
+checker. Timeouts, unsupported features, exhausted budgets and unresolved
+obligations leave the claim open. Replaying witnesses uses at most 128
+array elements. This limits which witnesses can be shown or confirmed.
+It does not restrict the universal proof. Termination here concerns
+Core semantics. The prototype makes no claims about physical memory,
+elapsed time, task fuel, emitted code or release property annotations.

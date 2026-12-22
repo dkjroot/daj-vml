@@ -12,8 +12,8 @@ KEYWORDS = set("""fn let mut var match case ret return while if else inv measure
                    all any in and or not is true false try none type valid pre post
                    kernel unsafe""".split())
 COMPARE = {"==", "!=", "<", ">", "<=", ">="}
-PRECEDENCE = {"=>": 1, "or": 2, "and": 3, "is": 5, **dict.fromkeys(COMPARE, 5),
-              "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
+PRECEDENCE = {"=>": 1, "or": 2, "and": 3, "is": 6, **dict.fromkeys(COMPARE, 5),
+              "+": 7, "-": 7, "*": 8, "/": 8, "%": 8}
 
 
 @dataclass(frozen=True)
@@ -284,7 +284,7 @@ class Parser:
         start = self.token
         if self.text in ("not", "-", "try", "&", "@par"):
             self.take()
-            return Node("unary", start.at, start.text, (self.expr(4 if start.text == "not" else 8),))
+            return Node("unary", start.at, start.text, (self.expr(4 if start.text == "not" else 9),))
         if self.text in ("all", "any"):
             self.take()
             name = self.name()

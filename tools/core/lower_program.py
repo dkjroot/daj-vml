@@ -1,7 +1,7 @@
 """Lower one complete, surface-checked DAJ function to typed executable Core."""
 
 from checker import check
-from executable_core import Code, Program, validate
+from executable_core import OPTIONS, Code, Program, validate
 from lower_contract import logic_lowerer, lower as contract, unsupported
 
 
@@ -13,13 +13,15 @@ def lower(module):
     types = check(module)
     logic = logic_lowerer(types)
 
-    def code(node, *, operand=True):
+    def code(node):
         tag, value, args = node.tag, node.value, node.children
         kind = types[id(node)]
+        if kind.startswith("?") and kind not in OPTIONS:
+            unsupported(node, "Core options require numeric payloads")
         if tag == "block":
-            return Code("block", kind, node.at, args=tuple(code(x, operand=False) for x in args))
+            return Code("block", kind, node.at, args=tuple(code(x) for x in args))
         if tag in {"do", "tail"}:
-            return code(args[0], operand=False)
+            return code(args[0])
         if tag in {"let", "var"}:
             return Code("mut" if tag == "var" else "let", kind, node.at, value, (code(args[-1]),))
         if tag == "set":
@@ -36,9 +38,6 @@ def lower(module):
                         invariants=tuple(logic(inv.children[0]) for inv in invariants),
                         measure=logic(measure.children[0]))
         if tag == "if":
-            if operand and any(len(b.children) != 1 or b.children[0].tag != "tail"
-                               for b in args[1:]):
-                unsupported(node, "an operand needs pure value branches")
             branches = tuple(code(b) for b in args[1:])
             if len(branches) == 1:
                 branches += (Code("block", "unit", node.at),)

@@ -194,7 +194,10 @@ The same holds for passing concrete examples and the [fixed-length
 proof experiment](../tools/core/README.md#optional-symbolic-checking).
 Keep the program, contract, selected lengths, tool version and unresolved
 obligations together. A proof for a handful of lengths leaves the
-general contract open.
+general contract open. Store the [all-length implementation verdict](core.md#verifying-a-body)
+separately, together with the exact approved declaration and solver version.
+An open loop obligation is no evidence of a failing execution until a
+concrete input reproduces a failure.
 
 Every adapter is scored on the held-out tasks against the same baselines:
 

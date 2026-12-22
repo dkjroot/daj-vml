@@ -1,4 +1,4 @@
-"""Controlled local repair trials. The solver checks only the selected shapes."""
+"""Controlled local repair trials. Choose fixed lengths or inductive Core verification."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -6,7 +6,12 @@ from pathlib import Path
 import sys
 from time import monotonic
 
+from execute import execute
+from impl_verify import verify
+from lower_contract import lower as contract
+from lower_program import lower
 from parser import parse
+from spec_verify import review
 from proof import prove
 from replay import assemble
 from runtime import run
@@ -17,7 +22,8 @@ from stage0 import label
 
 HERE = Path(__file__).resolve().parent
 SOURCE = (HERE / "examples/sort.daj").read_text(encoding="utf-8")
-HEADER = SOURCE.split("{", 1)[0]
+HEADER = (HERE / "examples/sort.spec.daj").read_text(encoding="utf-8")
+APPROVED = contract(parse(HEADER))
 TASK = dict(kind="write", source=HEADER.rstrip())
 LENGTHS = range(6)
 CASES = ([], [7], [1, 2, 3], [3, 1, 3], [2, 1], [3, 2, 1],
@@ -62,23 +68,36 @@ def diagnostic(exc):
     return issue
 
 
-def evaluate(text, *, fixed=False):
-    result = dict(examples=0, lengths=[], ok=False)
+def evaluate(text, *, fixed=False, inductive=False):
+    result = dict(examples=0, ok=False)
+    if not inductive:
+        result["lengths"] = []
     try:
         module = assemble(TASK, text, "rust")
         if fixed and executable(module) != executable(parse(SOURCE)):
             raise Diagnostic("FIXED", module.at, "only loop annotations may change")
+        if inductive:
+            program = lower(module)
     except Diagnostic as exc:
         return {**result, "source": diagnostic(exc)}
     for xs in CASES:
         try:
             actual = run(module, {"xs": xs}, fuel=200000)
+            if inductive and execute(program, {"xs": xs}, fuel=200000) != actual:
+                raise Diagnostic("DISAGREE", module.at, "interpreters disagree")
             if actual != sorted(xs):
                 raise Diagnostic("ORACLE", module.at, "disagrees with independent sort")
         except Diagnostic as exc:
             result["example"] = dict(xs=xs, expected=sorted(xs), issue=diagnostic(exc))
             break
         result["examples"] += 1
+    if inductive:
+        proof = verify(program, APPROVED)
+        result["symbolic"] = proof
+        result["ok"] = result["examples"] == len(CASES) and proof["status"] == "verified"
+        if proof["status"] == "verified" and "example" in result:
+            raise ValueError("possible false acceptance, stop trial")
+        return result
     for n in LENGTHS:
         try:
             prove(module, length=n, timeout_ms=6000)
@@ -90,16 +109,20 @@ def evaluate(text, *, fixed=False):
     return result
 
 
-def baseline():
-    if not evaluate(SOURCE)["ok"]:
+def baseline(*, inductive=False):
+    if inductive and review(APPROVED)["status"] != "consistent":
+        raise ValueError("standalone sorting review did not close")
+    if not evaluate(SOURCE, inductive=inductive)["ok"]:
         raise ValueError("reference failed, no trial authorised")
-    reports = [evaluate(code, fixed=i == 2) for i, code in enumerate(candidates())]
+    reports = [evaluate(code, fixed=i == 2, inductive=inductive) for i, code in enumerate(candidates())]
     for report, line in zip(reports[:2], (3, 2)):
         if (report.get("example", {}).get("issue", {}).get("line") != line or
                 report.get("symbolic", {}).get("issue", {}).get("code") != "POSTCONDITION"):
             raise ValueError("expected independent counting and order failures")
+    gap = reports[2]["symbolic"]
     if (reports[2]["examples"] != len(CASES) or
-            reports[2].get("symbolic", {}).get("issue", {}).get("code") != "POSTCONDITION"):
+            gap.get("issue", {}).get("code") != ("ENTRY" if inductive else "POSTCONDITION") or
+            (inductive and gap.get("status") != "open")):
         raise ValueError("expected passing tests with a missing loop fact")
     return reports
 
@@ -108,13 +131,21 @@ def trial(folder, args):
     if not 1 <= args.rounds <= 3 or not 1 <= args.port <= 65535 or not args.model.strip():
         raise ValueError("provide a local port, model and one to three rounds")
     kit = Kit()
-    reports = baseline()
+    reports = baseline(inductive=args.inductive)
     folder.mkdir(parents=True, exist_ok=False)
     save(folder / "plan.json", dict(kit=kit.identity, setup=args.setup, model=args.model,
-         port=args.port, rounds=args.rounds, baseline=reports, lengths=list(LENGTHS),
+         port=args.port, rounds=args.rounds, baseline=reports, contract=HEADER, examples=CASES,
+         lengths="all u32" if args.inductive else list(LENGTHS),
          started=datetime.now(timezone.utc).isoformat()))
     for i, (code, report) in enumerate(zip(candidates(), reports), 1):
         rules = PROMPT
+        if args.inductive:
+            rules = rules.replace("at each length 0 to 5", "at every u32 length including zero")
+            rules += ("An open obligation is a gap in the proof. Each loop may forget "
+                      "all facts about locals it writes except their types and its invariants. "
+                      "ENTRY asks you to establish a loop invariant before its first iteration. "
+                      "PRESERVATION asks you to re-establish it after one step. "
+                      "For a failed example or proof, use the reported line in the candidate.\n")
         if i == 3:
             rules += "Change ONLY inv and measure clauses. Keep every executable statement.\n"
         for attempt in range(1, args.rounds + 1):
@@ -131,10 +162,12 @@ def trial(folder, args):
             response["seconds"] = round(monotonic() - start, 3)
             save(out / "response.json", response)
             code = response["text"]
-            report = evaluate(code, fixed=i == 3)
+            report = evaluate(code, fixed=i == 3, inductive=args.inductive)
             save(out / "result.json", report)
+            progress = (report.get("symbolic", {}).get("status", "source rejected")
+                        if args.inductive else f"lengths {len(report['lengths'])}/{len(LENGTHS)}")
             print(f"Case {i} attempt {attempt}. Examples {report['examples']}/{len(CASES)}, "
-                  f"lengths {len(report['lengths'])}/{len(LENGTHS)}, accepted {report['ok']}", flush=True)
+                  f"{progress}, accepted {report['ok']}", flush=True)
             if report["ok"]:
                 break
 
@@ -142,8 +175,10 @@ def trial(folder, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("baseline")
+    controls = sub.add_parser("baseline")
     local = sub.add_parser("local")
+    for p in (controls, local):
+        p.add_argument("--inductive", action="store_true", help="require all-length Core verification")
     local.add_argument("name", type=label)
     local.add_argument("--model", required=True)
     local.add_argument("--port", type=int, required=True)
@@ -151,8 +186,9 @@ def main(argv=None):
     local.add_argument("--rounds", type=int, default=2)
     args = parser.parse_args(argv)
     if args.command == "baseline":
-        baseline()
-        print("Reference checked at lengths 0-5. All three negative controls detected.")
+        baseline(inductive=args.inductive)
+        scope = "all u32 lengths" if args.inductive else "lengths 0-5"
+        print(f"Reference checked at {scope}. All three negative controls detected.")
     else:
         trial(HERE / ".runs" / args.name, args)
 

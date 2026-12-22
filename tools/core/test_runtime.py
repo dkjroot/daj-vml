@@ -158,11 +158,11 @@ class RuntimeTests(unittest.TestCase):
         self.diagnostic("PRECONDITION", MID, {"lo": 2, "hi": 1})
 
     def test_signed_arithmetic_uses_truncation(self):
-        self.assertEqual(self.execute("fn q(x: i32) -> r: i32 { x / 2 }", {"x": -3}), -1)
-        self.assertEqual(self.execute("fn rem(x: i32) -> r: i32 { x % 2 }", {"x": -3}), -1)
-        self.assertEqual(self.execute("fn min() -> r: i32 { -2147483648 }", {}), -2**31)
-        self.diagnostic("OVERFLOW", "fn neg(x: i32) -> r: i32 { -x }", {"x": -2**31})
-        self.diagnostic("DIV_ZERO", "fn q(x: i32) -> r: i32 { 2 / x }", {"x": 0})
+        self.assertEqual(self.execute("fn q(x: i32) -> r: i32\n post true\n{ x / 2 }", {"x": -3}), -1)
+        self.assertEqual(self.execute("fn rem(x: i32) -> r: i32\n post true\n{ x % 2 }", {"x": -3}), -1)
+        self.assertEqual(self.execute("fn min() -> r: i32\n post true\n{ -2147483648 }", {}), -2**31)
+        self.diagnostic("OVERFLOW", "fn neg(x: i32) -> r: i32\n post true\n{ -x }", {"x": -2**31})
+        self.diagnostic("DIV_ZERO", "fn q(x: i32) -> r: i32\n post true\n{ 2 / x }", {"x": 0})
 
     def test_binary_search_early_return_and_empty(self):
         self.assertIsNone(self.execute(FIND, {"xs": [], "k": 7}))
@@ -187,7 +187,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIsNone(self.execute(DECODE, {"xs": xs}))
         self.assertEqual(self.execute(DECODE, {"xs": [1, 0, 10]}), {"some": 0})
         self.assertEqual(self.execute(DECODE, {"xs": [2, 10, 20]}), {"some": 10})
-        self.diagnostic("BOUNDS", "fn head[n](xs: [n]u8) -> r: u8 { xs[0] }", {"xs": []})
+        self.diagnostic("BOUNDS", "fn head[n](xs: [n]u8) -> r: u8\n post true\n{ xs[0] }", {"xs": []})
 
     def test_insertion_and_tally(self):
         self.assertEqual(self.execute(INSERTION, {"xs": [2, 1, -3, 2]}), [-3, 1, 2, 2])
@@ -204,9 +204,9 @@ class RuntimeTests(unittest.TestCase):
                        {"lo": 0, "hi": 1, "extra": 0}, {"lo": 0, "hi": 2**32}):
             self.diagnostic("INPUT", MID, inputs)
         self.diagnostic("INPUT", DECODE, {"xs": [256]})
-        self.diagnostic("INPUT", "fn f[n](a: [n]u8, b: [n]u8) -> r: bool { a == b }",
+        self.diagnostic("INPUT", "fn f[n](a: [n]u8, b: [n]u8) -> r: bool\n post true\n{ a == b }",
                         {"a": [], "b": [2]})
-        option = "fn f(x: ?u8) -> r: ?u8 { x }"
+        option = "fn f(x: ?u8) -> r: ?u8\n post true\n{ x }"
         self.assertEqual(self.execute(option, {"x": {"some": 255}}), {"some": 255})
         self.diagnostic("INPUT", option, {"x": {"some": True}})
 
@@ -232,7 +232,7 @@ class RuntimeTests(unittest.TestCase):
         statements += [f"let a{i} = [a{i - 1}, a{i - 1}];" for i in range(1, depth + 1)]
         kind = "[2]" * depth + "bool"
         body = " ".join(statements + [f"a{depth}"])
-        source = f"fn f() -> r: {kind} {{ {body} }}"
+        source = f"fn f() -> r: {kind}\n post true\n{{ {body} }}"
         self.diagnostic("FUEL", source, {}, fuel=500)
 
     def test_original_spelling(self):

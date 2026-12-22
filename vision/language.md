@@ -330,7 +330,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Requirements on the compiler|`@host`, `@device`, `@shared` (plane), `@par` (must parallelise), `@notrap`|
 
 These property annotations are **proposed release requirements**.
-The reference interpreter, fixed-length proof experiment and frozen
+The reference interpreter, Core implementation verifier and frozen
 Stage 0 grammar do not implement them. Put required properties on a
 spec and check each implementation against them. The interface also
 reports properties established without a source annotation. Keep the
@@ -411,6 +411,8 @@ verified revision remains intact.
 **Use ordinary arithmetic precedence.** `* / %` bind tighter than `+ -`.
 Equal precedence associates to the left. `lo + (hi - lo) / 2` and
 `lo + ((hi - lo) / 2)` have identical meaning. Extra grouping is optional.
+An option test with `is` binds between arithmetic and comparisons.
+Both `x is none == r` and `r == x is none` compare two Booleans.
 
 **Keep acceptance independent of optional improvements.** A stronger
 prover finding a redundant runtime check must never turn accepted code

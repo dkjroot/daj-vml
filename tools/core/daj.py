@@ -59,13 +59,18 @@ def attempt_report(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review"):
+    for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review", "verify"):
         p = sub.add_parser(command)
         p.add_argument("path", type=Path)
         p.add_argument("--style", choices=("rust", "original"), default="rust")
         if command == "admit":
             p.add_argument("case", type=Path, help="UTF-8 JSON containing inputs and result")
             p.add_argument("--fuel", type=int, default=10000)
+        if command == "verify":
+            p.add_argument("--against", type=Path, required=True, help="standalone approved declaration")
+            p.add_argument("--spec-style", choices=("rust", "original"), default="rust")
+            p.add_argument("--timeout-ms", type=int, default=15000)
+            p.add_argument("--json", action="store_true")
         if command == "review":
             sizes = p.add_mutually_exclusive_group()
             sizes.add_argument("--length", type=int, choices=range(9), help="one exact size")
@@ -107,6 +112,29 @@ def main(argv=None):
         module = parse(source(args.path), args.style)
         if args.command == "parse":
             print(json.dumps(module.data(), indent=2))
+        elif args.command == "verify":
+            from impl_verify import verify
+            from lower_contract import lower as contract
+            from lower_program import lower
+            reference = parse(source(args.against), args.spec_style)
+            if any(part.tag == "block" for fn in reference.children for part in fn.children):
+                raise Diagnostic("FIXED", reference.at, "--against requires a standalone declaration")
+            approved = contract(reference)
+            if not 1 <= args.timeout_ms <= 120000:
+                raise Diagnostic("LIMIT", approved.at, "timeout must be 1 to 120000 ms")
+            report = verify(lower(module), approved, timeout_ms=args.timeout_ms)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"{report['status'].upper()} {report['name']} for {report['scope']}. "
+                      f"{sum(report['checks'].values())} checks discharged by the prototype.")
+                if "issue" in report:
+                    print(json.dumps(report["issue"]))
+                    if "execution" in report:
+                        print("Replayed failure", json.dumps(report["execution"]))
+                    elif "state" in report["issue"]:
+                        print("Proof state only. No failing execution established.")
+            return {"verified": 0, "rejected": 1, "failed": 1, "open": 2}[report["status"]]
         elif args.command == "review":
             from lower_contract import lower
             from spec_report import render
@@ -166,7 +194,7 @@ def main(argv=None):
     except ModuleNotFoundError as exc:
         if exc.name != "z3":
             raise
-        print("Install tools/core/requirements-proof.txt to enable prove and review.", file=sys.stderr)
+        print("Install tools/core/requirements-proof.txt to enable prove, review and verify.", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, IndexError, argparse.ArgumentTypeError,
             RecursionError) as exc:

@@ -139,6 +139,12 @@ class Checker:
                 self.block(child, self.result)
             elif child.tag not in {"size", "param", "result"}:
                 self.unsupported(child, f"unsupported function clause {child.tag}")
+        if not any(p.tag == "post" for p in function.children):
+            self.fail(function, "expected at least one postcondition")
+        for size in self.sizes:
+            if not any(p.tag == "param" and p.children[0].value.startswith(f"[{size}]")
+                       for p in function.children):
+                self.unsupported(function, f"size {size} needs an input array")
         return self.types
 
     def hint(self, node: Node) -> str | None:
@@ -198,7 +204,7 @@ class Checker:
                 self.fail(node, f"literal {value} does not fit {type_}", "LITERAL")
         return self.note(node, type_)
 
-    def expr(self, node: Node, expected: str | None = None, *, logic=False) -> str:
+    def expr(self, node: Node, expected: str | None = None, *, logic=False, operand=True) -> str:
         tag, children = node.tag, node.children
         if tag == "number":
             type_ = self.number(node, expected, logic)
@@ -237,7 +243,10 @@ class Checker:
         elif tag == "call":
             type_ = self.call(node, expected, logic)
         elif tag == "if":
-            type_ = self.branch(node, expected, logic)
+            if operand and (len(children) != 3 or any(
+                    len(b.children) != 1 or b.children[0].tag != "tail" for b in children[1:])):
+                self.unsupported(node, "an operand needs two pure value branches")
+            type_ = self.branch(node, expected, logic, operand)
         elif tag == "is":
             self.pattern(node, logic)
             type_ = "bool"
@@ -346,15 +355,16 @@ class Checker:
                 self.fail(node, "same requires equal array element types")
         return "u32" if name in {"len", "count", "hits"} else "bool"
 
-    def branch(self, node: Node, expected: str | None, logic: bool) -> str:
+    def branch(self, node: Node, expected: str | None, logic: bool, operand: bool) -> str:
         condition, then, *otherwise = node.children
         self.expr(condition, "bool", logic=logic)
         if not otherwise:
             self.block(then, "unit", logic=logic)
             return "unit"
         context = expected or self.hint(node)
-        first = self.block(then, context, logic=logic)
-        second = self.block(otherwise[0], context or (first if first != "never" else None), logic=logic)
+        first = self.block(then, context, logic=logic, operand=operand)
+        other_type = context or (first if first != "never" else None)
+        second = self.block(otherwise[0], other_type, logic=logic, operand=operand)
         return second if first == "never" else first
 
     def target(self, node: Node) -> str:
@@ -370,18 +380,20 @@ class Checker:
             return self.note(node, element)
         self.fail(node, "assignment requires a mutable local or array element", "MUTATION")
 
-    def block(self, node: Node, expected: str | None, *, logic=False) -> str:
+    def block(self, node: Node, expected: str | None, *, logic=False, operand=False) -> str:
         with self.scope():
             result, terminated = "unit", False
             for child in node.children:
+                if terminated:
+                    self.fail(child, "unreachable instruction after return", "UNREACHABLE")
                 if child.tag == "tail":
-                    result = self.expr(child.children[0], expected, logic=logic)
+                    result = self.expr(child.children[0], expected, logic=logic, operand=operand)
                     self.note(child, result)
                 else:
                     if logic:
                         self.fail(child, "logic expressions cannot execute statements")
                     statement_type = self.statement(child)
-                    terminated = terminated or statement_type == "never"
+                    terminated = statement_type == "never"
                     self.note(child, statement_type)
             return self.note(node, "never" if terminated else result, expected)
 
@@ -399,7 +411,7 @@ class Checker:
             self.expr(children[0], self.result)
             return "never"
         elif tag == "do":
-            return self.expr(children[0], "unit")
+            return self.expr(children[0], "unit", operand=False)
         elif tag == "while":
             condition, *clauses, body = children
             self.expr(condition, "bool")

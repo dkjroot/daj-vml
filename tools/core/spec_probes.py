@@ -94,19 +94,19 @@ def probe(shape, replay):
     # Try a constant independent of every input. A SAT answer needs a
     # second, quantifier-free check for a counterexample to that constant.
     variables = [v for x in shape.inputs.values() for v in fields(x)]
-    if variables:
-        condition = z3.ForAll(variables, z3.Implies(shape.admitted, shape.post))
-        model = query(shape.valid, condition)
-        if model is None:
-            reports.append(dict(code="CONSTANT", status="refuted"))
-        else:
-            proposal = fixed(model, result)
-            if query(shape.admitted, z3.Not(substitute(shape.post, result, proposal))) is not None:
-                raise Inconclusive("counterexample to a proposed constant")
-            answer, inputs = concrete(proposal), shape.row["admitted_example"]
-            replay(spec, inputs, answer)
-            reports.append(dict(code="CONSTANT", status="proved", inputs=inputs, results=[answer],
-                                message="One fixed result works for every admitted input."))
+    body = z3.Implies(shape.admitted, shape.post)
+    condition = z3.ForAll(variables, body) if variables else body
+    model = query(shape.valid, condition)
+    if model is None:
+        reports.append(dict(code="CONSTANT", status="refuted"))
+    else:
+        proposal = fixed(model, result)
+        if query(shape.admitted, z3.Not(substitute(shape.post, result, proposal))) is not None:
+            raise Inconclusive("counterexample to a proposed constant")
+        answer, inputs = concrete(proposal), shape.row["admitted_example"]
+        replay(spec, inputs, answer)
+        reports.append(dict(code="CONSTANT", status="proved", inputs=inputs, results=[answer],
+                            message="One fixed result works for every admitted input."))
 
     for p in spec.params:
         x = shape.inputs[p.name]

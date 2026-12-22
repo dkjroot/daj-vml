@@ -31,6 +31,8 @@ def main() -> int:
     if parser.parse_args().with_proof:
         checks.append(("specification verifier", [sys.executable, "-m", "unittest", "-q", "test_spec"],
                        TOOLS / "core"))
+        checks.append(("implementation verifier", [sys.executable, "-m", "unittest", "-q", "test_impl"],
+                       TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     failed = []

@@ -179,6 +179,56 @@ such as a constant result. Neither is a claim about other lengths.
 A model can use these cases to propose a stronger declaration. Changing
 what's promised is still the designer's decision.
 
+## Verify an implementation
+
+[Install the solver](#optional-symbolic-checking) first. Run these from
+the project root. The file after `--against` is the declaration you've
+agreed to. Keep that revision fixed. Changing the declaration inside the
+implementation will then fail the comparison.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python tools\core\daj.py verify tools\core\examples\search.daj --against tools\core\examples\search.spec.daj
+.venv\Scripts\python tools\core\daj.py verify tools\core\examples\sort.daj --against tools\core\examples\sort.spec.daj
+.venv\Scripts\python tools\core\daj.py verify tools\core\examples\selection.daj --against tools\core\examples\sort.spec.daj
+.venv\Scripts\python tools\core\sort_lab.py baseline --inductive
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py verify tools/core/examples/search.daj --against tools/core/examples/search.spec.daj
+.venv/bin/python tools/core/daj.py verify tools/core/examples/sort.daj --against tools/core/examples/sort.spec.daj
+.venv/bin/python tools/core/daj.py verify tools/core/examples/selection.daj --against tools/core/examples/sort.spec.daj
+.venv/bin/python tools/core/sort_lab.py baseline --inductive
+~~~
+
+Try swapping `sort.daj` for `sort.original.daj` with `--style original`.
+You can use the same Rust-style declaration. Use `--spec-style original`
+if the declaration is in the other spelling too. Try `sort.weak.spec.daj`
+to see the contract comparison reject a change in what's promised.
+
+|Verdict|Exit|What happened|
+|---|---|---|
+|Verified|0|The prototype proved safety, termination and the exact contract for every admitted input, including every admitted `u32` length.|
+|Rejected|1|The two declarations differ or the input domain is empty.|
+|Failed|1|Running Core on an admitted input reproduced a fault. See `execution` for the actual input and failure.|
+|Open|2|A proof obligation remains, the solver ran out of time or replay couldn't confirm the evidence.|
+
+Use `--json` for the proof report and `--timeout-ms` to change the
+15-second budget. Source errors still use the regular diagnostics on
+standard error. An issue's `state` is a solver example. Its values can
+be impossible during execution. In particular, if the outer loop forgets
+that the prefix is sorted, the inner loop may fail its entry check.
+Adding the missing fact can close the proof without changing the algorithm.
+
+The [Core rules](../../vision/core.md#verifying-a-body) explain how the
+verifier handles symbolic lengths, order and occurrence counts, and which
+parts still have to be trusted. Use `review` separately to look for
+surprising cases the contract allows. A proof can't tell you that you
+asked for the wrong thing.
+
 ## What the commands establish
 
 | Command | Evidence |
@@ -192,6 +242,7 @@ what's promised is still the designer's decision.
 | `check FILE` | Scope, binding discipline, scalar and array types, clause types and permitted operations in the supported subset. |
 | `run FILE INPUT [--engine surface or core]` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
 | `review FILE` | Checks the declaration in the stated scope and reports choices for the designer. Requires Z3. |
+| `verify FILE --against SPEC` | All admitted lengths and values for an implementation of a separate declaration. Requires Z3. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or
@@ -199,7 +250,8 @@ proof gap, positions refer to the reconstructed function. The default
 execution budget is 10,000 units of work. Change it with `--fuel`.
 Resource limits, unimplemented features and solver timeouts are
 inconclusive. Single-file checks use exit code 1 for a rejected program
-or an open obligation, 2 for usage errors and inconclusive checks.
+or a failed fixed-length obligation, 2 for usage errors and inconclusive checks.
+`verify` returns 2 for an open proof.
 `compare` returns 1 for different trees.
 
 ### Scope
@@ -220,7 +272,9 @@ or an open obligation, 2 for usage errors and inconclusive checks.
   (sorted prefix) and `same` (equal multisets). Replay restricts these
   task-specific predicates to the appropriate questions.
 * Some choices are provisional. Both branches after an `if` must be
-  braced. An initialiser like `let mut i = 0;` has no expected bounded
+  braced. A function requires a postcondition, and a size needs an input
+  array. An `if` inside an operand needs two pure value branches, even
+  when nested. An option test with `is` binds before equality. An initialiser like `let mut i = 0;` has no expected bounded
   type here. Write `let mut i: u32 = 0;`. The parser uses R3 precedence,
   so `a + b / 2` has a unique tree. It doesn't decide whether that layout
   satisfies the card's advice on mixed arithmetic. Use `a + (b / 2)`.
@@ -251,6 +305,8 @@ python3 -m venv .venv
 .venv/bin/python tools/core/daj.py prove tools/core/examples/sort.daj --length 3
 .venv/bin/python tools/core/sort_lab.py baseline
 ~~~
+
+### Fixed-length comparison with `prove`
 
 The translation in [proof.py](proof.py) uses Z3 integer expressions
 and separate range checks at executable operations. It first looks for
@@ -304,6 +360,34 @@ executable tree. A trial only starts after the controls pass. It stops
 each case on success or after the requested one to three attempts.
 An unsuccessful model attempt is data. Results, requests and responses
 stay under ignored `tools/core/.runs/`. No model-generated host code runs.
+
+Add `--inductive` to either `baseline` or `local` for the Milestone 3
+exercise. The controls must first pass a standalone declaration review
+at lengths 0 to 3, verify the intact sort for all lengths, and expose both
+faults and the missing invariant. Every accepted repair must pass the
+same nine examples on both interpreters, agree with Python's sort and
+verify against [sort.spec.daj](examples/sort.spec.daj) for all admitted
+inputs. A source rejection or an open obligation consumes an attempt.
+
+### Local repair results
+
+One run with up to two attempts per case on the local `local-chat` endpoint used temperature
+zero and up to 4,096 output tokens per attempt. Each later attempt saw
+its previous submission and the tool diagnostics. No human edited any
+submission or supplied an invariant.
+
+|Starting point|Examples passed per attempt|Proof per attempt|Verified repairs / submissions|
+|---|---|---|---|
+|Duplicate overwritten|9/9|Verified|1/1|
+|Input returned unchanged|9/9, 9/9|Preservation open, then verified|1/2|
+|Missing invariant, executable fixed|9/9|Verified|1/1|
+
+Two of three passed first time. All three eventually verified. Replaying
+the four submissions gave the same decisions. Each accepted repair also
+matched an independent sort on all 364 arrays of length 0 through 5 over
+minimum `i32`, zero and maximum `i32`. This was a small development
+exercise on known tasks. The endpoint reported its alias only, so don't
+treat this as a comparison of model revisions.
 
 ## Replay a Stage 0 run
 

@@ -246,6 +246,20 @@ class ExecutableTests(unittest.TestCase):
                 bad = replace(program, body=replace(body, args=args))
                 self.diagnostic("CORE", execute, bad, {}, fuel=0)
 
+    def test_pure_operand_has_exactly_one_value(self):
+        program = lower(parse("""fn f(c: bool) -> r: bool
+ post true
+{ let x = if c { true } else { false }; x }"""))
+        binding, tail = program.body.args
+        branch, = binding.args
+        cond, yes, no = branch.args
+        empty = Code("block", "unit", cond.at)
+        extra = Code("if", "unit", cond.at, args=(cond, empty, empty))
+        corrupted = replace(yes, args=(extra, *yes.args))
+        changed = replace(binding, args=(replace(branch, args=(cond, corrupted, no)),))
+        bad = replace(program, body=replace(program.body, args=(changed, tail)))
+        self.diagnostic("CORE", validate, bad)
+
     def test_well_typed_corruption_still_needs_semantic_checks(self):
         program = lower(example("search"))
         lo, hi, loop, none = program.body.args
@@ -261,7 +275,9 @@ class ExecutableTests(unittest.TestCase):
         self.diagnostic("UNSUPPORTED", lower, example("search.spec"))
         self.diagnostic("UNSUPPORTED", lower, parse(
             "fn f(x: u32) -> r: u32\n post true\n{ let a = [x]; a[0] }"))
-        self.diagnostic("CORE", lower, parse("fn f(x: u32) -> r: u32 { x }"))
+        self.diagnostic("UNSUPPORTED", lower, parse(
+            "fn f() -> r: bool\n post true\n{ let a = some(true); a is none }"))
+        self.diagnostic("TYPE", lower, parse("fn f(x: u32) -> r: u32 { x }"))
 
     def test_cli_core_modes(self):
         for name in ("sort", "search"):

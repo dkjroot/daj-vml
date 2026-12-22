@@ -245,10 +245,9 @@ original judgement in both directions. Keep unsupported cases separate.
 **The first executable experiment covers a small subset.** The
 [reference front end](../tools/core/README.md) builds matching trees
 from the paired reference programs. It checks and interprets some of
-them. Its optional solver reasons about every admitted element value
-at a selected length. The [sorting exercise](../tools/core/README.md#try-a-repair)
-keeps concrete tests, solver scope and model attempts separate.
-The full demonstration below still needs a proof for arbitrary lengths.
+them. With the solver, [verify an implementation](../tools/core/README.md#verify-an-implementation)
+for every admitted input. The [sorting exercise](../tools/core/README.md#try-a-repair)
+keeps concrete tests, fixed-length experiments and all-length proofs separate.
 
 ### Four milestones for the first verified library
 
@@ -272,10 +271,14 @@ when we extend that part to effects, workers and the GPU.
    [verdict rules](core.md#reviewing-a-declaration) cover all scalar
    values at selected lengths. Unchecked lengths and inconclusive
    obligations remain open. No automatic approval of intent.
-3. **Implementation verifier.** Verify search, then sorting, for every
-   admitted length and value. Require safety, termination and the exact
-   approved contract. Reject deliberate faults and keep an insufficient
-   invariant distinct from a failing execution. Run the repair trials below.
+3. **Implementation verifier. Complete for the first subset.** The
+   [Core verifier](core.md#verifying-a-body) checks the exact approved
+   declaration, safety, termination and all result paths for every admitted
+   length and value. Binary search, insertion sort and selection sort pass.
+   [Regression checks](../tools/core/test_impl.py) cover both spellings of
+   all 15 runnable references, deliberate faults and an insufficient loop
+   invariant. The [local repair trials](../tools/core/README.md#local-repair-results)
+   produced three verified repairs in four submissions.
 4. **Verified composition.** Register the checked components. Prove a
    second consumer from interfaces alone. Reuse a compatible revision,
    detect a renamed copy and refuse to infer first-match behaviour from
@@ -301,14 +304,14 @@ value. Sorting `[3, 1, 3]` yields `[1, 3, 3]`; returning `[1, 3]` would
 satisfy ordering alone and must fail the permutation rule. The choice of
 algorithm remains open.
 
-Three independent repair trials run against the same approved spec. The
+Three independent repair trials use the same [approved spec](../tools/core/examples/sort.spec.daj). The
 model gets the candidate, the diagnostics and the usual DAJ tools; the case
 labels below stay in the scoring plan so the model has to diagnose the fault.
 
 |Trial|Evidence available to the model|Successful repair|
 |-|-|-|
-|Loses duplicates|On `[3, 1, 3]` the candidate returns `[1, 3]`. A unit test exposes the missing occurrence even though the output is ordered.|Repair the algorithm, pass the regression test and verify both ordering and occurrence counts for all admitted inputs.|
-|Leaves input unsorted|The candidate returns its input unchanged. On `[2, 1]` a unit test expecting `[1, 2]` fails, even though the output contains exactly the right values.|Repair the algorithm, pass the ordering regression and verify the full spec.|
+|Loses duplicates|On `[3, 1, 3]` the candidate produces `[1, 1, 3]`. This preserves the required array length and order but loses a `3`.|Repair the algorithm, pass the regression test and verify both ordering and occurrence counts for all admitted inputs.|
+|Leaves input unsorted|The candidate returns its input unchanged. The first ordering failure is on `[3, 1, 3]`. Even `[2, 1]` fails despite containing the right values.|Repair the algorithm, pass the ordering regression and verify the full spec.|
 |Correct algorithm, missing invariant|The unit tests pass. With a needed loop invariant removed, the verifier reports an outstanding obligation (established beforehand to be dischargeable by the original invariant under the same budget).|Keep the executable body fixed and supply a machine-checked invariant that lets DAJ verify the full spec.|
 
 The same regression suite (empty, singleton, already sorted, reversed and
