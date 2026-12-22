@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from daj import main
-from discovery import compare
+from discovery import compare, describe_match
 from executable_core import validate
 from library import Library, declaration, resolve
 from library_io import load, save
@@ -67,6 +67,35 @@ class Upgrades(unittest.TestCase):
         strong = component("fn yes() -> r: bool\n post r", "true")
         with self.assertRaisesRegex(Diagnostic, "INCOMPATIBLE"):
             Library([weak], base=Library([strong]))
+
+    def test_logical_equivalence_and_looser_requests(self):
+        exact = component("fn step(x: u32) -> r: u32\n pre x < 100\n post r == x + 1", "x + 1")
+        equivalent = component("fn next_value(y: u32) -> z: u32\n pre y <= 99\n post z - 1 == y", "1 + y")
+        looser = component("fn increase(y: u32) -> z: u32\n pre y < 100\n post z > y", "y + 2")
+        lib = Library([exact])
+        for request, relationship in ((equivalent, "equivalent"), (looser, "stronger")):
+            wanted = declaration(request.spec)
+            match, = lib.find(wanted)
+            self.assertEqual(match["relationship"], relationship)
+            with self.assertRaisesRegex(Diagnostic, "REUSE"):
+                Library([request], base=lib)
+            new, _, changes, _ = proposal(lib, wanted, request.body, "rust")
+            self.assertIn("{ step(y) }", new)
+            self.assertIn("same inputs" if request == equivalent else "rules out", changes[0])
+        # The looser result condition does not excuse an unsupported input.
+        too_wide = declaration(looser.spec.replace("y < 100", "y <= 100"))
+        gap, = lib.find(too_wide)
+        self.assertEqual(gap["status"], "incompatible")
+        self.assertEqual(gap["example"]["inputs"], {"y": 100})
+        narrower = declaration(equivalent.spec.replace("y <= 99", "y < 20"))
+        match, = lib.find(narrower)
+        self.assertEqual(match["relationship"], "stronger")
+        self.assertEqual(match["reverse_example"]["gap"], "precondition")
+        with patch("discovery.compare", side_effect=[dict(status="compatible"),
+                                                     dict(status="open", reason="timeout")]):
+            result = describe_match(narrower, declaration(exact.spec))
+            self.assertEqual(result["relationship"], "compatible")
+            self.assertEqual(result["reverse_reason"], "timeout")
 
     def test_conflicting_successors_and_unknowns(self):
         weak = component("fn any_value() -> r: bool\n post true", "not false")
@@ -126,6 +155,13 @@ class Upgrades(unittest.TestCase):
                                                                        "let v = a and b; v or c }"))])
 
     def test_local_lint_and_preserved_header(self):
+        _, _, changes, _ = proposal(self.current, declaration(SPEC), PRESENT, "rust")
+        self.assertIn("function `present`", changes[0])
+        self.assertIn("line 5", changes[0])
+        self.assertIn("from `enabled and search(xs, key) is some(i)`", changes[0])
+        self.assertIn("to `enabled and first(xs, key) is some(i)`", changes[0])
+        self.assertIn("library function `search` is deprecated", changes[0])
+        self.assertIn(FIRST.purpose, changes[0])
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "example.dajlib"
             save(self.current, path)

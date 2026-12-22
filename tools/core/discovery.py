@@ -78,7 +78,7 @@ def counterexample(wanted, candidate, issue):
 
 
 def compare(wanted, candidate, *, timeout_ms=3000):
-    """Verify a forwarding caller. Only call this with registered candidates."""
+    """Verify a forwarding caller. The candidate must have a verified implementation."""
     if signature(wanted) != signature(candidate):
         return dict(status="different types")
     if wanted == candidate:
@@ -124,3 +124,18 @@ def compare(wanted, candidate, *, timeout_ms=3000):
     if example:
         return dict(status="incompatible", example=example)
     return dict(status="open", reason=issue["message"])
+
+
+def describe_match(wanted, candidate):
+    """Distinguish mutual substitution from a strictly stronger offering."""
+    match = compare(wanted, candidate)
+    if match["status"] != "compatible":
+        return match
+    # The forward proof supplies a total implementation of the requested
+    # contract. It is now safe to use that contract in the other direction.
+    reverse = compare(candidate, wanted)
+    if reverse["status"] == "compatible":
+        return dict(match, relationship="equivalent")
+    if reverse["status"] == "incompatible":
+        return dict(match, relationship="stronger", reverse_example=reverse["example"])
+    return dict(match, relationship="compatible", reverse_reason=reverse["reason"])

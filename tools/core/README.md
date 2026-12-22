@@ -303,7 +303,9 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
   component, put it in a manifest and use `register --base` with a new
   output filename. Use the same component name to replace an entry.
   Changes must preserve existing promises. Submit migrations of affected
-  library callers in the same update. Existing snapshots stay on disk.
+  library callers in the same update. Client apps can stay on their
+  pinned version and migrate separately. Publishing the library never
+  requires checking or rewriting those apps.
 - Each `[[component]]` needs `spec`, `body`, `purpose` and `gap`.
   Paths are relative to the manifest. `style` and `spec_style` default
   to `"rust"` and can independently be `"original"`.
@@ -317,6 +319,24 @@ python tools/core/daj.py verify tools/core/examples/first.bad.daj --against tool
   boundary. `*.dajlib` is ignored by Git. See the
   [composition rules](../../vision/core.md#verified-composition)
   for proof reuse, copy detection and limits.
+
+### How closely does a specification have to match?
+
+`library FILE --find SPEC` checks the meaning of the formal clauses for
+matching parameter and result types. Argument order matters. Names and
+the way you write the arithmetic can differ. For example, take a library
+function with a `u32` input `x` and result `r`. It requires `x < 100`
+and promises `r == x + 1`.
+
+|Your request for input `y` and result `z`|What the checker can establish|
+|---|---|
+|`pre y <= 99`, `post z - 1 == y`|Equivalent. Both allow exactly the same inputs and results.|
+|`pre y < 100`, `post z > y`|The library promise is stronger. Adding one is sufficient, even though adding two would also do.|
+|`pre y <= 100`, `post z > y`|Incompatible. You need to handle 100 and the library makes no promise there.|
+
+If substitution works in one direction and the reverse check times out,
+the tool reports compatibility and leaves equivalence open. The separate
+approved declaration of your own function still has to match its header.
 
 ### Check for upgrades
 

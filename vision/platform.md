@@ -490,9 +490,11 @@ Unmeasured performance stays unknown. Two incomparable operations can
 both meet a third, less demanding request. Show that choice to the
 designer. Manifest order, popularity and a solver timeout cannot settle it.
 
-**Deprecation requires action.** Block new uses and require migration of
-current callers with the update. A pinned historic release is still a
-record of what shipped. Run the same upgrade check locally, on changes
+**Deprecation requires action.** When publishing a library, migrate affected
+callers inside that library in the same update. Client applications can
+keep using their pinned release. They do not hold up publication. When
+adopting the new library they must replace deprecated calls before their
+own code can pass verification. Run the same upgrade check locally, on changes
 and when a new catalogue arrives, even if no application source changed.
 AI maintainers should propose the verified migration at the first such
 opportunity. In authorised CI this means opening a draft MR or PR.

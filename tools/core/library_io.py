@@ -74,6 +74,16 @@ def label(item):
     return f"deprecated, use {item['replacement']}" if item["replacement"] else "current"
 
 
+def explain_match(item):
+    if item["relationship"] == "equivalent":
+        return "The two specifications accept the same inputs and allow the same results."
+    if item["relationship"] == "compatible":
+        return "This function meets the requested specification. Equivalence remains unproved."
+    if item["reverse_example"]["gap"] == "precondition":
+        return "This function meets the requested specification and accepts additional inputs."
+    return "This function meets the requested specification and rules out some otherwise permitted results."
+
+
 def show(library, action, *, as_json):
     rows = list(library.records.values())
     if as_json:
@@ -132,6 +142,8 @@ def run(args):
                 print("No matching signatures in this snapshot.")
             for item in matches:
                 print(f"{item['name']} {item['revision']}  {label(item)}  {item['status']}  {item['purpose']}")
+                if item["status"] == "compatible":
+                    print(" ", explain_match(item))
                 if "example" in item:
                     print("  Replayed gap", json.dumps(item["example"]))
                 if "reason" in item:

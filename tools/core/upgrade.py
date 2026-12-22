@@ -9,7 +9,7 @@ import tomllib
 
 from decomposition import check_decomposition, walk
 from library import declaration, resolve
-from library_io import load, read
+from library_io import explain_match, load, read
 from lower_contract import lower as contract
 from parser import lex, parse
 from tree import Diagnostic
@@ -27,7 +27,7 @@ def proposal(library, approved, source, style):
     program = resolve(module, library._programs)
     rows = library.records
     candidates = [m for m in library.find(approved) if not m["replacement"]]
-    matches = [m["name"] for m in candidates if m["status"] == "compatible"]
+    matches = {m["name"]: m for m in candidates if m["status"] == "compatible"}
     unresolved = [m["name"] for m in candidates if m["status"] == "open"]
     if unresolved:
         raise ValueError(f"{approved.name} has unresolved candidates {unresolved}")
@@ -35,7 +35,7 @@ def proposal(library, approved, source, style):
     changes = []
     if matches:
         if len(matches) != 1:
-            raise ValueError(f"{approved.name} has multiple valid alternatives {matches}. Choose by intent.")
+            raise ValueError(f"{approved.name} has multiple valid alternatives {list(matches)}. Choose by intent.")
         if approved.name in matches:
             raise ValueError(f"Remove the local {approved.name} and import the current component "
                              "at its call sites. A same-name forwarder would be recursive.")
@@ -51,19 +51,30 @@ def proposal(library, approved, source, style):
                 and all(a.op == "load" and a.value == p.name
                         for a, p in zip(tail[0].args, approved.params, strict=True))):
             source = source[:start] + "{ " + call + " }" + source[stop:]
-            changes.append(f"Line {program.body.at.line}: replace {approved.name}'s body with {{ {call} }}. "
-                           f"{target} meets every clause. {rows[target]['purpose']}")
+            changes.append(f"On line {program.body.at.line}, replace the body of function "
+                           f"`{approved.name}` with `{{ {call} }}`. {explain_match(matches[target])}")
     else:
         edits = []
         for node in walk(program.body):
             if node.op == "call" and (target := rows[node.value]["replacement"]):
                 edits.append((offset(lines, node.at), node.at.line, node.value, target))
+        changed_lines = {}
         for pos, line, old, new in sorted(edits, reverse=True):
             if source[pos:pos+len(old)] != old:
                 raise ValueError(f"Cannot locate {old} in {approved.name}")
             source = source[:pos] + new + source[pos+len(old):]
-            changes.append(f"Line {line}: {old} is deprecated. Call {new} in {approved.name}. "
-                           f"{new} covers {old} and the reverse fails.")
+            changed_lines.setdefault(line, {})[old] = new
+        updated = source.splitlines()
+        for line, replacements in sorted(changed_lines.items()):
+            reasons = []
+            for old, new in replacements.items():
+                reasons.append(f"The library function `{old}` is deprecated. "
+                               f"`{new}` accepts every input allowed by `{old}` and keeps all the guarantees of `{old}`.\n"
+                               f"The catalogue describes `{new}` as \"{rows[new]['purpose']}\"")
+            changes.append(f"In function `{approved.name}`, change line {line}\n"
+                           f"  from `{lines[line - 1].strip()}`\n"
+                           f"    to `{updated[line - 1].strip()}`\n"
+                           + "\n".join(reasons))
 
     revised = parse(source, style)
     report = library.prove(revised, approved)

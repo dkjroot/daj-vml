@@ -8,7 +8,7 @@ import z3
 
 from checker import ARITIES, NON_CORE_CALLS
 from admission import admit_snapshot, require_current
-from discovery import compare, digest, executable_id, revision, signature
+from discovery import describe_match, digest, executable_id, revision, signature
 from execute import execute
 from impl_verify import replay_failure, verify
 from lower_contract import lower as contract
@@ -165,7 +165,7 @@ class Library:
                 record = self._records[name]
                 matches.append(dict(name=name, revision=record["revision"], replacement=record["replacement"],
                                     contract=record["contract"], purpose=self._sources[name].purpose,
-                                    **compare(wanted, program.contract)))
+                                    **describe_match(wanted, program.contract)))
         return sorted(matches, key=lambda m: (bool(m["replacement"]), m["status"] != "compatible", m["name"]))
 
     def prove(self, module, approved, *, timeout_ms=15000):

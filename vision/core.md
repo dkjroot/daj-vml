@@ -474,9 +474,12 @@ No unrelated catalogue entry reserves a name.
    unresolved searches visible. The same initial set gives the same
    recommendation whichever order the manifest uses.
 3. Reject current imports of retired names, including inside a proposed
-   successor. Submit any affected callers in the same update. Existing
-   snapshots are never rewritten. Discovery shows retired contracts for
-   comparison. Only a current entry can be recommended or run.
+   successor. Submit affected components of this library in the same
+   update. Registration never scans client projects. Clients can stay
+   pinned to the previous snapshot and migrate independently. Verification
+   against the new snapshot enforces its deprecations. Discovery shows
+   retired contracts for comparison. Only a current entry can be
+   recommended or run in that snapshot.
 4. [Decomposition](../tools/core/decomposition.py) looks for a typed
    component body embedded in another computation. It matches a straight
    sequence ending in a value, with arguments supplied by local loads,

@@ -1,15 +1,17 @@
 """Catalogue policy. Only run after checking every implementation and link."""
 
 from discovery import compare, signature
-from decomposition import check_decomposition
+from decomposition import check_decomposition, walk
 from tree import Diagnostic
 
 
 def require_current(program, records):
     for spec in program.imports:
         if replacement := records[spec.name]["replacement"]:
-            raise Diagnostic("DEPRECATED", program.body.at,
-                             f"{program.contract.name} calls deprecated {spec.name}. Use {replacement}.")
+            call = next(c for c in walk(program.body) if c.op == "call" and c.value == spec.name)
+            raise Diagnostic("DEPRECATED", call.at,
+                             f"Function `{program.contract.name}` calls the deprecated library function "
+                             f"`{spec.name}`. Replace that call with `{replacement}` using the same arguments.")
 
 
 def admit_snapshot(programs, records, base, *, timeout_ms):
