@@ -77,8 +77,10 @@ apply. A required guarantee is a condition of reuse.
 **Make concurrency safe at the call site.** A caller should know from
 the interface which values move, which are lent exclusively, which calls
 can overlap and which can wait. The proposed [task rules](language.md#11-concurrency)
-make each task someone's responsibility and reject unproved sharing
-and internal wait cycles.
+require an owner and a safe path to shutdown before a task can
+start. Prefer finite jobs on bounded queues and pure handlers.
+An app-lifetime service must still close and join. An accepted job
+must always be accounted for, including on cancellation.
 
 **Rust-style syntax is the leading candidate for v0.** A model that
 already knows how to write a Rust loop may get the DAJ version right on
@@ -293,7 +295,8 @@ patch code is grounds to rethink the design.
    identical canonical source; ambiguous input produces a diagnostic and
    leaves the last accepted source intact; first-attempt type-check rates
    measured. Reject overlapping exclusive loans, leaked child tasks and
-   cyclic waits, and accept a matching example with disjoint ownership.*
+   cyclic waits, and accept a matching example with disjoint ownership.
+   Reject a service without a wakeable shutdown path.*
 2. **Verifier.** Safety obligations, validation rules, contracts,
    operation properties, frames over capability models, counterexamples, vacuity checks, standalone
    specs and `daj explain`, verification cache and a local index of verified
@@ -317,7 +320,11 @@ patch code is grounds to rethink the design.
    and CPU performance measured against C; a candidate rewrite applied when
    justified and the baseline kept when a proof is unavailable; a
    transactional rename interrupted before and after commit with title and
-   audit entry agreeing on restart. Two concurrent submissions of the same
+   audit entry agreeing on restart. Close an
+   [HTTP service](platform.md#31-application-workers-and-shutdown)
+   under load with a full queue and a lost reply. Account for every
+   accepted request and join every worker before releasing the store.
+   Two concurrent submissions of the same
    request must produce one change and one audit entry. A lost commit
    reply must be resolvable without applying the change again.*
 4. **Data parallelism and GPU.** Combinators, fusion, SIMD and

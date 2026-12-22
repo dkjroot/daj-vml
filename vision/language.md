@@ -318,7 +318,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Atomic block|`atomic &store { … }`|
 |Operation properties|`@guaranteed`, `@atomic`, `@atomic(db)`, `@idempotent`, `@idempotent(request)`|
 |Transaction provider|`@transactional` on a module or capability|
-|Task properties|`@concurrent`, `@nonblocking`|
+|Task properties|`@concurrent`, `@nonblocking`, `@service` (a lifetime tied to an owning scope)|
 |Error propagation|`try e`|
 |Function value|`\x, y -> x * y` (always pure)|
 |Logic|`and`, `or`, `not`, `=>`, `all x in r: p`, `any x in r: p`|
@@ -326,7 +326,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Tagged template|`sql"… {v} …"`, `html"…"`|
 |Proofs|`inv`, `measure`, `lemma`, `ghost`, `assert e by { }`, `check(e)`|
 |Tests|`test "name" { … }`|
-|Concurrency|`par(f(x), g(y))`, `scope { spawn f(a) }` with checked child outcomes|
+|Concurrency|`par(f(x), g(y))`, `scope`, `spawn f(a)` with [checked task controls](#112-one-lifecycle)|
 |Requirements on the compiler|`@host`, `@device`, `@shared` (plane), `@par` (must parallelise), `@notrap`|
 
 These property annotations are **proposed release requirements**.
@@ -1004,9 +1004,10 @@ or by a fallible reservation before entry. An unavailable budget can
 reject admission. Once admitted, execution can't silently run out of
 fuel or take a cancellation exit. Defer cancellation to a safe boundary
 or expose it as a checked outcome. Host failure outside the published
-model, such as loss of power, remains outside this promise. A service
-that runs indefinitely must expose a checked stop or failure outcome
-and the `Sched` effect. It can't be guaranteed.
+model, such as loss of power, remains outside this promise. An open-ended
+[`@service`](#111-jobs-and-services) must expose a checked stop or failure
+outcome and the `Sched` effect. It can't be guaranteed. Its individual
+handlers can be.
 
 ### 6.9 Text and bytes
 
@@ -1158,9 +1159,9 @@ remaining failure paths so a caller can account for them.
 
 Functions are **total by default**. Structural recursion and simple counting
 loops get their `measure` inferred; anything else needs one written.
-Non-terminating code (servers, event loops) is only allowed in functions that
-hold a `Sched` capability, so "this might never return" is visible in the
-signature.
+Only an [`@service`](#111-jobs-and-services) with `Sched` may stay
+open indefinitely. It must still establish progress through shutdown.
+Merely observing a schedule doesn't exempt a function from termination.
 
 ### 8.3 Explicit runtime checks
 
@@ -1674,36 +1675,173 @@ check the version at commit, or give the balance to one owner that
 processes requests in sequence. The compiler must reject an unprotected
 read followed by a stale write under an increment contract.
 
-**Structured tasks.** Each `spawn` lives in a `scope`. Move owned data,
-channel endpoints and explicitly split capabilities into children. No
-detached work, captured loans, shared mutable host memory, application
-locks or host memory atomics. Reserve child budgets before launch.
-If a launch fails, the parent retains the untransferred resources.
+### 11.1 Jobs and services
 
-A scope joins all children on every exit, including early return and
-failure. An unhandled child failure requests sibling cancellation.
-Deliver cancellation at declared safe points and wake blocked channel
-operations. Close the task's endpoints on exit, including abnormal
-unwind. Await cleanup and surface every child result, error, trap and
-cancellation in spawn order. A child in guaranteed work completes
-that work before acknowledging cancellation. A completed external
-effect survives cancellation. Any undecided transaction follows
-[the transaction protocol](#97-transactional-modules).
+**The compiler must establish how a task can finish before it can
+start.** A task belongs to exactly one enclosing `scope`. Most tasks
+take an input, produce one checked outcome and end. A batch normally
+uses a bounded queue of these finite jobs and a bounded number of
+workers. The runtime can reuse a worker without extending the lifetime
+of a job's authority or local state.
 
-A child outcome is a checked value with separate alternatives for
-completion (including its declared result), trap and cancellation.
-A scope owns these outcomes until the parent consumes them. If several
-channels are ready, a scheduling-dependent `select` requires `Sched`.
+Use `@service` for a loop that can stay open for the lifetime of its
+owner, such as an HTTP listener. It requires `Sched`, a named owner,
+a close condition and a checked shutdown contract. Each request still
+has finite work and resource bounds. A worker pool that stays open
+between requests is a service even if its handlers are pure. The
+application root is a scope too. There is no detached task or global
+worker that can outlive it.
 
-**Waiting must be justified.** Channels are bounded and carry owned
-values. A send that can't proceed returns the undelivered value with
-a checked full or closed outcome. Receiving from a closed, drained
-channel reports closure. Treat every possible blocking dependency,
-including joins and waits inside callees, as an edge from the waiter
-to the task needed for progress. Accept a blocking internal wait only
-if the compiler proves that every such edge descends in a common
-well-founded order. Reject cycles and unknown dependencies. A parent
-joining a child that waits for a message from that parent is a cycle.
+Every launch must establish all of the following, including through
+callees and children.
+
+- Each wait can finish or be woken on shutdown. Every computation reaches
+  completion or a safe interruption point within a stated work bound.
+  For guaranteed work the bound covers completion.
+- Closing stops new admission. The work already accepted has a finite
+  path to completion, cancellation or explicit recovery. It can't
+  replenish its own queue indefinitely.
+- Resources for final outcomes, cleanup and joining are reserved separately
+  from the work budget. A full queue or exhausted job budget can't prevent
+  the owner signalling shutdown or accounting for a failed job.
+
+A service may wait indefinitely **while open**. Once closure starts, its
+remaining work must have a decreasing bound under the declared scheduling
+and host assumptions. A stop flag that the worker might never read
+doesn't meet this requirement. An unsupported proof blocks release.
+
+### 11.2 One lifecycle
+
+These operations belong to the language. An ordinary handler only
+implements the job. The runtime owns the control path and the scope
+owns the right to join. Every task has the same controls. A library
+cannot omit or replace them. The spellings below are proposals.
+
+|Owner operation|Effect|
+|-|-|
+|Start with `spawn f(x)`|Reserve resources and register the child and its close conditions before it can run. Return a scope-bound task handle or a checked launch error. A failed launch transfers nothing. A restart is a new task with a fresh identity.|
+|`status(t)`|Read a consistent snapshot of phase, waiting reason, queued and active counts and close reason. It confers no authority and reserves nothing.|
+|`close_when(&t, event)`|Add a one-shot reason to request graceful stop. An already-fired event takes effect immediately.|
+|`stop(&t)`|Seal admission and drain accepted work. An ordinary running job finishes. An idle worker wakes and closes once its queue is drained.|
+|`interrupt(&t)`|Seal admission, cancel queued jobs and request cooperative cancellation of active work. Wake registered waits. Never kill a thread or inject an exception.|
+|`join(t)`|Wait for terminal cleanup and consume the single right to collect the checked outcome. The scope joins any remaining children on every exit.|
+
+The scope observes **running**, **draining**, **interrupting**,
+**closing** and **finished**. A finite job can go straight from running
+to closing. Draining and interrupting both forbid new jobs. No new
+job may start in interrupting. Draining can escalate to interruption.
+Closing runs cleanup and cannot be reversed or skipped. Repeated
+stop and interrupt requests are harmless. A weaker request never undoes a
+stronger one. A late request can't change an established result.
+Only a finished task can yield a successful join, even if its work
+failed. A timed wait that expires retains the join right. It establishes
+only that the parent hasn't observed completion yet.
+
+A status snapshot can be stale by the next instruction. Use a checked
+send or join to act on current state. Observing scheduling-dependent
+status requires the owner's `Sched` authority. The scope may delegate
+a read-only view that cannot outlive the task scope.
+The owner alone controls the lifecycle unless it explicitly delegates
+a narrower authority, such as permission to request a stop.
+
+**Close conditions are latched events.** Explicit stop, a registered event or
+closure of the last producer's endpoint seals the relevant input,
+whichever occurs first. Owner closure is mandatory and propagates
+in pipeline order as described below. An event can be a deadline
+backed by `Clock`, a finite job count or an owned message from another
+component. Install conditions needed from the first instruction at launch.
+For a service the launch contract names its initial close event.
+If it has already fired, the service starts sealed.
+Later registration atomically checks and subscribes, so a racing event
+can't be missed. Adding a condition can only shorten the lifetime.
+Conditions cannot call arbitrary code or read shared mutable state.
+Queue emptiness is temporary while a producer can still send.
+
+### 11.3 Bounded queues and ownership
+
+Move owned inputs, endpoints and explicitly split capabilities into
+tasks. No captured loans, shared mutable host memory, application locks
+or host memory atomics. Prefer a pure handler and a single owner for
+each mutable resource. Synchronise at hand-off, join and publication.
+Allow a second writer only with a proof of disjointness or a common
+serialisation protocol.
+
+A queue has a fixed capacity and a worker limit. The default order of
+dispatch is FIFO by successful admission. Completion can be out of
+order. Use sequence numbers and a bounded ordered collector when order
+matters. Observable choices between ready channels require `Sched`.
+
+**Acceptance is one indivisible decision.** A successful send transfers
+ownership of the job and reserves a place for its outcome. A full or
+closed queue returns the original value in a checked error. Racing
+close and send has just two possibilities. The queue accepts the job
+before sealing and owes an outcome, or the sender keeps it. Checking
+status first can't change this rule. Control signals never compete with
+jobs for space. Limit outstanding results as well as inputs. If outcome
+capacity runs out, backpressure applies to admission, never to cleanup.
+
+Each accepted job has one owner until it settles and exactly one final
+accounting entry. This invariant holds at every step within a live scope.
+
+```
+accepted = queued + active + settled
+```
+
+Here `settled` counts all outcomes, including ones already collected.
+A job is dispatched at most once. The scope owns the result record
+until collection. A cancellation before dispatch returns the unstarted
+input or runs its declared disposal protocol, including
+any `once` values. An active job owns cleanup of its resources. The
+scope must consume each outcome or pass it to a checked collector.
+A terminal task has no pending jobs, live descendants or open endpoints.
+One recorded outcome doesn't establish exactly-once delivery of a
+network effect. Crash recovery needs a durable protocol.
+
+### 11.4 Interruption and clean exit
+
+The runtime delivers interruption at safe points and wakes blocked
+operations even if a queue is full. If normal completion wins the race,
+preserve its actual result. A guaranteed call already admitted completes
+before interruption is acknowledged. A cancelled task must account for
+any effects already published. Admission to a queue reserves an
+outcome. Admission to guaranteed execution is a separate step at
+dispatch, after the required resources have been reserved. Before commit, an interrupted transaction
+rolls back. Once commit is requested, preserve the decision or hand off
+its identity for recovery under [the transaction protocol](#97-transactional-modules).
+An unknown outcome cannot be reported as a successful cancellation.
+
+A child outcome records its declared result, trap or cancellation plus
+any cleanup and recovery obligations. A scope also handles early returns
+and parent failures. An unhandled child failure requests interruption
+of siblings. Preserve the original cause and every other outcome in
+spawn order. A later cancellation can't overwrite the original error. Close
+endpoints on every exit, including abnormal unwind.
+
+On normal scope exit, stop external admission first. Drain a pipeline
+from producers towards consumers. Keep downstream queues and result
+collectors available to accepted upstream work until the last producer
+closes. Closing the root doesn't simultaneously cut every internal
+channel. Escalate to interruption at the declared drain deadline.
+Join children before releasing resources they use. A timeout cannot
+detach work. If the host breaks a shutdown assumption, report an
+unclean exit and follow the host containment and recovery policy.
+Never claim clean shutdown with work still running. The shutdown
+result records whether the scope closed safely. Each job's separate
+outcome records whether its operation succeeded. See the
+[HTTP worker example](platform.md#31-application-workers-and-shutdown).
+
+### 11.5 Waiting and progress
+
+A receive on a closed, drained channel reports closure. Treat every
+possible blocking dependency, including joins, result delivery and
+waits inside callees, as an edge from the waiter to the task needed
+for progress. Accept an internal wait only when the compiler proves
+every such edge descends in a common well-founded order. Reject cycles
+and unknown dependencies. A parent joining a worker while retaining
+the only sender the worker needs to close is a cycle. Close the sender
+or stop the worker first. A join doesn't itself request a stop. The scope's control
+operations remain available while workers wait. A blocking join is
+incompatible with `@nonblocking`.
 
 External waits require a host contract for cancellation, deadlines and
 the outcome of interruption. Retrying a full queue in a tight loop
@@ -1715,6 +1853,21 @@ There is one task model. The runtime decides how to schedule tasks.
 The shared-nothing model fits multiple Wasm instances exchanging values.
 An implementation may optimise data-parallel work internally while
 preserving ownership and observable outcomes.
+
+### 11.6 Executable design check
+
+The [finite model](../tools/tasks/lifecycle.py) tests these rules before
+there's a DAJ scheduler. Its [tests](../tools/tasks/test_lifecycle.py)
+explore reachable orderings for one worker, two waiting slots, three
+reserved outcomes and one close event. The model retains every outcome
+until join. Each worker step after sealing must reduce a bound on
+remaining work. Signalling, observing and retrying a rejected send can't
+increase that bound.
+
+The model treats each transition as indivisible. It assumes a worker
+gets scheduled and a woken wait can settle. It doesn't establish those
+properties for a real host or cover arbitrary pipelines. The Stage 0
+grammar and the reference interpreter still have no task runtime.
 
 ## 12. Bug classes ruled out
 
@@ -1742,6 +1895,8 @@ preserving ownership and observable outcomes.
 |Partial updates on ordinary failure|Verified `@atomic` frames and conforming transaction providers.|
 |Duplicate effects within the replay contract|Keyed idempotence with atomic receipt publication and explicit expiry.|
 |Internal wait cycles|Structured joins and a proved order on blocking dependencies.|
+|Lost jobs and orphaned workers on clean exit|Atomic admission, reserved outcome capacity, scope ownership and mandatory joins.|
+|Lost shutdown notification|Latched close events, atomic subscription and a control path independent of queue capacity.|
 |GPU hangs and undefined shader behaviour|Termination proofs and uniform-barrier obligations; WebGPU's own robustness rules underneath.|
 |Unauthorised disclosure|Guarded data and release decisions (section 9.4), once that phase lands. `Secret[T]` covers credentials from the start.|
 
@@ -1957,7 +2112,9 @@ how often a model fixes an error on its first try after reading it.
 `daj view <module> --interface` prints signatures, planes, contracts,
 frames, examples, error sets, capability requirements, guarded inputs and
 outputs, parameter modes, resource bounds, any `check`s and which functions
-might trap, with bodies removed. Show each property with its scope,
+might trap, with bodies removed. For tasks include the owner, admission
+limits, waits, wake mechanisms, close conditions, safe points, cleanup
+bounds and outcome obligations. Show each property with its scope,
 assumptions and evidence. Distinguish requested, proved, conditional on
 a host contract, unresolved and inapplicable. Only established properties
 whose assumptions the caller meets can discharge a requirement.

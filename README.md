@@ -12,13 +12,14 @@ experiment. There's no DAJ compiler yet.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks, two versions of the language card and blind marking by hand or by a separate model. You can [compare the two versions](tools/stage0/README.md#paired-results) task by task. Start there if you want to try a model or see how you'd mark the answers.
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
+- The [task model](tools/tasks/lifecycle.py) lets us [test shutdown races](tools/tasks/test_lifecycle.py) before there's a scheduler.
 - `tools/run_checks.py` runs all the local checks.
 
 You need Python 3.11 or newer.
 
 ## Running the checks
 
-This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference core and tokcost tests. You don't need a model or any downloads.
+This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference core, task lifecycle and tokcost tests. You don't need a model or any downloads.
 
 Windows (PowerShell):
 

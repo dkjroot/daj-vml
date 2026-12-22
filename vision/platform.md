@@ -137,6 +137,47 @@ fn update(m: Model, e: Event) -> next: Model, cmds: []Command
 The same `update` drives every presentation (pointer, keyboard, screen
 reader, reduced motion), so the rule holds for all of them at once.
 
+### 3.1 Application workers and shutdown
+
+A web server is a useful test of the [task lifecycle](language.md#112-one-lifecycle).
+Give the application root one HTTP listener service, a bounded request
+queue and a fixed maximum number of workers. Each request is a finite
+job. Parse and compute on owned values. Use the narrowest capability
+needed to publish the result. Keep the application's model under one
+owner. Workers send it results labelled with the request and model
+revision, so a late reply can't silently overwrite a newer edit.
+
+1. **Start.** Reserve space for work, responses and cleanup. Register
+   the application close event before enabling the listener. If startup
+   fails partway, interrupt and join the children already started.
+2. **Accept.** Limit request size, queue depth, concurrent handlers and
+   outstanding responses. On overload, refuse the request explicitly.
+   A client disconnect wakes its handler and triggers the declared
+   cancellation policy. It doesn't undo a submitted change.
+3. **Stop.** On application close, stop accepting new requests, including
+   requests on existing connections. Seal the queue at the admission
+   boundary. Resolve the last arrival against that boundary exactly once.
+   Wake idle workers and let accepted requests finish. Keep response and
+   recovery services alive until the workers have handed off their results.
+4. **Interrupt.** At the drain deadline, cancel unstarted work and wake
+   blocked handlers. Allow admitted guarantees and bounded cleanup to
+   complete. Record any unresolved external decision durably before
+   releasing the capability required to recover it.
+5. **Join.** Collect the listener, workers and remaining services in
+   dependency order. Inspect every result. Release shared host resources
+   only after their last user has joined.
+
+Report job outcomes separately from shutdown. A failed request or a
+durably recorded recovery obligation can coexist with a clean shutdown.
+A live child, unaccounted request or failed hand-off cannot. The
+application must report an unclean exit in those cases.
+
+A long-running service can't make the application impossible to close.
+For example, a host adapter that may block forever on a disconnected
+client without any way to wake it cannot back this listener. Reject
+that binding before launch. The same rule applies to a UI worker
+waiting for a reply from an event loop that is about to stop.
+
 ## 4. User interfaces
 
 ### 4.1 A blank 2D surface
@@ -350,8 +391,10 @@ the spec only partly describes ([language.md 9.6](language.md#96-tests)).
   a request key and committing, drop the winning reply, then replay
   after restart. Check the final state, audit count and each caller's
   outcome. Cancel once before commit and once while its reply is in
-  flight. Verify that no child survives the scope, including one waiting
-  on a closed channel.
+  flight. Exercise [application shutdown](#31-application-workers-and-shutdown)
+  with an empty queue, a full queue, a blocked response and a last arrival
+  racing the close event. Every accepted request needs a final outcome.
+  Verify that no child survives the scope.
 
 Reports separate what was proved, and under which assumptions, from which
 test cases ran and what environment they exercised. A passing test is

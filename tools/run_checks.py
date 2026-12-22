@@ -17,6 +17,7 @@ CHECKS = [
                      "test_hosted", "test_paired", "test_consistency"], TOOLS / "stage0"),
     ("reference core", [sys.executable, "-m", "unittest", "-q", "test_parser", "test_checker",
                         "test_runtime", "test_replay"], TOOLS / "core"),
+    ("task lifecycle", [sys.executable, "-m", "unittest", "-q", "test_lifecycle"], TOOLS / "tasks"),
     ("tokcost tests", [sys.executable, "-m", "unittest", "-q", "test_tokcost"], TOOLS / "tokcost"),
 ]
 
