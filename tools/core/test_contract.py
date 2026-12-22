@@ -187,7 +187,7 @@ class ContractTests(unittest.TestCase):
 
     def test_unsupported_syntax_cannot_disappear(self):
         for source in ("fn f(a: [3]i32) -> r: i32\n  post r == a[0]",
-                       "fn f(x: u32) -> r: bool\n  post r == (0 <= x < 9)",
+                       "fn f(x: u32) -> r: bool\n  post r == (if x == 0 { true } else { false })",
                        "fn f(x: u32) -> r: ?u32\n  post r == some(x)"):
             self.error("UNSUPPORTED", lower, parse(source))
 

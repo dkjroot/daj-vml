@@ -56,8 +56,9 @@ def domain(kind):
 
 def expression(t, env):
     """Derive the type from checked children and the lexical environment."""
+    require(t, type(t) is Term, "expected a logic term")
     op, arg, value = t.op, t.args, t.value
-    if op not in {"var", "integer", "bool", "all", "any", "when_some"}:
+    if op not in {"var", "integer", "bool", "all", "any", "when_some", "chain"}:
         require(t, value == "", f"unexpected payload on {op}")
     if op == "var":
         require(t, not arg and value in env and env[value] is not None,
@@ -69,6 +70,10 @@ def expression(t, env):
         result = t.type
     elif op == "bool":
         require(t, not arg and value in {"true", "false"}, "malformed Boolean")
+        result = "bool"
+    elif op == "chain":
+        kinds = tuple(expression(child, env) for child in arg)
+        comparisons(t, kinds, NUMBERS)
         result = "bool"
     elif op in {"all", "any", "when_some"}:
         declare(t, value, env)
@@ -93,7 +98,21 @@ def expression(t, env):
     return result
 
 
+def comparisons(t, kinds, numbers):
+    ops = t.value.split(" ")
+    require(t, len(kinds) == len(ops) + 1 and len(set(kinds)) == 1,
+            "comparison needs matching operands and one operator per pair")
+    allowed = {"==", "!="}
+    if kinds[0] in numbers:
+        allowed.update({"<", "<=", ">", ">="})
+    else:
+        require(t, kinds[0] == "bool", "expected scalar comparison")
+    require(t, all(op in allowed for op in ops), "invalid comparison operator")
+
+
 def operation(t, op, kinds):
+    if op == "u32" and kinds == ("Z/u8",):
+        return "Z/u32"
     if op == "not" and kinds == ("bool",):
         return "bool"
     if op in {"and", "or", "=>"} and kinds == ("bool", "bool"):
@@ -108,7 +127,7 @@ def operation(t, op, kinds):
                 return "bool"
         if kinds[0] == "bool" and op in {"==", "!="}:
             return "bool"
-    if op == "is_none" and len(kinds) == 1 and kinds[0] in {"?u32", "?u8", "?i32"}:
+    if op in {"is_none", "is_some"} and len(kinds) == 1 and kinds[0] in {"?u32", "?u8", "?i32"}:
         return "bool"
     if kinds and (array := ARRAY.fullmatch(kinds[0])):
         element = domain(array[2])
@@ -116,6 +135,12 @@ def operation(t, op, kinds):
             return "bool" if op == "sorted" else "Z/u32"
         if op == "index" and kinds[1:] == ("Z/u32",):
             return element
+        if op == "ordered" and kinds[1:] == ("Z/u32",):
+            return "bool"
+        if op == "same" and kinds[1:] == (kinds[0],):
+            return "bool"
+        if op == "hits" and kinds[1:] == (element, "Z/u32"):
+            return "Z/u32"
         if op in {"contains", "count"} and kinds[1:] == (element,):
             return "bool" if op == "contains" else "Z/u32"
     raise Diagnostic("CORE", t.at, f"invalid Core operation {op} on {kinds}")
@@ -123,6 +148,7 @@ def operation(t, op, kinds):
 
 def validate(contract: Contract):
     """Check typed Core, including binder scopes. This proves no semantic claims."""
+    require(contract, type(contract) is Contract, "expected a contract")
     declare(contract, contract.name, {})
     env = {contract.name: None}
     size = contract.size

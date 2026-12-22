@@ -23,7 +23,7 @@ MESSAGES = {
     "POSTCONDITION": "This postcondition does not follow at a return. At loop exit only the "
                      "invariants, false guard and unchanged facts are available.",
     "OVERFLOW": "This intermediate value can exceed its executable integer type.",
-    "BOUNDS": "An index or prefix length can be outside the array.",
+    "BOUNDS": "An index or prefix length can be out of bounds, or a quantifier endpoint outside u32.",
     "DIV_ZERO": "The divisor can be zero.",
     "DOMAIN": "This quantifier may need indices outside the selected proof shape.",
 }
@@ -253,14 +253,21 @@ class Proof:
             lo, hi = map(evaluate, children[:2])
             if self.length is None:
                 unsupported(node, "quantification requires a selected length")
-            self.require(state, node, z3.Or(hi <= lo, z3.And(lo >= 0, hi <= self.length)), "DOMAIN")
-            terms = []
+            self.require(state, node, z3.And(limits(lo, "u32"), limits(hi, "u32")), "BOUNDS")
+            self.require(state, node, z3.Or(hi <= lo, hi <= self.length), "DOMAIN")
+            # In order, guard each predicate by the preceding comparisons.
+            # A decisive earlier element prevents any later partial operation.
+            result = z3.BoolVal(tag == "all")
             for i in range(self.length):
                 inside = z3.And(lo <= i, i < hi)
-                bound = state.where(inside).put(value, z3.IntVal(i))
+                pending = result if tag == "all" else z3.Not(result)
+                bound = state.where(z3.And(pending, inside)).put(value, z3.IntVal(i))
                 holds = evaluate(children[2], bound)
-                terms.append(z3.Implies(inside, holds) if tag == "all" else z3.And(inside, holds))
-            return z3.And(*terms) if tag == "all" else z3.Or(*terms)
+                if tag == "all":
+                    result = z3.And(result, z3.Implies(inside, holds))
+                else:
+                    result = z3.Or(result, z3.And(inside, holds))
+            return result
         unsupported(node, "unmodelled expression in proof")
 
     def annotation(self, state, clause):

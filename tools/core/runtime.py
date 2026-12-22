@@ -310,6 +310,8 @@ class Execution:
         if tag in {"all", "any"}:
             lower, upper, predicate = children
             start, stop = visit(lower), visit(upper)
+            if not 0 <= start < 2**32 or not 0 <= stop < 2**32:
+                fail(node, "BOUNDS", "quantifier bound outside u32")
             local = env.new_child()
             for index in range(start, stop):
                 self.tick(node)

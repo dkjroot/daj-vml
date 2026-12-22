@@ -10,7 +10,7 @@ The vision and its first executable rules are organised as follows.
 |-|-|
 | **This overview** | Who DAJ is for, the thesis, the confidence model, how the pieces fit, the combined roadmap. |
 | [language.md](language.md) | The DAJ language itself: semantics, types, capabilities, verification, GPU, toolchain, trusted base, agent tooling. Everything a program needs, whatever kind of program it is. |
-| [core.md](core.md) | The first typed contract subset, its exact evaluation rules and the limits of the prototype. |
+| [core.md](core.md) | The first typed subset for contracts and executable programs, its evaluation rules and the limits of the prototype. |
 | [platform.md](platform.md) | Building whole applications on DAJ: the designer–LLM workflow, application architecture, UI, persistence, recovery, access rules, testing, module discovery. Mostly libraries and tools, built on a small set of core language features. |
 | [training.md](training.md) | Teaching DAJ to a local model: a LoRA adapter trained on one consumer GPU from data the toolchain produces and checks, and how it's evaluated. |
 
@@ -256,12 +256,14 @@ Work through these in order on a small part of the language. They cut
 across phases 0 to 2 below. The later platform requirements still apply
 when we extend that part to effects, workers and the GPU.
 
-1. **Semantic foundations.** Start with binary search and sorting.
-   Give contracts a [typed Core](core.md) independent of spelling.
-   Check that Core separately from the front end. Then give the executable
-   subset precise rules for evaluation, bounds, local mutation, loops and
-   returns. Require matching interpretations of both spellings, rejection
-   of corrupted Core and agreement on concrete boundary cases.
+1. **Semantic foundations. Complete for the first subset.** The
+   [Core rules](core.md) define contract evaluation, bounded arithmetic,
+   scope, mutation, control flow and early returns. Both spellings of
+   search and sorting lower to the same independently checked programs.
+   The [executable checks](../tools/core/test_executable.py) compare both
+   interpreters on all 15 runnable Stage 0 reference pairs, exercise
+   boundary failures and reject malformed Core. A well-typed change of
+   a loop guard still needs a semantic check. These are concrete tests.
 2. **Specification verifier.** Work from the declaration alone. Establish
    definedness, admitted inputs and the existence of a legal result for
    each admitted input, or report the outstanding obligations. Show the

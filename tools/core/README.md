@@ -41,6 +41,47 @@ arithmetic uses mathematical integers. Division truncates towards zero.
 Only the selected branches run. A return from inside a loop goes straight
 to the postconditions.
 
+## Run executable Core
+
+Try the two versions of insertion sort. They ought to give the same
+typed program, right down to the loop invariants. You can also see
+the program as JSON or run it on the example with duplicate values.
+
+Windows (PowerShell)
+
+~~~powershell
+python tools\core\daj.py compare --core tools\core\examples\sort.daj tools\core\examples\sort.original.daj
+python tools\core\daj.py core tools\core\examples\sort.daj
+python tools\core\daj.py run --engine core tools\core\examples\sort.daj tools\core\examples\sort.json
+~~~
+
+Linux
+
+~~~bash
+python3 tools/core/daj.py compare --core tools/core/examples/sort.daj tools/core/examples/sort.original.daj
+python3 tools/core/daj.py core tools/core/examples/sort.daj
+python3 tools/core/daj.py run --engine core tools/core/examples/sort.daj tools/core/examples/sort.json
+~~~
+
+Use `--style original` with `core` or `run` when reading the original
+spelling. Plain `run` keeps using the original surface interpreter.
+`--engine core` lowers the whole function, independently rechecks the
+[typed instructions](../../vision/core.md#executable-core) and evaluates
+them with the same input format. There's no fallback between engines.
+Each has its own fuel costs. Neither runs host code from the source.
+
+Executable Core needs one pure function with at least one postcondition.
+It covers bounded integers, Booleans, numeric options, flat numeric
+arrays with one shared size, local mutation, conditional branches,
+annotated loops and returns. Use a statement for a conditional update
+or early return. Keep conditional operands pure. Array literals, nested
+arrays and general function calls are outside this subset.
+
+The checks exercise both engines on all 15 runnable Stage 0 reference
+pairs and compare the paired sorting examples with Python's ordering.
+The proof experiment still uses the surface tree. Agreement on the
+examples gives no guarantee for a different input.
+
 ## Check a contract
 
 You can ask whether a particular result is allowed before writing any
@@ -83,10 +124,12 @@ is tested. The `prove` command still uses the original tree.
 |---|---|
 | `parse FILE` | A common tree in JSON. Comments, layout, redundant grouping and source positions are omitted from this view. |
 | `compare RUST_FILE ORIGINAL_FILE` | Structural equality of the trees. Different algorithms can still have the same behaviour. |
+| `core FILE` | The independently type-checked contract and body as JSON. No proof attempted. |
+| `compare --core RUST_FILE ORIGINAL_FILE` | Equality after lowering and independent checking, ignoring source locations. |
 | `contract FILE` | Independently type-checked declaration as JSON, with positions. |
 | `admit FILE CASE` | One permitted input and proposed result under that declaration, without execution of a body. |
 | `check FILE` | Scope, binding discipline, scalar and array types, clause types and permitted operations in the supported subset. |
-| `run FILE INPUT` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
+| `run FILE INPUT [--engine surface or core]` | A concrete result after checking the preconditions, invariants, measure, executed operations and postconditions on that input. |
 | `prove FILE` | Experimental solver checks on supported functions. For a size parameter, supply one exact `--length N`. |
 
 Diagnostics use one-based lines and columns. For an assembled repair or

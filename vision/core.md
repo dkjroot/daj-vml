@@ -1,7 +1,7 @@
-# Contract Core
+# Core DAJ
 
-This is the first part of [Milestone 1](vision.md#four-milestones-for-the-first-verified-library).
-Its job is to give a precise answer to one question. Given a declaration,
+This document defines the small contract and executable subset for [Milestone 1](vision.md#four-milestones-for-the-first-verified-library).
+Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
 written one yet.
@@ -60,17 +60,18 @@ causes wraparound. Arguments and results at the boundary remain bounded.
 |-|-|
 |`var`, `integer`, `bool`|Look up a bound name, read an unsigned decimal literal in its contextual numeric domain, or read a Boolean literal. Reading a numeric value of type `T` gives `Z/T`.|
 |`neg`, `+ - * / %`|One numeric operand for negation, two matching numeric operands otherwise. Preserve the tag. Divide towards zero. Remainder is dividend minus quotient times divisor. Zero divisor is undefined.|
-|`== != < <= > >=`|Two numbers of the same tag produce a Boolean. Equality and inequality also accept two Booleans. Use separate comparisons joined by `and` in this slice.|
+|`== != < <= > >=`|Two numbers of the same tag produce a Boolean. Equality and inequality also accept two Booleans. A chain compares successive pairs of the same type once in order, stopping at the first false comparison.|
 |`not`, `and`, `or`, `=>`|Boolean operands and result. Skip the right side of false conjunction, true disjunction or false antecedent.|
-|`is_none`, `when_some`|Test absence on a numeric option. Lower `o is some(x) => p` to `when_some`. For absence it is true without evaluating `p`. Otherwise bind the payload as `x` in the Boolean consequence alone and return its value.|
+|`is_none`, `is_some`, `when_some`|Test absence or presence on a numeric option. Lower `o is some(x) => p` to `when_some`. For absence it is true without evaluating `p`. Otherwise bind the payload as `x` in the Boolean consequence alone and return its value.|
 |`len`, `index`|Length yields `Z/u32`. Indexing with `Z/u32` requires `0 <= i < n` and returns `Z/T` for element type `T`.|
 |`sorted`, `contains`, `count`|Sorted means nondecreasing over all ordered pairs of indices. Membership and multiplicity compare the array's elements with one `Z/T` term of the same domain. The first two predicates return Boolean, count returns `Z/u32`.|
+|`u32`|Retag an exact `Z/u8` expression as `Z/u32` without changing its mathematical value.|
+|`hits`, `ordered`, `same`|Stage 0 helpers. Count matches in a prefix, check a sorted prefix, or compare two same-type arrays as multisets. A prefix length `k` must satisfy `0 <= k <= n`.|
 |`all`, `any`|Evaluate both `Z/u32` endpoints in the enclosing scope. Both must fit `u32`. Bind a fresh `u32` index only in the Boolean predicate. Visit the half-open range in increasing order until the first decisive result. Empty or reversed ranges yield true for `all` and false for `any`. The shorthand `i < n` starts at zero.|
 
 Evaluate operands left to right. An evaluated undefined operation stops
 the judgement. A false guard can prevent that operation entirely.
-Executable arithmetic will require separate bounded operations and
-proof obligations. It cannot inherit exact clause arithmetic by accident.
+Executable arithmetic uses the separate bounded rules below.
 
 ## One judgement and its limits
 
@@ -86,8 +87,112 @@ proof obligations. It cannot inherit exact clause arithmetic by accident.
 This is a concrete test. It establishes neither that a contract is
 satisfiable for every input nor that an implementation conforms. The
 prototype shares JSON decoding and the work budget with the Stage 0
-interpreter. The older interpreter and fixed-length solver still consume
-the surface tree. Cross-check them on their common subset. Require a
-separate executable Core and differential tests before trusting lowered
-programs. Loops, updates, returns, result errors, loans, capabilities,
-validation declarations and parallel execution remain outside this slice.
+interpreter.
+
+## Executable Core
+
+The first executable subset is one pure function with the declaration
+above and a body. Both spellings lower to the same [typed program](../tools/core/executable_core.py).
+The checker validates the entire program before execution, including
+untaken branches. No unsupported operation falls back to the surface
+interpreter. The [command examples](../tools/core/README.md#run-executable-core)
+exercise the two evaluators separately.
+
+### Types and control flow
+
+- A program pairs a checked contract with a block. Each instruction
+  carries an operation, result type and source position. It can also
+  carry an operation-specific payload and ordered children. Only a loop
+  carries invariants and a measure. They are logic terms, never executable
+  instructions. Structural equality ignores positions throughout.
+- In code, a number is always a bounded `u8`, `u32` or `i32`. In logic,
+  numeric reads have the corresponding exact `Z/T` type. Neither evaluator
+  silently changes modes. The initial environment has the size and
+  parameters as immutable values. The result name is reserved for
+  postconditions. The function name is reserved too.
+- A block processes its children in order. `unit` means it can continue
+  with no value. An empty block has type `unit`. A value at the end is
+  the block's result. `never` means every path through that instruction
+  returns from the function. Only a `unit` instruction can have a following
+  instruction. The outer block must yield the declared type or `never`.
+- `if` takes a Boolean and two blocks. Lower a missing else to an empty
+  block. Evaluate only the chosen branch. Branches must have the same
+  type unless one is `never`, in which case use the other's type.
+  Two returning arms yield `never`. An `if` used within an operand
+  (including a guard, initialiser or assignment value) must use pure
+  value branches. Use a separate statement for updates or early returns.
+- `return` takes a value of the declared result type. It leaves every
+  enclosing block and loop immediately. Both an early return and the
+  outer block's final value pass through exactly one postcondition check
+  against the original inputs. A failed check produces no result.
+
+### Executable expressions
+
+Before lowering, group `* / %` more tightly than `+ -`. Operators at
+the same arithmetic precedence associate to the left. Parentheses can
+change that grouping. Evaluate operands once, left to right, subject to
+the short-circuit rules below. Local reads use the current value. Typed literals include
+`true`, `false` and in-range integers. A minus directly on a number
+belongs to the signed literal, so `-2147483648` fits in `i32`.
+
+|Operation|Rule|
+|-|-|
+|`neg`, `+ - * / %`|One number for negation, two of the same type otherwise. Compute the exact result, then check the range at **each** operation. Zero divisors fail. Division truncates towards zero. Remainder has the dividend's sign or is zero. For minimum `i32` and `-1`, division overflows and remainder is zero.|
+|`u32`|Widen a `u8` without changing its value. No implicit conversions.|
+|`not`, `and`, `or`|Boolean inputs and result. Skip the second operand of false conjunction and true disjunction.|
+|`compare`|Same scalar comparison rules as logic, with bounded operands. A chain compares successive pairs, stops on the first false comparison and evaluates each reached operand once.|
+|`none`, `some`, `is_none`, `is_some`|A typed absence or one bounded number wrapped in its option. The two tests return Boolean. No payload binding escapes a test.|
+|`len`, `index`|Array length is `u32`. Read a numeric element only after checking a `u32` index is strictly below the length.|
+
+### Values and local mutation
+
+1. `let` and `mut` evaluate one initialiser before binding a fresh name
+   to its type and value. Only `mut` makes the binding writable. No
+   shadowing. Source `let mut` and original `var` both lower to `mut`.
+2. `set` replaces a writable local with a value of its type. `store`
+   replaces one element of a writable array. Evaluate the new value
+   first, then the index, then check the bound before updating. The
+   first failed operation wins. A write cannot change the array length.
+3. Assignment copies the value. If `ys` starts as `xs`, writing `ys[0]`
+   leaves `xs` and every other copy unchanged. Each block gets a new
+   local scope. On normal exit, updates to outer locals persist and
+   new bindings disappear. This also applies to each loop iteration.
+
+### Loops and failures
+
+A `while` has a Boolean guard, one or more Boolean invariants, an
+integer measure and a body of type `unit` or `never`. The loop itself
+has type `unit` because the guard may be false initially.
+
+1. On entry check the invariants in order, then evaluate the measure
+   and require it to be nonnegative. Only then evaluate the guard.
+2. A false guard ends the loop. A true guard enters the body.
+3. After normal completion of the body, check the invariants and
+   nonnegative measure again, even if the next guard will be false.
+   Require strict decrease from the preceding head. Then test the guard.
+4. A return inside the body goes directly to the function's
+   postconditions. There is no continuing iteration to check.
+
+The first failed check stops evaluation. Diagnostics distinguish bad
+input, excluded input, overflow, division by zero, bounds, invariant,
+measure and postcondition failures. Exhausting the work budget is
+inconclusive. The budget counts work in each evaluator and can differ
+across evaluators. No amount of successful testing proves termination
+or conformance on unevaluated inputs.
+
+### Scope of the evidence
+
+The [regression suite](../tools/core/test_executable.py) compares the
+two spellings of all 15 runnable Stage 0 references and both sorting
+examples. It checks execution against the separate surface evaluator,
+compares sorting with an independent expected order, tries malformed
+Core and exercises a well-typed change of the search guard. The two
+paths share the parser, surface checker, input decoding, work budget
+and JSON encoding. The Core checker is independent of surface inference.
+It cannot detect every well-typed mistranslation.
+
+This subset excludes array literals, arrays of arrays, general calls,
+fallible results, loans, effects and concurrency. The original interpreter
+supports some extra constructs. The experimental fixed-length prover
+still consumes the surface tree. The [next milestone](vision.md#four-milestones-for-the-first-verified-library)
+asks questions about all legal outcomes of a declaration.

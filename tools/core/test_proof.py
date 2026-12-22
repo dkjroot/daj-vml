@@ -29,6 +29,15 @@ class Symbolic(unittest.TestCase):
         self.rejects("UNSUPPORTED", header)
         self.rejects("UNSUPPORTED", "fn empty[n]() -> r: u32\n post r == n\n{ n }", 0)
 
+    def test_quantifier_endpoints_and_short_circuit(self):
+        head = "fn f[n](xs: [n]u8) -> r: bool\n post "
+        for bounds in ("4294967296..n", "n..-1"):
+            self.rejects("BOUNDS", head + f"all i in {bounds}: r\n{{ true }}", 0)
+        for predicate in ("any i < n: i == 0 or xs[n] == 0",
+                          "not (all i < n: i != 0 and xs[n] == 0)"):
+            self.assertGreater(prove(parse(head + predicate + "\n{ true }"), length=2), 0)
+        self.rejects("BOUNDS", head + "any i < n: i != 0 or xs[n] == 0\n{ true }", 2)
+
     def test_signed_and_short_circuit(self):
         self.assertGreater(prove(parse("""fn rem(x: i32) -> r: i32
  post r == x % 3

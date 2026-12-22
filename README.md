@@ -9,6 +9,7 @@ experiment. There's no DAJ compiler yet.
 
 ## What's in here
 
+- You can [compare the typed programs](tools/core/README.md#run-executable-core) for both versions of insertion sort and run them with an independent Core checker.
 - The [reference tools](tools/core/README.md) parse both spellings, check and run a subset and let you try a proof at a particular array length.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks, two versions of the language card and blind marking by hand or by a separate model. You can [compare the two versions](tools/stage0/README.md#paired-results) task by task. Start there if you want to try a model or see how you'd mark the answers.
@@ -20,7 +21,7 @@ You need Python 3.11 or newer.
 
 ## Running the checks
 
-This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference core, contract Core, task lifecycle and tokcost tests. You don't need a model or any downloads.
+This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference interpreter, contract and executable Core, task lifecycle and tokcost tests. You don't need a model or any downloads.
 
 Windows (PowerShell):
 

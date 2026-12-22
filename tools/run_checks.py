@@ -18,6 +18,7 @@ CHECKS = [
     ("reference core", [sys.executable, "-m", "unittest", "-q", "test_parser", "test_checker",
                         "test_runtime", "test_replay"], TOOLS / "core"),
     ("contract Core", [sys.executable, "-m", "unittest", "-q", "test_contract"], TOOLS / "core"),
+    ("executable Core", [sys.executable, "-m", "unittest", "-q", "test_executable"], TOOLS / "core"),
     ("task lifecycle", [sys.executable, "-m", "unittest", "-q", "test_lifecycle"], TOOLS / "tasks"),
     ("tokcost tests", [sys.executable, "-m", "unittest", "-q", "test_tokcost"], TOOLS / "tokcost"),
 ]
