@@ -61,9 +61,10 @@ def load(kind):
 class Module:
     """Reserve distinct fixed slots for live array values in an acyclic graph."""
 
-    def __init__(self, programs):
+    def __init__(self, programs, *, proven_calls=False):
         self.ids = {program.contract.name: f"$f{i}" for i, program in enumerate(programs)}
         self.programs = programs
+        self.proven_calls = proven_calls
         self.slots = 0
 
     def reserve(self, site):
@@ -134,9 +135,11 @@ class Function:
         env = {p.name: f"$p{i}" for i, p in enumerate(spec.params)}
         self.size_name = spec.size.name if spec.size else None
         self.put("i64.const 1 call $charge")
-        for pre in spec.pre:
-            self.expr(pre, env)
-            self.put("i64.eqz", guard("PRECONDITION"))
+        # Only the root is callable from outside this closed graph.
+        if program is self.module.programs[0] or not self.module.proven_calls:
+            for pre in spec.pre:
+                self.expr(pre, env)
+                self.put("i64.eqz", guard("PRECONDITION"))
         self.block(program.body, env)
         return self.wat(self.module.ids[spec.name], env.values())
 
@@ -145,7 +148,9 @@ class Function:
         for c in block.args:
             op, name, args = c.op, c.value, c.args
             if op in {"let", "mut", "set"}:
-                self.expr(args[0], env)
+                # A direct array call is copied below before any other call
+                # can reuse its return slot. Nested operands still snapshot.
+                self.expr(args[0], env, copying=True)
                 if op != "set":
                     env[name] = self.local()
                 if args[0].type.startswith("["):
@@ -196,7 +201,7 @@ class Function:
                  "if i64.const 0 br 2 end", f"local.get {i} i64.const 1 i64.add local.set {i}",
                  "br 0 end unreachable end")
 
-    def expr(self, c, env):
+    def expr(self, c, env, *, copying=False):
         op, name, args = c.op, c.value, c.args
         if op in {"var", "load"}:
             self.put("global.get $n" if name == self.size_name else f"local.get {env[name]}")
@@ -209,7 +214,7 @@ class Function:
             for arg in args:
                 self.expr(arg, env)
             self.put(f"call {self.module.ids[name]}")
-            if c.type.startswith("["):
+            if c.type.startswith("[") and not copying:
                 # A second call can overwrite the same callee's return slot.
                 self.put(f"i64.const {self.module.reserve(c)} call $copy")
         elif op == "if":
@@ -229,6 +234,12 @@ class Function:
             self.put(f"i64.{COMPARISONS[op]} i64.extend_i32_u")
         elif op == "sorted":
             self.sorted(c, env)
+        elif op == "when_some":
+            payload = self.local()
+            self.expr(args[0], env)
+            self.put(f"local.tee {payload} i64.const {NONE} i64.ne if (result i64)")
+            self.expr(args[1], {**env, name: payload})
+            self.put("else i64.const 1 end")
         elif op in {"and", "or", "=>"}:
             self.expr(args[0], env)
             self.put("i64.eqz" if op == "or" else "i32.wrap_i64", "if (result i64)")
@@ -247,7 +258,9 @@ class Function:
             self.expr(args[0], env)
             self.expr(args[1], env)
             self.put(load(args[0].type))
-        elif op == "neg" and isinstance(c, Term) and args[0].op == "integer":
+        elif op == "neg" and isinstance(c, Term):
+            # Exact for the supported leaves (including i32 MIN) and
+            # their negations. Larger mathematical arithmetic is rejected.
             self.expr(args[0], env)
             self.put("i64.const -1 i64.mul")
         elif not isinstance(c, Term) and (op in ARITHMETIC or op == "neg"):

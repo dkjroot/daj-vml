@@ -122,9 +122,14 @@ serve the file and [loader](wasm_loader.js) alongside it.
 
 Use trusted DAJ build output. The [first compiler](../../vision/core.md#first-wasm-compiler)
 handles integer and Boolean values, optional integers, flat arrays,
-loops and linked pure calls. It declines preconditions it can't lower
+loops and linked pure calls. It declines entry checks it can't lower
 exactly. It doesn't compile the validated-data, store or task extensions.
 The execution limit is 4,096 elements per array plus a work budget.
+
+Try compiling `first` with and without `--keep-checks`, using different
+output files. Both reject unsorted input. By default the proof that
+`first` meets the requirements of `lower` saves a second scan of the
+array. The switch restores checks inside helpers for comparison.
 
 ### Wasm checks
 
@@ -134,7 +139,8 @@ copies, signed arithmetic, short-circuiting, budgets, failed proofs and
 module downloads. These tests run offline. Agreement is evidence about
 the tested executions. We haven't proved the translation correct.
 
-For a separate, optional reading of the [boundary rules](wasm_card.md),
+For a separate, optional reading of the [original boundary rules](wasm_card.md)
+from before helper check removal,
 use the following commands with your local model on port 8011. Choose
 a fresh run name. Replay needs no model.
 

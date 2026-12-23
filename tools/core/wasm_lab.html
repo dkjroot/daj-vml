@@ -110,7 +110,7 @@ async function run() {
         const xs = parts.map(Number);
         const inputs = {[name === "maximum" ? "values" : "xs"]:xs};
         if (keyed) inputs.key = Number(byId("key").value);
-        if (xs.concat(keyed ? [inputs.key] : []).some(x => x < -2147483648 || x > 2147483647))
+        if (xs.concat(keyed ? [inputs.key] : []).some(x => !Number.isInteger(x) || x < -2147483648 || x > 2147483647))
             throw Error("Use integers from −2147483648 to 2147483647.");
         const report = await compare(name, inputs);
         if (ticket !== revision) return;

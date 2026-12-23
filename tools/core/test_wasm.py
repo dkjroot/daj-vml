@@ -18,8 +18,8 @@ from daj import main
 from library import Library, Source
 from library_io import manifest, read, save
 from tree import Diagnostic
-from wasm_build import build
-from wasm_emit import CAPACITY, ERRORS
+from wasm_build import Image, assemble, build
+from wasm_emit import CAPACITY, ERRORS, Module
 from wasm_lab import EXAMPLES, examples, outcome, server
 
 
@@ -112,6 +112,9 @@ class Wasm(unittest.TestCase):
 
     def test_scalar_and_short_circuit(self):
         for spec, body, values in (
+            ("fn f(x: i32) -> r: bool\n pre -x > 0\n post r", "true", [MIN, -1, 0, MAX]),
+            ("fn f(x: ?i32) -> r: bool\n pre x is some(v) => v > 0\n post r", "true",
+             [None, {"some": 0}, {"some": MIN}, {"some": MAX}]),
             ("fn f(x: i32) -> r: i32\n post r == x % -1", "x % -1", [MIN, -7, 0, MAX]),
             ("fn f(x: i32) -> r: i32\n post r == x / 3", "x / 3", [MIN, -7, 0, MAX]),
             ("fn f(x: i32) -> r: bool\n post r == (x < 0 < 1 / x)", "x < 0 < 1 / x", [-1, 0, 1]),
@@ -148,6 +151,64 @@ class Wasm(unittest.TestCase):
         exports["memory"].write(store, b"\xff\x00\x00\x00")
         self.assertEqual(exports["run"](store, 1), 255)
         self.assertEqual(exports["error"].value(store), 0)
+
+    def test_proved_calls_and_direct_copies(self):
+        library = Library(manifest(EXAMPLES / "library.toml"))
+        spec = "fn probes[n](xs: [n]i32, key: i32) -> r: u32\n pre sorted(xs)\n post r == n"
+        source = spec + """
+{
+  let mut i: u32 = 0;
+  while i < n
+    inv i <= n
+    measure n - i
+  {
+    if first(xs, key) is some(j) { i = i + 1; } else { i = i + 1; }
+  }
+  i
+}"""
+        fast = build(source, spec, library=library)
+        full = build(source, spec, library=library, keep_checks=True)
+        self.assertLess(len(fast.binary), len(full.binary))
+        for image in (fast, full):
+            self.compare(image, [dict(xs=[2, 1], key=1), dict(xs=[1, 2], key=2)])
+        values = dict(xs=list(range(1000)), key=4)
+        with self.assertRaisesRegex(Diagnostic, "FUEL"):
+            full.run(values)
+        self.assertEqual(fast.run(values), 1000)
+        minimum = self.images["minimum"]
+        module = Module([minimum.program, *minimum.links.values()])
+        self.assertEqual(module.emit().count("call $copy"), 2)
+        self.assertEqual(module.slots, 3)
+
+    def test_only_internal_mathematical_predicates_can_be_erased(self):
+        spec = "fn helper(x: i32) -> r: i32\n pre x + 1 > 0\n post r == x"
+        helper = Source(spec, spec + "\n{ x }", "helper", "test", decision="private",
+                        reason="Test fixture.", parts="Identity.")
+        lib = Library([helper])
+        outer = "fn caller(x: i32) -> r: i32\n pre x >= 0\n post r == x"
+        source = outer + "\n{ helper(x) }"
+        self.compare(build(source, outer, library=lib), [dict(x=x) for x in [-1, 0, MAX]])
+        with self.assertRaisesRegex(Diagnostic, "UNSUPPORTED"):
+            build(source, outer, library=lib, keep_checks=True)
+        with self.assertRaises(Diagnostic):
+            build(source.replace(">= 0", ">= -1"), outer.replace(">= 0", ">= -1"), library=lib)
+
+    def test_invalid_module_results_are_not_input_errors(self):
+        emit = Module.emit
+        for name, bad in [("has", 2), ("sort", 4), ("sort", -16384), ("sort", 2**60)]:
+            image = self.images[name]
+            graph = [image.program, *image.links.values()]
+            with patch.object(Module, "emit", lambda m: emit(m).replace(
+                    "call $f0\n)", f"call $f0 drop i64.const {bad}\n)")):
+                broken = Image(graph, assemble(graph))
+            inputs = dict(xs=[1], key=1) if name == "has" else dict(xs=[1])
+            with self.assertRaisesRegex(Diagnostic, "WASM"):
+                broken.run(inputs)
+            error = self.page.evaluate("""async ([bytes, values]) => {
+                const image = await loadDaj(new Uint8Array(bytes));
+                try { image.run(values); } catch(e) { return e.message; }
+            }""", [list(broken.binary), inputs])
+            self.assertEqual(error, "WASM")
 
     def test_second_call_cannot_overwrite_first_argument(self):
         spec = ("fn compare_heads[n](a: [n]i32, b: [n]i32) -> r: bool\n"
@@ -210,7 +271,9 @@ class Wasm(unittest.TestCase):
                     self.assertEqual(main(args + ["--library", str(bundle)]), 0)
                 self.assertIs(json.loads(stdout.getvalue())["result"], True)
                 self.assertEqual(target.read_bytes(), self.images["has"].binary)
-                self.assertEqual(main(args + ["--library", str(bundle)]), 2)
+                with patch("wasm_build.build") as compile_again:
+                    self.assertEqual(main(args + ["--library", str(bundle)]), 2)
+                    compile_again.assert_not_called()
                 self.assertEqual(target.read_bytes(), self.images["has"].binary)
 
     def test_workbench(self):
@@ -229,3 +292,7 @@ class Wasm(unittest.TestCase):
         with page.expect_download() as download:
             page.click("#download")
         self.assertEqual(download.value.path().read_bytes(), self.images["sort"].binary)
+        page.select_option("#op", "search")
+        page.fill("#key", "1.5")
+        page.select_option("#op", "first")
+        self.assertIn("Use integers", page.inner_text("#note"))

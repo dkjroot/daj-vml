@@ -2000,7 +2000,9 @@ See [section 19](#19-hard-problems-and-honest-risks).
 ## 13. Toolchain and compilation
 
 The [first working compiler](core.md#first-wasm-compiler) lowers the verified
-pure Core subset directly to baseline Wasm and retains runtime checks.
+pure Core subset directly to Wasm. Its first [proof-driven optimisation](core.md#removing-proven-checks)
+eliminates repeated helper preconditions inside a verified graph while
+keeping every external entry check.
 The diagram below shows the longer-term design. VIR, optimising rewrites,
 component packaging and GPU emission remain future work.
 

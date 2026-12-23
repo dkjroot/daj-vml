@@ -41,8 +41,8 @@ def layout(spec):
                 result=spec.result.type, capacity=CAPACITY, none=NONE, errors=ERRORS)
 
 
-def assemble(programs):
-    wat = Module(programs).emit()
+def assemble(programs, *, proven_calls=False):
+    wat = Module(programs, proven_calls=proven_calls).emit()
     # A custom section describes the JSON boundary for the browser loader.
     # Encode bytes rather than interpolating any untrusted text as WAT.
     abi = json.dumps(layout(programs[0].contract), separators=(",", ":")).encode()
@@ -94,17 +94,23 @@ class Image:
         try:
             result = exports["run"](store, n, *scalars)
         except wasmtime.Trap as exc:
-            code = ERRORS[exports["error"].value(store)]
+            index = exports["error"].value(store)
+            code = ERRORS[index] if 0 <= index < len(ERRORS) else "WASM"
             raise Diagnostic(code, spec.at, f"Wasm stopped in {spec.name} ({code})") from exc
         kind = spec.result.type
         if kind.startswith("["):
+            if result < 0 or result % STRIDE or result + STRIDE > memory.data_len(store):
+                raise Diagnostic("WASM", spec.at, "invalid result slot")
             raw = memory.read(store, result, result + n * 4)
             result = list(struct.unpack(array_format(kind, n), raw))
         elif kind.startswith("?"):
             result = None if result == NONE else {"some": result}
         elif kind == "bool" and result in (0, 1):
             result = bool(result)
-        budget.input(spec.result, kind, result, sizes)
+        try:
+            budget.input(spec.result, kind, result, sizes)
+        except Diagnostic as exc:
+            raise Diagnostic("WASM", spec.at, f"invalid {kind} result") from exc
         return result
 
     def reference(self, inputs):
@@ -120,7 +126,7 @@ class Image:
                     bytes=len(self.binary), sha256=self.digest)
 
 
-def build(source, approved, *, library=None, timeout_ms=15000):
+def build(source, approved, *, library=None, timeout_ms=15000, keep_checks=False):
     module = parse(source)
     spec = declaration(approved)
     if library is None:
@@ -134,7 +140,9 @@ def build(source, approved, *, library=None, timeout_ms=15000):
         code = "UNKNOWN" if proof["status"] == "open" else issue.get("code", "REJECTED")
         raise Diagnostic(code, at, f"Cannot compile {spec.name}. " + issue.get("message", "Incomplete proof"))
     programs = closure(root, links)
-    image = Image(programs, assemble(programs))
+    # Verification discharges CALL_PRE on every edge. Only the exact
+    # linked graph just checked may use this rule.
+    image = Image(programs, assemble(programs, proven_calls=not keep_checks))
     sample = proof["replayed"]
     if image.run(sample) != image.reference(sample):
         raise Diagnostic("WASM", spec.at, "compiled code disagrees with Core on the proof sample")
@@ -142,8 +150,11 @@ def build(source, approved, *, library=None, timeout_ms=15000):
 
 
 def command(args):
+    if args.out.exists():
+        raise FileExistsError(args.out)
     try:
         image = build(read(args.path), read(args.against), timeout_ms=args.timeout_ms,
+                      keep_checks=args.keep_checks,
                       library=load(args.library) if args.library else None)
         report = dict(image.report(), out=str(args.out))
         if args.inputs:

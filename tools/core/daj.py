@@ -54,6 +54,7 @@ def main(argv=None):
     wasm.add_argument("--out", type=Path, required=True, help="fresh destination for the .wasm file")
     wasm.add_argument("--inputs", type=Path, help="also execute these JSON inputs using Wasmtime")
     wasm.add_argument("--timeout-ms", type=int, default=15000)
+    wasm.add_argument("--keep-checks", action="store_true", help="also execute proven helper preconditions")
     tasks = sub.add_parser("tasks", help="check a bounded scope and optionally run a JSON batch")
     tasks.add_argument("path", type=Path)
     tasks.add_argument("--library", type=Path, required=True)

@@ -887,17 +887,36 @@ on that sample stops the build. The program never supplies Wasm text.
   so `i32` minimum modulo −1 is zero and division by −1 overflows `i32`.
 - Every array access checks its logical index before forming a byte
   address. Each array binding has its own fixed slot. Initialisation and
-  assignment copy values with `memory.copy`. Snapshot array-valued calls
-  into distinct call-site slots so a second call cannot overwrite the
-  first argument. Static slots rely on an acyclic, synchronous call graph
+  assignment copy values with `memory.copy`. A direct call assigned to a
+  binding copies once into its destination, before another call can run.
+  Elsewhere snapshot array-valued calls into distinct call-site slots so a
+  second call cannot overwrite the first argument. Static slots rely on an acyclic, synchronous call graph
   and a fresh instance per invocation. Inputs are immutable in DAJ.
-- Entry and helper preconditions execute in Wasm. Supported predicates
+- Entry preconditions always execute in Wasm. Supported predicates
   include scalar comparisons and chains, Boolean connectives, option
-  presence, array length, indexing and sortedness. Only representable
+  presence and guarded payloads, exact negation, array length, indexing
+  and sortedness. Only representable
   literals and exact conversions are allowed. Reject unsupported
   mathematical operations, including general precondition arithmetic,
   instead of approximating them with wrapping instructions. Loop proof
   annotations and postconditions stay in the verifier and interpreter.
+
+### Removing proven checks
+
+At each call the verifier establishes every precondition on the actual
+arguments under the path leading to that call (`CALL_PRE`). Every helper
+entry in a closed, verified graph is reached only by one of those calls.
+Arguments are values, predicates are pure and defined, and the module has
+no imports or other entry points. Consequently evaluating a helper's
+preconditions can only confirm true. Skip them in that graph. For example
+`first` checks sortedness once and `lower` can rely on it. Export `lower`
+itself and it must check sortedness again.
+
+The emitter defaults to retaining checks without this evidence. The build
+command refuses incomplete proofs. Use `--keep-checks` to diagnose a
+verified build with all checks enabled. This requires exact lowering even
+for helper predicates. Skipping work can avoid a fuel stop. It must never
+change a returned value. Bounds, arithmetic and host checks remain.
 
 ### Module boundary, edition 1
 

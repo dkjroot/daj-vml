@@ -55,11 +55,22 @@ async function loadDaj(bytes) {
         try {
             result = Number(run(BigInt(length ?? 0), ...args));
         } catch (exception) {
-            if (exception instanceof WebAssembly.RuntimeError) throw new Error(abi.errors[error.value]);
+            if (exception instanceof WebAssembly.RuntimeError) throw new Error(abi.errors[error.value] ?? "WASM");
             throw exception;
         }
+        try {
+            return decode(result, view, length);
+        } catch {
+            throw new Error("WASM");
+        }
+    }
+
+    function decode(result, view, length) {
+        check(Number.isSafeInteger(result));
         const kind = abi.result;
         if (kind.startsWith("[")) {
+            const stride = abi.capacity * 4;
+            check(result >= 0 && result % stride === 0 && result + stride <= view.byteLength);
             const element = kind.split("]")[1];
             return Array.from({length}, (_, i) => {
                 const pos = result + 4 * i;
