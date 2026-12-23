@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from gpu import compare, hardware
-from test_kernel import MAX, MIN, IDENTITY, clip, compile_one, example, reverse
+from test_kernel import MAX, MIN, IDENTITY, clip, compile_one, example, mask, reverse, widen
 from tree import Diagnostic
 from wasm_emit import CAPACITY
 from wgsl_emit import WIDTH
@@ -35,6 +35,9 @@ class Hardware(unittest.TestCase):
 
     def test_independent_byte_writes(self):
         xs = list(range(256)) * 3 + [0]
+        self.check(widen(), dict(xs=xs), xs)
+        values = [MIN, MIN, 0, 0, 1] * 15
+        self.check(mask(), dict(xs=values), [1, 0, 1, 0, 1] * 15)
         shader = self.check(example("invert"), dict(pixels=xs), [255 - x for x in xs])
         self.assertIn("dst: array<u32>", shader)
 

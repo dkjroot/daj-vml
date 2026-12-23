@@ -1,0 +1,8 @@
+fn first_price[n](keys: [n]i32, lines: [n]Line, key: i32) -> r: ?Cents
+  pre sorted(keys)
+  post r is none == not contains(keys, key)
+  post r is some(p) => (any i < n: keys[i] == key and u32(p) == u32(lines[i].unit) and (all j < i: keys[j] < key))
+{
+  let i = lower(keys, key);
+  if i < n and keys[i] == key { some(lines[i].unit) } else { none }
+}

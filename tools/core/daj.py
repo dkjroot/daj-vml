@@ -50,7 +50,7 @@ def main(argv=None):
     kernel = sub.add_parser("kernel", help="verify an integer map and compare Core, Wasm and optionally WGSL")
     kernel.add_argument("path", type=Path)
     kernel.add_argument("--against", type=Path, required=True, help="approved kernel declaration")
-    kernel.add_argument("--inputs", type=Path, required=True, help="JSON parameter object")
+    kernel.add_argument("--inputs", type=Path, help="also compare on this JSON parameter object")
     kernel.add_argument("--gpu", action="store_true", help="require a hardware WebGPU dispatch for nonempty inputs")
     kernel.add_argument("--out", type=Path, help="fresh file for inspecting generated WGSL")
     kernel.add_argument("--timeout-ms", type=int, default=15000)
@@ -69,7 +69,7 @@ def main(argv=None):
     sub.add_parser("worker-demo", help="drain and interrupt a full shop queue with blocked replies")
     tx = sub.add_parser("interrupted-rename", help="reopen a temporary transaction store and retry a rename")
     tx.add_argument("--at", choices=("before_commit", "after_commit"), default="after_commit")
-    domain = sub.add_parser("domain", help="verify validated types, checked results and simulated store operations")
+    domain = sub.add_parser("one", aliases=["domain"], help="verify a One Core catalogue and optionally run it")
     domain.add_argument("path", type=Path)
     mode = domain.add_mutually_exclusive_group()
     mode.add_argument("--run", metavar="NAME")
@@ -112,8 +112,8 @@ def main(argv=None):
             p.add_argument("--length", type=int, help="one exact array length from 0 to 8")
             p.add_argument("--timeout-ms", type=int, default=15000)
         if command == "run":
-            p.add_argument("--engine", choices=("surface", "core"), default="surface",
-                           help="use the original interpreter or checked executable Core")
+            p.add_argument("--engine", choices=("surface", "core", "one"), default="surface",
+                           help="use the original interpreter, executable Core or One Core")
             p.add_argument("inputs", type=Path, help="UTF-8 JSON object of parameter values")
             p.add_argument("--fuel", type=int, default=10000)
     p = sub.add_parser("compare")
@@ -153,7 +153,7 @@ def main(argv=None):
             except (sqlite3.Error, Inconclusive, z3.Z3Exception) as exc:
                 print(f"Transaction demonstration incomplete ({type(exc).__name__}).", file=sys.stderr)
                 return 2
-        if args.command == "domain":
+        if args.command in {"domain", "one"}:
             from domain_library import command
             return command(args)
         if args.command == "lint":
@@ -240,8 +240,11 @@ def main(argv=None):
             print(f"Z3 discharged {count} obligations for {scope}. Experimental translation.")
         elif args.command == "run":
             inputs = json.loads(source(args.inputs), object_pairs_hook=distinct)
-            if args.engine == "core":
-                from execute import execute
+            if args.engine in {"core", "one"}:
+                if args.engine == "one":
+                    from core_import import execute
+                else:
+                    from execute import execute
                 from lower_program import lower
                 output = execute(lower(module), inputs, fuel=args.fuel)
             else:

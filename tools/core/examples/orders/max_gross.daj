@@ -1,0 +1,19 @@
+fn max_gross[n](lines: [n]Line) -> r: Cents ! QuoteError
+  post r is err(overflow) == (any j < n: u32(lines[j].quantity) * u32(lines[j].unit) > 4294967295)
+  post r is ok(m) => (all j < n: u32(lines[j].quantity) * u32(lines[j].unit) <= u32(m))
+  post r is ok(m) => (u32(m) == 0 or (any j < n: u32(lines[j].quantity) * u32(lines[j].unit) == u32(m)))
+{
+  let mut i: u32 = 0;
+  let mut best = Cents(0);
+  while i < n
+    inv i <= n
+    inv all j < i: u32(lines[j].quantity) * u32(lines[j].unit) <= u32(best)
+    inv u32(best) == 0 or (any j < i: u32(lines[j].quantity) * u32(lines[j].unit) == u32(best))
+    measure n - i
+  {
+    let q = try quote(lines[i]);
+    best = if u32(q.gross) > u32(best) { q.gross } else { best };
+    i = i + 1;
+  }
+  ok(best)
+}

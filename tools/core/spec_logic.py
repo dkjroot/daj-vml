@@ -6,7 +6,7 @@ import time
 
 import z3
 
-from executable_core import LIMITS
+from core_ir import RANGES
 
 
 class Inconclusive(Exception):
@@ -41,8 +41,18 @@ class Option:
 
 
 def bounded(x, kind):
-    lo, hi = LIMITS[kind]
+    lo, hi = RANGES[kind]
     return z3.And(lo <= x, x <= hi)
+
+
+def division(op, a, b, *, unsigned=False):
+    """DAJ integer division truncates towards zero. Caller proves b != 0."""
+    if unsigned:
+        q = a / b
+    else:
+        q = z3.Abs(a) / z3.Abs(b)
+        q = z3.If((a < 0) == (b < 0), q, -q)
+    return q if op == "/" else a - q * b
 
 
 def fresh(kind, n):
@@ -177,9 +187,7 @@ class Formula:
             return OPS[op](a, b)
         if op in ("/", "%"):
             self.require(active, b != 0)
-            q = z3.Abs(a) / z3.Abs(b)
-            q = z3.If((a < 0) == (b < 0), q, -q)
-            return q if op == "/" else a - q * b
+            return division(op, a, b)
         if op == "index":
             self.require(active, z3.And(b >= 0, b < len(a)))
             result = z3.IntVal(0)

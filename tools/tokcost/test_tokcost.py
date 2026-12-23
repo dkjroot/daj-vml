@@ -29,6 +29,18 @@ class FakeTokeniser(tokcost.Tokeniser):
         return [m.span() for m in self._re.finditer(text)]
 
 
+class Sources(unittest.TestCase):
+    def test_current_files_counted_individually(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "sub").mkdir()
+            (root / "sub" / "test.daj").write_bytes(b"fn abc")
+            (root / "test.original.daj").write_bytes(b"old")
+            (root / "test.spec.daj").write_bytes(b"fn")
+            self.assertEqual(tokcost.source_costs(root, [FakeTokeniser()]),
+                             {"sub/test.daj": {"fake": 2}, "test.spec.daj": {"fake": 1}})
+
+
 def candidates(**overrides):
     contexts = {
         "names": {"call": "  n := {}(xs)", "import": "use std: a, {}"},

@@ -7,6 +7,7 @@ Everything runs locally:
           cache and records exactly what it got in panel.lock.json
   score   measures candidates.toml against every fetched tokeniser (offline)
   show    prints how each fetched tokeniser splits a piece of text (offline)
+  sources counts complete Rust-style DAJ files including contracts and proofs (offline)
   lexicon builds lexicon.tsv, the words that are one token in every
           tokeniser, for naming things in DAJ programs (offline)
 
@@ -587,6 +588,18 @@ def show(text: str, toks: list[Tokeniser]) -> str:
 # Command line
 
 
+def source_costs(folder, toks):
+    """Count files separately. Never combine their token boundaries."""
+    files = sorted(p for p in folder.rglob("*.daj") if not p.name.endswith(".original.daj"))
+    if not files:
+        raise SetupError("no DAJ sources found")
+    rows = {}
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        rows[path.relative_to(folder).as_posix()] = {tok.id: len(tok.spans(source)) for tok in toks}
+    return rows
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--panel", type=Path, default=DEFAULT_PANEL)
@@ -601,6 +614,8 @@ def main(argv=None) -> int:
     sp.add_argument("--check", action="store_true", help="exit 1 if a candidate isn't one token everywhere")
     sh = sub.add_parser("show", help="show how each tokeniser splits some text (offline)")
     sh.add_argument("text")
+    files = sub.add_parser("sources", help="count current DAJ source files offline")
+    files.add_argument("folder", nargs="?", type=Path, default=HERE.parent / "core" / "examples")
     lx = sub.add_parser("lexicon", help="build lexicon.tsv of single-token words for names (offline)")
     lx.add_argument("--config", type=Path, default=HERE / "lexicon.toml")
     lx.add_argument("--candidates", type=Path, default=DEFAULT_CANDIDATES)
@@ -615,6 +630,11 @@ def main(argv=None) -> int:
             failed = fetch(panel, args.cache, args.lock, only)
             return 1 if failed else 0
         toks, notes = load_tokenisers(panel, args.cache, args.lock, only)
+        if args.cmd == "sources":
+            if not toks:
+                raise SetupError("no tokenisers loaded: " + "; ".join(notes))
+            print(json.dumps(dict(files=source_costs(args.folder, toks), skipped=notes), indent=2))
+            return 0
         if args.cmd == "show":
             if not toks:
                 raise SetupError("no tokenisers loaded: " + "; ".join(notes))

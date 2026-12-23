@@ -9,7 +9,7 @@ from contract_core import validate as validate_contract
 from executable_core import validate
 from execute import execute
 from impl_logic import Logic, arbitrary, choose, inside, membership_facts
-from spec_logic import Budget, Inconclusive, OPS, Option, bounded, concrete, fixed
+from spec_logic import Budget, Inconclusive, OPS, Option, bounded, concrete, division, fixed
 from tree import Diagnostic
 
 
@@ -211,6 +211,8 @@ class Verifier:
             return self.call(state, c)
         if op == "load":
             return state.env[name]
+        if op == "zeros":
+            return z3.K(z3.IntSort(), z3.IntVal(0))
         if op == "int":
             return z3.IntVal(name)
         if op == "bool":
@@ -254,12 +256,7 @@ class Verifier:
                 return a[b]
             if op in {"/", "%"}:
                 self.require(state, c, b != 0, "DIV_ZERO", "Prove the divisor is nonzero.")
-                if c.type == "i32":
-                    q = z3.Abs(a) / z3.Abs(b)
-                    q = z3.If((a < 0) == (b < 0), q, -q)
-                else:
-                    q = a / b
-                value = q if op == "/" else a - q * b
+                value = division(op, a, b, unsigned=c.type != "i32")
             elif op in {"+", "-", "*"}:
                 value = OPS[op](a, b)
             else:

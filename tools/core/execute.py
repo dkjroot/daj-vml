@@ -115,6 +115,9 @@ class Machine:
             raise Returned(self.step(args[0], env))
 
         left = self.step(args[0], env)
+        if op == "zeros":
+            self.budget.tick(c, left)
+            return (0,) * left
         if op == "if":
             return self.block(args[1] if left else args[2], env)
         if op == "some":

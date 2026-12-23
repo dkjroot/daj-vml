@@ -49,7 +49,32 @@ def clip():
     return compile_one(CLIP, "dst[i] = if src[i] < floor { floor } else { src[i] };")
 
 
+def widen():
+    spec = """kernel widen[n](xs: [n]u8) -> ys: [n]u32
+  each i in 0..n
+  post all j < n: ys[j] == u32(xs[j])"""
+    return compile_one(spec, "ys[i] = u32(xs[i]);")
+
+
+def mask():
+    spec = """kernel changes[n](xs: [n]i32) -> ys: [n]u8
+  each i in 0..n
+  post all j < n: (ys[j] == 1) == (j == 0 or xs[j] != xs[j - 1])
+  post all j < n: ys[j] <= 1"""
+    return compile_one(spec, """let same = i > 0 and xs[i] == xs[i - 1];
+        ys[i] = if i == 0 or not same { 1 } else { 0 };""")
+
+
 class Kernels(unittest.TestCase):
+    def test_type_changes_and_guarded_reads(self):
+        for kernel, xs, want in [(widen(), [0, 255], [0, 255]), (mask(), [-1, -1, 2], [1, 0, 1])]:
+            self.assertEqual(kernel.image.reference(dict(xs=xs)), want)
+            self.assertEqual(compare(kernel, dict(xs=xs))[1]["result"], want)
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(["kernel", str(HERE / "invert.daj"), "--against",
+                                   str(HERE / "invert.spec.daj")]), 0)
+        self.assertEqual(json.loads(out.getvalue())["compared"], [])
+
     def test_examples_match_sequential_proof_loop(self):
         for name, want in [("average", [0, 2, 3, MAX - 1, MAX]), ("invert", [255, 254, 128, 127, 1, 0])]:
             kernel = example(name)
@@ -97,9 +122,8 @@ class Kernels(unittest.TestCase):
         emit.assert_not_called()
 
     def test_unsupported_device_code_is_never_approximated(self):
-        kernel = compile_one(IDENTITY.replace("u32", "i32"), "ys[i] = xs[i] / 1;")
         with self.assertRaisesRegex(Diagnostic, "UNSUPPORTED"):
-            Shader().emit(kernel)
+            compile_one(IDENTITY.replace("u32", "i32"), "ys[i] = xs[i] / 1;")
 
     def test_reject_before_requesting_device(self):
         average, invert, threshold = example("average"), example("invert"), clip()

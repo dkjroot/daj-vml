@@ -1,53 +1,9 @@
 """Typed Core for validated data, checked results and call-scoped store loans."""
 
-from dataclasses import dataclass, field
 import re
 
-from executable_core import LIMITS
-from tree import At, Diagnostic
-
-
-RANGES = {**LIMITS, "u64": (0, 2**64 - 1)}
-BUILTINS = {*RANGES, "bool", "ok", "err", "old", "changes"}
-
-
-@dataclass(frozen=True)
-class Expr:
-    op: str
-    kind: str
-    at: At = field(compare=False)
-    value: str = ""
-    args: tuple["Expr", ...] = ()
-
-
-@dataclass(frozen=True)
-class Domain:
-    name: str
-    base: str = ""
-    fields: tuple = ()
-    errors: tuple = ()
-    rule: Expr | None = None
-    size: int = 0  # Nonzero only for a simulated capability with one table.
-    transactional: bool = False
-
-
-@dataclass(frozen=True)
-class Function:
-    name: str
-    params: tuple
-    result: str
-    kind: str
-    pre: tuple
-    post: tuple
-    at: At = field(compare=False)
-    body: Expr | None = None
-    changes: tuple = ()
-    atomic: str = ""
-    idempotent: str | None = None  # None absent, empty for a pure transformation.
-
-    @property
-    def loan(self):
-        return self.params[0] if self.params and self.params[0][1].startswith("&") else None
+from core_ir import BUILTINS, RANGES, Domain, Expr, Function, element, type_name, variants
+from tree import Diagnostic
 
 
 def integer_literal(node):
@@ -55,32 +11,24 @@ def integer_literal(node):
                                     and node.children[0].tag == "number")
 
 
-def type_name(kind):
-    return kind.removeprefix("&read ").removeprefix("&")
-
-
 def require(node, condition, message, code="TYPE"):
     if not condition:
         raise Diagnostic(code, node.at, message)
 
 
-def variants(types, kind):
-    if "!" not in kind:
-        return ()
-    name = kind.split("!")[1]
-    if name.startswith("Invalid["):
-        return ("invalid",)
-    return types[name].errors
-
-
-def check_kind(node, kind, types, *, result=False):
+def check_kind(node, kind, types, *, result=False, size=""):
     base, sep, errors = kind.partition("!")
+    if base.startswith("["):
+        require(node, size and base.startswith(f"[{size}]"), "array needs the declared size")
+        base = element(base)
+    if base.startswith("?"):
+        base = base[1:]
     require(node, base in RANGES or base == "bool" or
             (base in types and not types[base].errors and not types[base].size),
             f"unknown value type {base}")
     if sep:
         require(node, result and ((errors in types and types[errors].errors)
-                                 or (base in types and errors == f"Invalid[{base}]")),
+                                 or (kind.startswith(base + "!") and base in types and errors == f"Invalid[{base}]")),
                 f"expected a declared error set on a function result, got {kind}")
 
 
@@ -128,6 +76,8 @@ class Checker:
         self.calls = set()
         self.loan = None
         self.in_post = False
+        self.size = ""
+        self.root = None
 
     def cell(self, node, env, *, writing=False):
         """Only entry parameters and constants may select rows, even in code."""
@@ -163,7 +113,10 @@ class Checker:
         key = annotations.get("idempotent")
         effects = set()
         for p in fn.children:
-            if p.tag == "param":
+            if p.tag == "size":
+                self.size = p.value
+                bind(env, p, p.value, "u32")
+            elif p.tag == "param":
                 kind = p.children[0].value
                 if kind.startswith("&"):
                     model = self.types.get(type_name(kind))
@@ -171,7 +124,7 @@ class Checker:
                             "a single capability loan may appear as the first parameter", "CAPABILITY")
                     self.loan = p.value, kind
                 else:
-                    check_kind(p, kind, self.types)
+                    check_kind(p, kind, self.types, size=self.size)
                 bind(env, p, p.value, kind)
                 params.append((p.value, kind))
             elif p.tag == "result":
@@ -187,7 +140,11 @@ class Checker:
                     require(p, atomic and identity and identity.base == "u64",
                             "keyed @idempotent needs @atomic and a nominal u64 request parameter", "IDEMPOTENT")
                 result, self.output = p.value, p.children[0].value
-                check_kind(p, self.output, self.types, result=True)
+                check_kind(p, self.output, self.types, result=True, size=self.size)
+                if self.size:
+                    require(p, any(k.startswith("[") for _, k in params), "size needs an input array")
+                    require(p, not self.loan and key is None and not {"concurrent", "nonblocking"} & annotations.keys(),
+                            "sized functions currently require plain value parameters", "ISOLATION")
                 if key == "":
                     require(p, not self.loan and len(params) == 1 and params[0][1] == self.output,
                             "plain @idempotent requires a pure T to T function", "IDEMPOTENT")
@@ -217,6 +174,7 @@ class Checker:
                     # Lower the outer block to the protocol on Function, with only
                     # its isolated body available to the transition verifier.
                     p = p.children[0].children[0].children[0]
+                self.root = p
                 body = self.expr(p, env, self.output)
             elif p.tag not in annotations:
                 raise Diagnostic("UNSUPPORTED", p.at, f"{p.tag} outside the domain subset")
@@ -230,7 +188,7 @@ class Checker:
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
         return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
-                        body, changes, atomic, key)
+                        body, changes, atomic, key, self.size)
 
     @staticmethod
     def protocol_target(node, store, key):
@@ -241,6 +199,38 @@ class Checker:
                 return False
         return (field.tag == "get" and field.value == ("audit" if node.tag == "get" else "receipts")
                 and field.children[0].tag == "name" and field.children[0].value == store)
+
+    def loop(self, node, env, mutable):
+        test, *invs, measure, block = node.children
+        condition = self.expr(test, env, "bool")
+        require(test, not any(e.op in {"call", "try", "gen"} for e in walk(condition)),
+                "use a pure loop guard")
+        clauses = [self.expr(inv.children[0], env, "bool", logic=True) for inv in invs]
+        descent = self.expr(measure.children[0], env, logic=True)
+        require(measure, descent.kind in RANGES, "expected an integer measure")
+        local, steps = env.copy(), []
+        for item in block.children:
+            if item.tag == "let":
+                kind = item.children[0].value if len(item.children) == 2 else None
+                value = self.expr(item.children[-1], local, kind)
+                require(item, "!" not in value.kind, "handle checked results immediately", "ERROR")
+                bind(local, item, item.value, value.kind)
+                steps.append(Expr("let", value.kind, item.at, item.value, (value,)))
+                continue
+            require(item, item.tag == "set", "loop bodies support let and assignment")
+            target, rhs = item.children
+            base = target.children[0] if target.tag == "index" else target
+            require(base, base.tag == "name" and base.value in mutable, "assign only to let mut bindings")
+            dest = self.expr(target, local)
+            value = self.expr(rhs, local, dest.kind)
+            store = target.tag == "index"
+            steps.append(Expr("store" if store else "set", "unit", item.at, base.value,
+                              (dest.args[1], value) if store else (value,)))
+        used = {e.value for step in steps for e in walk(step) if e.op == "var"}
+        for step in steps:
+            require(step, step.op != "let" or step.value in used, f"unused local {step.value}", "UNUSED")
+        return Expr("while", "unit", node.at, args=(condition, *clauses, descent,
+                                                    Expr("block", "unit", block.at, args=tuple(steps))))
 
     def expr(self, node, env, expected=None, *, logic=False):
         tag, name, args = node.tag, node.value, node.children
@@ -271,7 +261,48 @@ class Checker:
             lo, hi = RANGES[expected]
             require(node, logic or lo <= value <= hi, f"literal outside {expected}")
             return make("int", expected, str(value))
-        if tag == "get" and args[0].tag == "index":
+        if tag == "index":
+            base = read(args[0])
+            require(node, base.kind.startswith("[") and "!" not in base.kind, "expected an array")
+            return make("index", element(base.kind), children=[base, read(args[1], "u32")])
+        if tag == "call" and name in {"len", "sorted", "contains"}:
+            require(node, len(args) == (2 if name == "contains" else 1), f"wrong arguments for {name}")
+            base = read(args[0])
+            require(node, base.kind.startswith("[") and "!" not in base.kind, f"{name} needs an array")
+            if name == "len":
+                return make("len", "u32", children=[base])
+            require(node, logic and element(base.kind) in RANGES, f"{name} needs an integer array in a clause")
+            return make(name, "bool", children=[base, *(read(arg, element(base.kind)) for arg in args[1:])])
+        if tag in {"all", "any"}:
+            require(node, logic and self.size, "bounded quantifiers need a sized clause")
+            local = env.copy()
+            bind(local, node, name, "u32")
+            return make(tag, "bool", name, [read(args[0], "u32"), read(args[1], "u32"),
+                                           self.expr(args[2], local, "bool", logic=True)])
+        if tag == "gen":
+            require(node, not expected or "!" not in expected,
+                    "gen builds an array. Wrap the entire array in ok(...) for a checked return")
+            length, mapper = args
+            require(node, not logic and self.size and length.tag == "name" and length.value == self.size
+                    and mapper.tag == "lambda" and len(mapper.children) == 2, "use gen[n](\\i -> expression)")
+            key, expr = mapper.children
+            local = env.copy()
+            bind(local, key, key.value, "u32")
+            item = self.expr(expr, local, element(expected) if expected and expected.startswith("[") else None)
+            require(node, "!" not in item.kind and not item.kind.startswith("["),
+                    "handle each result with try or match before storage. Only the outer array takes ok")
+            require(node, all(v.op != "gen" for v in walk(item)), "nested generation is unsupported")
+            return make("gen", f"[{self.size}]{item.kind}", key.value, [item])
+        if tag == "none":
+            require(node, not logic and expected and expected.startswith("?") and "!" not in expected,
+                    "none needs an option context")
+            return make("none", expected)
+        if tag == "call" and name == "some":
+            require(node, not logic and len(args) == 1, "some takes one value")
+            item = read(args[0], expected[1:] if expected and expected.startswith("?") else None)
+            check_kind(node, "?" + item.kind, self.types)
+            return make("some", "?" + item.kind, children=[item])
+        if tag == "get" and args[0].tag == "index" and self.loan:
             cell = self.cell(node, env)
             return make("cell", cell.kind, name, cell.args)
         if tag == "call" and name == "old":
@@ -288,6 +319,9 @@ class Checker:
         if tag == "is":
             subject, pattern = args
             value = read(subject)
+            if value.kind.startswith("?") and "!" not in value.kind:
+                require(node, pattern.value in {"none", "some"}, "expected an option pattern")
+                return make("is_" + pattern.value, "bool", children=[value])
             require(node, logic and "!" in value.kind and pattern.value == "err",
                     "use match in code or 'r is ok(v) => ...' in a postcondition")
             error = pattern.children[0].value
@@ -296,13 +330,16 @@ class Checker:
         if tag == "binary" and name in {"=>", "and", "or"}:
             left, right = args
             require(node, logic or name != "=>", "implication belongs in a clause")
-            if name == "=>" and left.tag == "is" and left.children[1].value == "ok":
+            if name == "=>" and left.tag == "is" and left.children[1].value in {"ok", "some"}:
                 subject, pattern = left.children
                 value = read(subject)
-                require(node, "!" in value.kind, "ok pattern needs a checked result")
+                option = pattern.value == "some"
+                require(node, (value.kind.startswith("?") and "!" not in value.kind) if option
+                        else "!" in value.kind, "wrong result or option pattern")
                 local, key = env.copy(), pattern.children[0].value
-                bind(local, pattern, key, value.kind.split("!")[0])
-                return make("when_ok", "bool", key, [value, self.expr(right, local, "bool", logic=True)])
+                bind(local, pattern, key, value.kind[1:] if option else value.kind.split("!")[0])
+                return make("when_" + pattern.value, "bool", key,
+                            [value, self.expr(right, local, "bool", logic=True)])
             return make(name, "bool", children=[read(a, "bool") for a in args])
         if tag in {"compare", "binary"}:
             compare = tag == "compare"
@@ -336,24 +373,31 @@ class Checker:
         require(node, not logic, f"{tag} {name} is not a contract operation")
         if tag == "block":
             local, steps, used = env.copy(), [], set()
+            mutable = set()
             require(node, args and args[-1].tag == "tail", "use a final expression as the block result")
             for item in args[:-1]:
+                if item.tag == "while" and node is self.root and self.size:
+                    steps.append(self.loop(item, local, mutable))
+                    continue
                 if item.tag == "set":
                     target = self.cell(item.children[0], local, writing=True)
                     value = self.expr(item.children[1], local, target.kind)
                     steps.append(Expr("write", target.kind, item.at, target.value, (target, value)))
                     continue
-                require(item, item.tag == "let", "use immutable bindings and a final expression")
+                var = item.tag == "var" and node is self.root and self.size
+                require(item, item.tag == "let" or var, "use immutable bindings and a final expression")
                 kind = item.children[0].value if len(item.children) == 2 else None
                 value = self.expr(item.children[-1], local, kind)
                 require(item, "!" not in value.kind, "handle checked results immediately with try or match", "ERROR")
                 bind(local, item, item.value, value.kind)
-                steps.append(Expr("let", value.kind, item.at, item.value, (value,)))
+                if var:
+                    mutable.add(item.value)
+                steps.append(Expr("mut" if var else "let", value.kind, item.at, item.value, (value,)))
             tail = self.expr(args[-1].children[0], local, expected)
             for step in (*steps, tail):
                 used.update(v.value for v in walk(step) if v.op == "var")
             for step in steps:
-                require(step, step.op != "let" or step.value in used, f"unused local {step.value}", "UNUSED")
+                require(step, step.op not in {"let", "mut"} or step.value in used, f"unused local {step.value}", "UNUSED")
             return make("block", tail.kind, children=[*steps, tail])
         if tag == "if":
             require(node, len(args) == 3, "if needs both results")
@@ -422,11 +466,14 @@ class Checker:
         if tag == "call":
             fn = self.functions.get(name)
             require(node, fn is not None, f"unknown component {name}", "LINK")
+            require(node, not fn.size or self.size, "sized helpers must share the caller's size")
             require(node, not fn.atomic, "a transaction entry point cannot be called as a helper", "ATOMIC")
             require(node, len(args) == len(fn.params), f"wrong argument count for {name}")
             self.calls.add(name)
             actual = []
             for arg, (_, kind) in zip(args, fn.params):
+                if kind.startswith("["):
+                    kind = f"[{self.size}]{element(kind)}"
                 if kind.startswith("&"):
                     mode = "&read" if kind.startswith("&read ") else "&"
                     require(arg, self.loan and type_name(self.loan[1]) == type_name(kind)
@@ -444,7 +491,8 @@ class Checker:
                                         (part.op == "cell" or part.kind.startswith("&read ")),
                                         "overlapping loan. Compute the argument before the call.", "CAPABILITY")
                     actual.append(value)
-            return make("call", fn.kind, name, actual)
+            result = f"[{self.size}]{element(fn.kind)}" if fn.kind.startswith("[") else fn.kind
+            return make("call", result, name, actual)
         raise Diagnostic("UNSUPPORTED", node.at, f"outside domain Core: {tag} {name}")
 
 

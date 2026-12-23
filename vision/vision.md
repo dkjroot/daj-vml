@@ -375,6 +375,57 @@ below still describe the requirements for a complete release.
     partial workgroups, signed extremes and the full host capacity.
     Floating-point tolerances, shared work and performance remain open.
 
+### Milestones 11 to 16
+
+The next test is whether the features compose. Keep the older programs
+and interpreters as differential references during migration. A change
+to the translation needs deliberately broken cases as well as examples
+that agree. Record verified completions, repairs, discovery choices and
+token costs on fixed tasks. Refresh the tokeniser study against the
+settled Rust-style syntax before freezing the grammar or training on it.
+
+11. **One Core. Complete for the first mixed programs.** [One representation](core.md#one-core)
+    combines sized arrays, options, loops, validated records and checked
+    results. Both front ends use an independent checker and a shared
+    interpreter. Specialised proof paths remain during migration.
+    [Quote an entire order](../tools/core/README.md#quote-an-entire-order)
+    by calling the existing single-line component. Preserve order and
+    duplicates, prove the overflow rule and expose no partial quote.
+    [Local trials](../tools/core/README.md#one-core-trials) exercise generation
+    and repair. The GPU subset now supports changing integer element
+    types and short-circuit conditions.
+12. **One verified library.** Unify discovery, local admission, review,
+    proof reuse and upgrades across the two catalogues. Include nominal
+    identity, effects and error sets in compatibility checks. Give models
+    a request and a catalogue without preselecting the helpers. Measure
+    discovery and verified multi-file changes with text and structured edits.
+13. **Wasm for real programs.** Compile the complete quotation, including
+    records, checked returns and wide arithmetic. Replace the fixed slot
+    scheme with bounded allocation and compare the interpreter, server
+    and browser on identical orders.
+14. **Verified effects on Wasm.** Specify the host grant and failure
+    boundaries. Run the interrupted rename and busy-shop shutdown through
+    compiled code. Repeat the recovery, isolation and accounting tests.
+15. **Practical GPU computing.** Add browser WebGPU and measure a useful
+    workload such as image processing, including transfer costs. Require
+    proofs for rearranged reductions and explicit floating-point contracts.
+16. **A complete DAJ application.** Build the order-management application
+    across UI, server, durable state, workers and GPU visualisation.
+    Evaluate the whole development process, including the cost of changing
+    a requirement and upgrading a dependency.
+
+### Long-term goal — DAJ builds DAJ
+
+Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,
+verifier, library tools, optimisers and CPU and GPU emitters. Start with
+small independently testable components. Keep a reproducible bootstrap
+from a pinned earlier implementation and retain independent reference
+tests. Build the compiler with that bootstrap, rebuild it with itself,
+then compare the next clean build under the same settings. Reproducibility
+alone cannot rule out a shared compiler bug. Keep a separate build path,
+test corrupted intermediate code and make external trust in solvers,
+runtime engines, drivers and the host explicit.
+
 ### Sorting proof repair with a local model
 Use capable models while developing the parser, interpreter, verifier and
 diagnostics. Before scoring verified repairs, establish on known cases that

@@ -1,0 +1,7 @@
+fn first_quote[n](lines: [n]Line) -> r: ?Quote ! QuoteError
+  post r is err(overflow) == (n > 0 and u32(lines[0].quantity) * u32(lines[0].unit) > 4294967295)
+  post r is ok(q) => (q is none == (n == 0))
+  post r is ok(q) => (q is some(v) => n > 0 and u32(v.gross) == u32(lines[0].quantity) * u32(lines[0].unit) and u32(v.total) == (u32(v.gross) * (100 - u32(u8(lines[0].discount))) + 50) / 100)
+{
+  if n == 0 { ok(none) } else { ok(some(try quote(lines[0]))) }
+}

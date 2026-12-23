@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from admit import admit, begin
+from core_ir import Function
 from executable_core import Code, Program
 from impl_verify import verify
 from tree import Diagnostic
@@ -17,7 +18,11 @@ def digest(value):
 
 def revision(node):
     """All typed Core fields except diagnostic positions, including annotations."""
-    return digest(asdict(node, dict_factory=lambda pairs: {k: v for k, v in pairs if k != "at"}))
+    data = asdict(node, dict_factory=lambda pairs: {k: v for k, v in pairs if k != "at"})
+    # Keep existing store pins stable for functions predating sized arrays.
+    if isinstance(node, Function) and not node.size:
+        del data["size"]
+    return digest(data)
 
 
 def kind(t):

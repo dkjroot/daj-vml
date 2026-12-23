@@ -42,6 +42,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("validated data and failures", [sys.executable, "-m", "unittest", "-q", "test_domain"],
                        TOOLS / "core"))
+        checks.append(("One Core and multi-line orders", [sys.executable, "-m", "unittest", "-q", "test_one"],
+                       TOOLS / "core"))
         checks.append(("state and capabilities", [sys.executable, "-m", "unittest", "-q", "test_state"],
                        TOOLS / "core"))
         checks.append(("transactions and restart", [sys.executable, "-m", "unittest", "-q", "test_transaction"],

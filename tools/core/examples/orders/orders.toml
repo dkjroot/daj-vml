@@ -1,0 +1,19 @@
+base = "../quotation/quotation.toml"
+types = "types.daj"
+
+[review]
+max_gross = { decision = "private", reason = "Requires the shop's gross limit.", parts = "Use quote for checked pricing. Consider a general maximum fold when supported." }
+quote_lines = { decision = "private", reason = "Quotes this shop's Line format.", parts = "Reuse quote once per position. The iteration is built in." }
+first_quote = { decision = "private", reason = "Preview policy of this shop.", parts = "Reuse quote with one guarded lookup." }
+
+[[component]]
+spec = "quote_lines.spec.daj"
+body = "quote_lines.daj"
+
+[[component]]
+spec = "first_quote.spec.daj"
+body = "first_quote.daj"
+
+[[component]]
+spec = "max_gross.spec.daj"
+body = "max_gross.daj"

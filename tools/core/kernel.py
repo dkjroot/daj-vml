@@ -9,6 +9,7 @@ from lower_contract import lower, unsupported
 from parser import parse
 from tree import Diagnostic, Node
 from wasm_build import Image, build_module
+from wgsl_emit import Shader
 
 
 def walk(node):
@@ -47,10 +48,9 @@ def sequential(source, approved):
         unsupported(decl, "give the result contract as post all j < size: ...")
     arrays = {f"[{size.value}]{kind}" for kind in ("u8", "u32", "i32")}
     output = result.children[0].value
-    seed = next((p for p in params if p.children[0].value == output), None)
-    if len(params) > 6 or not seed or output not in arrays or any(
+    if len(params) > 6 or not any(p.children[0].value in arrays for p in params) or output not in arrays or any(
             p.children[0].value not in arrays | {"u8", "u32", "i32"} for p in params):
-        unsupported(impl, "use up to six integer or array inputs including one of the result array type")
+        unsupported(impl, "use up to six integer or array inputs including at least one array")
 
     # The checked counter is private. This also lets a postcondition use
     # the same index spelling as 'each' without capturing that index.
@@ -95,7 +95,8 @@ def sequential(source, approved):
                 make("set", cursor, make("binary", cursor, make("number", value="1"), value="+")))
     loop = make("while", make("compare", cursor, n, value="<"), *invs,
                 make("measure", make("binary", n, cursor, value="-")), lane)
-    body = make("block", make("var", make("name", value=seed.value), value=buf.value),
+    initial = make("gen", n, make("lambda", fresh("lane"), zero))
+    body = make("block", make("var", make("base", value=output), initial, value=buf.value),
                 make("var", make("base", value="u32"), zero, value=cursor.value),
                 loop, make("tail", buf))
     header = Node("fn", impl.at, impl.value, tuple(p for p in parts if p.tag != "each"))
@@ -108,6 +109,7 @@ class Map:
     index: str
     bindings: tuple[Code, ...]
     expression: Code
+    shader: str = ""
 
     @property
     def spec(self):
@@ -133,4 +135,5 @@ def verify_map(source, approved, *, timeout_ms=15000):
     image = build_module(module, spec, timeout_ms=timeout_ms)
     _, _, loop, _ = image.program.body.args
     index, *bindings, store, _ = loop.args[1].args
-    return Map(image, index.value, tuple(bindings), store.args[1])
+    kernel = Map(image, index.value, tuple(bindings), store.args[1])
+    return replace(kernel, shader=Shader().emit(kernel))

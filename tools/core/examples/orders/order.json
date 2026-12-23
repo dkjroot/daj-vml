@@ -1,0 +1,7 @@
+{
+  "lines": [
+    {"quantity": 3, "unit": 199, "discount": 15},
+    {"quantity": 1, "unit": 5, "discount": 50},
+    {"quantity": 3, "unit": 199, "discount": 15}
+  ]
+}

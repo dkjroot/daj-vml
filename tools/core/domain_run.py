@@ -1,11 +1,22 @@
 """Concrete domain execution and strict JSON admission. No symbolic evaluator."""
 
-from domain_core import RANGES, require, type_name, variants
+from collections import Counter
+from operator import eq, ge, gt, le, lt, ne
+
+from core_ir import RANGES, element, type_name, variants
+from domain_core import require
 from tree import Diagnostic
 
 
 class Propagate(Exception):
     pass
+
+
+class Returned(Exception):
+    pass
+
+
+COMPARE = {"==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
 
 
 class Machine:
@@ -37,6 +48,15 @@ class Machine:
                 self.admit(node, kind.split("!")[0], value["ok"], path + ".ok")
             else:
                 require(node, value.get("err") in variants(self.types, kind), "unknown checked error", "INPUT")
+        elif kind.startswith("["):
+            require(node, type(value) is list and len(value) == self.length,
+                    f"{path} must have length {self.length}", "INPUT")
+            for i, item in enumerate(value):
+                self.admit(node, element(kind), item, f"{path}[{i}]")
+        elif kind.startswith("?"):
+            if value is not None:
+                require(node, type(value) is dict and list(value) == ["some"], f"{path} needs an option", "INPUT")
+                self.admit(node, kind[1:], value["some"], path + ".some")
         else:
             domain = self.types[kind]
             if domain.base:
@@ -51,8 +71,14 @@ class Machine:
     def enter(self, fn, inputs):
         require(fn, type(inputs) is dict and inputs.keys() == dict(fn.params).keys(),
                 f"expected exactly the arguments of {fn.name}", "INPUT")
+        if fn.size:
+            xs = next(inputs[k] for k, t in fn.params if t.startswith("["))
+            require(fn, type(xs) is list and len(xs) < 2**32, "expected a u32-length array", "INPUT")
+            self.length = len(xs)
         for key, kind in fn.params:
             self.admit(fn, kind, inputs[key], key)
+        if fn.size:
+            inputs = {**inputs, fn.size: self.length}
         if fn.loan:
             key, kind = fn.loan
             self.model = self.types[type_name(kind)]
@@ -78,6 +104,8 @@ class Machine:
         self.state = {table: rows}
 
     def finish(self, fn, inputs, answer):
+        if fn.size:
+            inputs = {**inputs, fn.size: self.length}
         self.admit(fn, fn.kind, answer, fn.result)
         if fn.loan:
             (table, _), = self.model.fields
@@ -98,13 +126,54 @@ class Machine:
             (table, _), = self.model.fields
             raise Diagnostic("FRAME", fn.at, f"The caller's changes clause excludes {table}[{index}].{field}")
         try:
-            result = self.eval(fn.body, inputs)
+            result = self.eval(fn.body, {**inputs, fn.size: self.length} if fn.size else inputs)
         except Propagate as error:
             result = {"err": error.args[0]}
+        except Returned as done:
+            result = done.args[0]
         if fn.atomic and "!" in fn.kind and "err" in result:
             self.state = self.entry
         self.finish(fn, inputs, result)
         self.model, self.entry, self.frame = parent
+        return result
+
+    def loop(self, loop, env):
+        condition, *invariants, measure, body = loop.args
+        previous = None
+        while True:
+            for inv in invariants:
+                require(inv, self.eval(inv, env, True), "loop invariant failed", "INVARIANT")
+            current = self.eval(measure, env, True)
+            require(measure, current >= 0 and (previous is None or current < previous),
+                    "expected nonnegative descent", "MEASURE")
+            if not self.eval(condition, env):
+                return
+            previous = current
+            self.steps(body.args, env)
+
+    def steps(self, steps, env):
+        local = env.copy()
+        result = None
+        for step in steps:
+            if step.op == "return":
+                raise Returned(self.eval(step.args[0], local))
+            if step.op == "write":
+                self.write(step.args[0], self.eval(step.args[1], local), local)
+            elif step.op == "while":
+                self.loop(step, local)
+            elif step.op == "store":
+                value = self.eval(step.args[1], local)
+                i = self.eval(step.args[0], local)
+                xs = local[step.value]
+                require(step, 0 <= i < len(xs), "store out of bounds", "BOUNDS")
+                self.fuel -= len(xs)
+                local[step.value] = xs[:i] + [value] + xs[i+1:]
+            elif step.op in {"let", "mut", "set"}:
+                local[step.value] = self.eval(step.args[0], local)
+            else:
+                result = self.eval(step, local)
+        for key in env:
+            env[key] = local[key]
         return result
 
     def eval(self, e, env, logic=False):
@@ -121,6 +190,15 @@ class Machine:
             return value == "true"
         if op == "var":
             return env[value]
+        if op == "none":
+            return None
+        if op == "gen":
+            return [self.eval(args[0], {**env, value: i}) for i in range(self.length)]
+        if op in {"all", "any"}:
+            lo, hi = read(args[0]), read(args[1])
+            require(e, 0 <= lo < 2**32 and 0 <= hi < 2**32, "quantifier bound outside u32", "BOUNDS")
+            return (all if op == "all" else any)(
+                self.eval(args[2], {**env, value: i}, True) for i in range(lo, hi))
         if op == "loan":
             return self.state
         if op in {"old", "cell"}:
@@ -139,13 +217,7 @@ class Machine:
                     raise Diagnostic("CALL_PRE", e.at, fault.message) from fault
                 raise
         if op == "block":
-            local = env.copy()
-            for step in args[:-1]:
-                if step.op == "write":
-                    self.write(step.args[0], self.eval(step.args[1], local), local)
-                else:
-                    local[step.value] = self.eval(step.args[0], local)
-            return self.eval(args[-1], local)
+            return self.steps(args, env)
         if op == "construct":
             domain = self.types[value]
             if domain.base:
@@ -164,6 +236,42 @@ class Machine:
             return raw
 
         a = read(args[0])
+        if op == "zeros":
+            self.fuel -= a
+            require(e, self.fuel >= 0, "execution budget exhausted", "FUEL")
+            return [0] * a
+        if op == "chain":
+            for comparison, arg in zip(value.split(), args[1:], strict=True):
+                b = read(arg)
+                if not COMPARE[comparison](a, b):
+                    return False
+                a = b
+            return True
+        if op in {"sorted", "ordered", "hits", "count", "contains", "same"}:
+            self.fuel -= len(a)
+            require(e, self.fuel >= 0, "execution budget exhausted", "FUEL")
+            rest = [read(arg) for arg in args[1:]]
+            end = rest[-1] if op in {"ordered", "hits"} else len(a)
+            require(e, 0 <= end <= len(a), "invalid prefix", "BOUNDS")
+            if op in {"sorted", "ordered"}:
+                return all(a[i-1] <= a[i] for i in range(1, end))
+            if op == "same":
+                return Counter(a) == Counter(rest[0])
+            if op == "contains":
+                return rest[0] in a
+            return a[:end].count(rest[0])
+        if op == "len":
+            return len(a)
+        if op == "index":
+            i = read(args[1])
+            require(e, 0 <= i < len(a), f"index {i} outside length {len(a)}", "BOUNDS")
+            return a[i]
+        if op == "some":
+            return {"some": a}
+        if op in {"is_none", "is_some"}:
+            return (a is None) == (op == "is_none")
+        if op == "when_some":
+            return a is None or self.eval(args[1], {**env, value: a["some"]}, True)
         if op == "get":
             return a[value]
         if op == "if":
@@ -193,13 +301,12 @@ class Machine:
             return a or read(args[1])
         if op == "=>":
             return not a or read(args[1])
-        if op == "cast":
-            result = a
+        if op in {"cast", "neg"}:
+            result = a if op == "cast" else -a
         else:
             b = read(args[1])
-            if op in {"==", "!=", "<", ">", "<=", ">="}:
-                return {"==": a == b, "!=": a != b, "<": a < b, ">": a > b,
-                        "<=": a <= b, ">=": a >= b}[op]
+            if op in COMPARE:
+                return COMPARE[op](a, b)
             if op in {"/", "%"}:
                 require(e, b != 0, "division by zero", "DIV_ZERO")
                 q = abs(a) // abs(b)

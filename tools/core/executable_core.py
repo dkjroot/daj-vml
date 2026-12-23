@@ -113,6 +113,13 @@ class Check:
             lo, hi = LIMITS[c.type]
             require(c, lo <= int(c.value) <= hi, f"literal outside {c.type}")
             return c.type
+        if c.op == "zeros":
+            shape(c, 1)
+            size, = c.args
+            require(c, self.size and size.op == "load" and size.value == self.size.name
+                    and self.expr(size, env, mutable) == "u32" and ARRAY.fullmatch(c.type)
+                    and c.type.startswith(f"[{self.size.name}]"), "wrong zero-array type or size")
+            return c.type
         if c.op == "bool":
             shape(c, 0)
             require(c, c.value in {"true", "false"}, "invalid Boolean")

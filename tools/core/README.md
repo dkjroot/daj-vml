@@ -179,6 +179,11 @@ Core and Wasmtime comparison on Windows or Linux. It needs no GPU.
 python tools/core/daj.py kernel tools/core/examples/kernels/average.daj --against tools/core/examples/kernels/average.spec.daj --inputs tools/core/examples/kernels/average.json
 ~~~
 
+Leave out `--inputs` to verify and emit WGSL without comparing a batch.
+You can still use `--out`. Only a hardware run creates a WebGPU pipeline.
+It needs explicit inputs. The output element type can now differ from
+the input type. A condition like `i > 0 and xs[i - 1] > 0` guards a read.
+
 To run the shader as well, install the optional native WebGPU package.
 You'll need a working graphics driver with a hardware adapter visible
 to WebGPU. On Windows try Vulkan or Direct3D 12. On Linux use Vulkan
@@ -232,6 +237,90 @@ a new run name. Replay works offline.
 python tools/core/kernel_read.py local kernel-reading
 python tools/core/kernel_read.py replay kernel-reading
 ~~~
+
+## Quote an entire order
+
+The shop already has a verified [single-line quotation](examples/quotation/quote.daj).
+Here's the whole body of [quote_lines](examples/orders/quote_lines.daj).
+
+~~~daj
+{
+  ok(gen[n](\i -> try quote(lines[i])))
+}
+~~~
+
+The [spec](examples/orders/quote_lines.spec.daj) is longer than the code.
+It says when an order must fail, which gross amount goes with which
+line and exactly how to round the discounted price. The example has a
+duplicate and a five-cent item at half price. Expect totals of 507, 3
+and 507 cents, in that order.
+
+Use the [solver setup](#optional-symbolic-checking). With the virtual
+environment active, these commands work on Windows and Linux from the
+repository root.
+
+~~~text
+python tools/core/daj.py one tools/core/examples/orders/orders.toml --run quote_lines --inputs tools/core/examples/orders/order.json
+python tools/core/daj.py one tools/core/examples/orders/orders.toml --run max_gross --inputs tools/core/examples/orders/order.json
+python tools/core/daj.py one tools/core/examples/orders/orders.toml --run first_quote --inputs tools/core/examples/orders/order.json
+python tools/core/daj.py one tools/core/examples/orders/prices.toml --run first_price --inputs tools/core/examples/orders/prices.json
+python tools/core/daj.py run tools/core/examples/search.daj tools/core/examples/search.json --engine one
+~~~
+
+Try setting the second line's quantity to 2 and its unit price to
+2147483648 in a copy of the JSON. The batch and the [maximum](examples/orders/max_gross.daj)
+both give `{"err":"overflow"}`. You won't get a partial order. The
+[preview](examples/orders/first_quote.daj) only quotes the first line,
+so that still works. A discount of 101 on *any* line fails admission
+before any of these functions run. For an empty order the three results
+are `{"ok":[]}`, `{"ok":0}` and `{"ok":null}`.
+
+The fourth command uses the original [lower-bound search](examples/lower.daj)
+to look up a price in an array of shop records. Two entries share key 7.
+[first_price](examples/orders/first_price.daj) returns `{"some":199}`
+from the first one. The last command runs the earlier binary search in
+the same [One Core](../../vision/core.md#one-core) interpreter.
+The `domain` command remains an alias for `one`.
+
+### One Core trials
+
+From the same environment, run the controls offline. Use a trusted local
+server on port 8011 and fresh run names for the two model trials.
+
+~~~text
+python tools/core/domain_lab.py --orders baseline
+python tools/core/domain_lab.py --orders local orders-write --setup "local revision and settings" --generate
+python tools/core/domain_lab.py --orders local orders-repair --setup "local revision and settings"
+python tools/core/domain_lab.py --orders replay orders-write
+~~~
+
+Each task gets a fresh context, the type declarations, the approved
+contract and the required helper's interface. The writer gets at most
+two submissions of 4,096 output tokens each at temperature zero.
+The [reference card](order_card.md) and [checked container guidance](order_results.md)
+are separate so earlier runs remain replayable. These are development
+trials on one local `local-chat` alias of unknown revision. Helper
+discovery wasn't tested.
+
+|Run|Verified first attempt|Within two|Writer output tokens across all attempts|
+|---|---:|---:|---:|
+|Generation, original card|0/3|1/3|5,378|
+|Repair, original card|3/3|3/3|1,666|
+|Generation, clarified card and diagnostics|1/3|3/3|10,214|
+
+The second generation run used more tokens and followed inspection of
+the first run. Treat it as a follow-up on the same tasks. Both complete
+sets passed 468 checks each, covering all 156 orders of lengths zero
+through three over five deliberately awkward lines. Three faulty
+controls failed. All six independent yes/no readings matched the rules
+on each run. These readings are uncalibrated and repeated on one model.
+
+Both original sharing reviews also returned decisions for inherited types.
+The harness rejected them. Asking for just the three new names produced
+two complete reviews, both keeping all three private. Use
+`python tools/core/domain_lab.py --orders review-local orders-write`
+to repeat the review of a completed local run once. It keeps the earlier
+response. No component is uploaded.
 
 ## Run executable Core
 

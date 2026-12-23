@@ -1,0 +1,9 @@
+{
+  "keys": [1, 7, 7],
+  "lines": [
+    {"quantity": 1, "unit": 50, "discount": 0},
+    {"quantity": 2, "unit": 199, "discount": 15},
+    {"quantity": 1, "unit": 500, "discount": 0}
+  ],
+  "key": 7
+}

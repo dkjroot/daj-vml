@@ -10,6 +10,8 @@ import unittest
 
 from admit import admit
 from contract_core import Term
+import core_import
+from domain_run import Machine
 from daj import main
 from executable_core import Code, validate
 from execute import execute
@@ -41,7 +43,7 @@ class ExecutableTests(unittest.TestCase):
     def both(self, source, inputs, expected=None, *, error=None, fuel=10000):
         module = parse(source)
         program = lower(module)
-        for fn, value in ((run, module), (execute, program)):
+        for fn, value in ((run, module), (execute, program), (core_import.execute, program)):
             if error:
                 self.diagnostic(error, fn, value, inputs, fuel=fuel)
             else:
@@ -57,15 +59,30 @@ class ExecutableTests(unittest.TestCase):
                          for style in ("rust", "original")]
                 programs = [lower(tree) for tree in trees]
                 self.assertEqual(*programs)
+                unified = core_import.migrate(programs[0])
                 for data in probes(name):
                     answers = []
                     for tree, program in zip(trees, programs):
                         actual = execute(program, data)
+                        self.assertEqual(Machine({}, {}).run(unified, data), actual)
                         self.assertEqual(actual, run(tree, data))
                         answers.append(actual)
                         count += 1
                     self.assertEqual(*answers)
         self.assertEqual(count, 6278)
+
+    def test_typed_zero_array(self):
+        source = r"""fn blank[n](xs: [n]u8) -> r: [n]u32
+  post all j < n: r[j] == 0
+{
+  let ys: [n]u32 = gen[n](\i -> 0);
+  ys
+}"""
+        self.both(source, dict(xs=[1, 3]), [0, 0])
+        program = lower(parse(source))
+        self.assertEqual(core_import.execute(program, dict(xs=[1, 3])), [0, 0])
+        with self.assertRaises(Diagnostic):
+            lower(parse(source.replace("gen[n]", "gen[1]")))
 
     def test_paired_sort_permutation_and_value_semantics(self):
         trees = [example("sort", style) for style in ("rust", "original")]
@@ -74,6 +91,7 @@ class ExecutableTests(unittest.TestCase):
         samples = [xs for n in range(6) for xs in product((-1, 0, 1), repeat=n)]
         samples.extend([(MAX, MIN, MIN, 0), (MAX, MIN, 0, MIN, MAX, 1)])
         for xs in samples:
+            self.assertEqual(core_import.execute(programs[0], {"xs": list(xs)}), sorted(xs))
             for program, tree in zip(programs, trees):
                 data = {"xs": list(xs)}
                 actual = execute(program, data)

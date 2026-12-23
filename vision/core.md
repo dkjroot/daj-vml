@@ -2,7 +2,8 @@
 
 This document defines the contract and executable subset for [Milestones 1 to 4](vision.md#four-milestones-for-the-first-verified-library),
 the [domain extensions](#validated-data-and-checked-failures) through
-[bounded task scopes](#bounded-task-scopes) and the [first Wasm compiler](#first-wasm-compiler).
+[bounded task scopes](#bounded-task-scopes), the [first Wasm compiler](#first-wasm-compiler),
+[integer kernels](#verified-integer-kernels) and [One Core](#one-core).
 Start with a question about the contract. Given a declaration,
 an input and a proposed result, does the contract allow that result?
 No algorithm is needed. The same question applies even when no one has
@@ -506,13 +507,12 @@ No unrelated catalogue entry reserves a name.
 ## Validated data and checked failures
 
 Milestone 5 uses the Rust-style [domain card](../tools/core/domain_card.md)
-and the same parser with its domain extensions enabled. It is a second
-pure subset with a [typed representation](../tools/core/domain_core.py),
+and the same parser with its domain extensions enabled. These programs
+now share a [typed representation](../tools/core/core_ir.py),
 [concrete evaluator](../tools/core/domain_run.py) and [symbolic verifier](../tools/core/domain_proof.py).
 Use the [source catalogue](../tools/core/domain_library.py) for these
-programs. The array and loop subset, frozen Stage 0 kit and existing
-`.dajlib` bundles keep their original grammar. They do not yet mix with
-the new types in a single program.
+programs. The frozen Stage 0 kit and existing `.dajlib` bundles remain
+available. [One Core](#one-core) combines arrays, loops and validated data.
 
 ### Values and construction
 
@@ -597,9 +597,9 @@ source or metadata anywhere. The tool cannot establish the quality of a
 review, discover every decomposition or authorise a contribution. See
 [the sharing policy](platform.md#9-module-discovery-and-registration).
 
-This extension trusts its type checker, symbolic translation and solver.
-It has concrete replay and independent arithmetic tests. It does not yet
-have an independent checker for its typed tree, proof certificates,
+This extension has concrete replay, independent arithmetic tests and a
+second check of the typed tree. It still trusts source fidelity, symbolic
+translation and the solver. It does not yet have proof certificates,
 transparent refinements, generic error payloads, general mutable loans or the
 array catalogue's automated upgrade tooling.
 
@@ -967,7 +967,8 @@ inputs directly would overflow.
 
 - Declare one size and `each i in 0..n`. Use up to six inputs of type
   `u8`, `u32`, `i32` or arrays of these types with that shared length.
-  The result is an array of the same type as at least one input.
+  At least one input is an array. The output has the same length and
+  can have a different integer element type.
 - Write each postcondition as `post all j < n: predicate`. Entry checks
   have the same limits as Wasm. No imports in this subset.
 - A lane can bind immutable scalar locals, then must assign exactly once
@@ -975,13 +976,17 @@ inputs directly would overflow.
   indices on immutable inputs are fine if proved safe. The device emitter
   supports indexing, length, scalar literals, widening bytes to `u32`,
   addition, subtraction, negation, multiplication, unsigned division and
-  remainder, single comparisons, Boolean negation and pure value branches.
+  remainder, single comparisons, Boolean negation, short-circuit `and`
+  and `or` and pure value branches. Keep guarded reads in their branch.
   Reject unsupported instructions even on a CPU-only comparison.
 
 ### What is proved
 
 The [lowering](../tools/core/kernel.py) builds a sequential loop using a
-private copy of a matching input as the initial output. Every element
+private zero-filled integer array as the initial output. In this compiler
+profile `gen[n](\i -> 0)` needs an array type context. The size must
+be the function's size. Wasm explicitly fills the slot on every evaluation
+and charges n work units. Every element
 is overwritten before return. A fresh cursor starts at zero, stays at
 most n and advances by one. The measure is n minus the cursor. For every
 postcondition, replace the upper bound n of its outer quantifier with
@@ -1022,3 +1027,74 @@ The [tests](../tools/core/test_gpu.py) exercise actual dispatch. They do
 not prove compiler correctness or establish a speedup. Browser GPU,
 floating point, reductions, atomics, shared memory and barriers remain
 outside this implementation.
+
+## One Core
+
+The [shared representation](../tools/core/core_ir.py) carries the function
+signature, ordered clauses, size, loans and typed expressions. The
+[second checker](../tools/core/core_check.py) reconstructs the scopes
+and types without parsing source or relying on inferred surface types.
+It checks the operation, operands, labels, permitted writes, imports,
+error arms and payload bindings. The approved declaration is still
+compared separately. A well-typed mistranslation may pass both checks.
+
+Both lowering paths feed this representation. The [pure importer](../tools/core/core_import.py)
+first checks the earlier program format. It preserves early returns,
+loop annotations, immutable snapshots and short-circuiting. Pure programs
+retain the specialised array prover and Wasm backend. The source
+catalogue uses the mixed proof rules below. Both use the same integer
+ranges and signed division semantics. The [interpreter](../tools/core/domain_run.py)
+executes both forms. Keep the earlier interpreter as a differential oracle.
+The two solver translations have different coverage. Neither is a
+fallback that turns a failed proof into acceptance.
+
+### Mixed programs
+
+- One implicit `u32` size is inferred from at least one input array.
+  All arrays in the signature have that size. Lengths are checked
+  before entry and every element is admitted, even when the function
+  will only inspect the first line. Elements can be scalars, nominal
+  values, records or options. Arrays are flat. A nested call's size
+  binder is local to its signature.
+- `[n]Quote ! QuoteError` is one checked result. Successful arrays hold
+  exactly n valid quotes. An error exposes no array. `?Quote ! QuoteError`
+  also distinguishes an absent quote from failure. An option is JSON
+  `null` or an object with just `some`. A checked result has just `ok`
+  or `err`. Presence and success bind values only inside their guards.
+- `gen[n](\i -> e)` evaluates e in index order with `0 <= i < n`.
+  The body must deliver a value for one cell. A failed `try` leaves
+  the whole function immediately. No expression runs for an empty
+  generator. No nested generators or capability loans in sized code.
+- At the function's outer level `let mut` introduces writable locals.
+  A mixed `while` has a pure guard, invariants, a measure and a body of
+  immutable bindings and assignments. The verifier forgets changed
+  locals at the head, proves invariant entry, preservation, nonnegative
+  descent, and checks the continuing exit under the false guard. A
+  propagated error must meet the caller's contract at the point of exit.
+  General nested control flow remains in the pure profile. Sized work
+  is excluded from scheduled handlers until a safe work bound is available.
+
+### Proof and reuse
+
+In the [symbolic translation](../tools/core/domain_proof.py) each array
+is represented by a column per scalar field with a shared symbolic length.
+Validate every admitted position. To prove a generator, take an arbitrary
+active index and prove the expression safe, including all checked exits.
+Fresh helper results depend on the index. Using one shared unknown could
+incorrectly prove that every output is equal. On the successful path
+quantify the continuing call assumptions over every active index.
+An error must meet the contract even without knowing that all earlier
+positions succeeded. This conservative rule can leave a correct
+order-sensitive failure claim open. Proofs cover admitted u32 sizes.
+The 128-element witness replay limit affects diagnostics and admission
+samples only. Interpreter fuel is a separate constraint.
+
+The [price lookup](../tools/core/examples/orders/prices.toml) reuses
+the original lower-bound search. A manifest entry with `proof = "array"`
+must be a closed sized leaf in the pure subset. Verify its source
+against its separate declaration and check the imported interface for
+exact equality. Calls see only that interface. An unsuccessful proof
+blocks registration. This does not yet import arbitrary `.dajlib`
+graphs. Nominal types inside arrays and options participate in revision
+pins and the private dependency check. Keep existing unsized store pins
+stable. See the [order trials](../tools/core/README.md#one-core-trials).

@@ -1,0 +1,15 @@
+base = "../quotation/quotation.toml"
+types = "types.daj"
+
+[review]
+lower = { decision = "candidate", reason = "Generic insertion position for sorted keys.", parts = "Existing verified lower-bound search, unchanged." }
+first_price = { decision = "private", reason = "Uses the private shop record.", parts = "Reuse lower to find the first key. Only a guarded lookup remains." }
+
+[[component]]
+spec = "../lower.spec.daj"
+body = "../lower.daj"
+proof = "array"
+
+[[component]]
+spec = "first_price.spec.daj"
+body = "first_price.daj"

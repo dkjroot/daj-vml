@@ -266,6 +266,10 @@ class Execution:
             return env[value]
         if tag == "array":
             return tuple(visit(child) for child in children)
+        if tag == "gen":
+            length = visit(children[0])
+            self.tick(node, length)
+            return (0,) * length
         if tag == "call":
             return self.call(node, env, logic)
         if tag == "index":

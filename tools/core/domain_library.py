@@ -4,10 +4,12 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import tomllib
+from typing import NamedTuple
 
 import z3
 
 from discovery import digest, revision
+from core_check import validate, validate_rule
 from domain_core import Checker, require, type_name, typed_domain, variants, walk
 from domain_proof import Proof, Result, verify
 from domain_run import Machine
@@ -18,6 +20,33 @@ from tree import At, Diagnostic
 
 
 SHARED = Path(__file__).parent / "catalogue" / "core.daj"
+
+
+class ArraySource(NamedTuple):
+    spec: str
+    body: str
+
+
+def array_leaf(source, header, timeout_ms):
+    """Re-prove a closed pure leaf and require an identical One Core interface."""
+    from core_import import migrate
+    from impl_verify import verify as verify_array
+    from lower_contract import lower as contract
+    from lower_program import lower
+
+    program = lower(parse(source.body))
+    fn = migrate(program)
+    require(fn, fn.size, "the array proof profile requires a sized function", "UNSUPPORTED")
+    require(header, replace(fn, body=None) == header, "array and One Core declarations differ", "FIXED")
+    proof = verify_array(program, contract(parse(source.spec)), timeout_ms=timeout_ms)
+    if proof["status"] != "verified":
+        issue = proof.get("issue", {})
+        raise Diagnostic("UNKNOWN" if proof["status"] == "open" else issue.get("code", "REJECTED"),
+                         header.at, issue.get("message", "incomplete array proof"))
+    sample = proof["replayed"]
+    Machine({}, {}).run(fn, sample)
+    return fn, dict(status="verified", guaranteed=True, checks=sum(proof["checks"].values()),
+                    sample=sample, solver_profile="array")
 
 
 def function(text, *, body=False):
@@ -31,7 +60,9 @@ def function(text, *, body=False):
 
 
 def shape(fn):
-    return tuple(t for _, t in fn.params), fn.kind.split("!")[0]
+    def shape_of(t):
+        return "[]" + t.partition("]")[2] if t.startswith("[") else t
+    return tuple(shape_of(t) for _, t in fn.params), shape_of(fn.kind.split("!")[0])
 
 
 def key_position(fn):
@@ -118,10 +149,12 @@ class Catalogue:
                                   revision=digest([revision(self.types[node.value]), record["imports"]]))
                     continue
                 t = typed_domain(node, self.types)
+                validate_rule(t, self.types)
                 review = dict(decision="core") if shared else review_entry(t.name, decisions.get(t.name))
                 Proof(self.types, timeout_ms).check_type(t)
                 similar = [k for k, prior in self.types.items() if replace(prior, name=t.name) == t]
-                imports = {v: self.records[v]["revision"] for _, v in t.fields if v in self.types}
+                imports = {v: self.records[v]["revision"] for _, kind in t.fields
+                           if (v := kind.removeprefix("?")) in self.types}
                 self.types[t.name] = t
                 stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
                 spec = "\n".join(lines[node.at.line - 1:stop]).strip()
@@ -133,6 +166,7 @@ class Catalogue:
             node = function(spec)
             require(node, node.value == name, "name differs from approved declaration", "FIXED")
             headers[name] = Checker(self.types, {}).function(node)
+            validate(headers[name], self.types, {}, declaration=True)
             bodies[name] = function(source, body=True)
             require(node, replace(bodies[name], children=bodies[name].children[:-1]) == node,
                     f"{name} changed its approved declaration", "FIXED")
@@ -146,7 +180,11 @@ class Catalogue:
             active.add(name)
             review = review_entry(name, decisions.get(name), component=True)
             checker = Checker(self.types, headers)
-            fn = checker.function(node)
+            array = isinstance(sources[name], ArraySource)
+            if array:
+                fn, proof = array_leaf(sources[name], headers[name], timeout_ms)
+            else:
+                fn = checker.function(node)
             require(node, replace(fn, body=None) == headers[name], "contract mismatch", "FIXED")
             for target in sorted(checker.calls):
                 register(target)
@@ -156,9 +194,11 @@ class Catalogue:
                         raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
             if checker.calls.intersection({*dict(fn.params), fn.result}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
+            validate(fn, self.types, {k: headers[k] for k in checker.calls}, legacy=array)
             try:
-                proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
-                               implementations=self.functions)
+                if not array:
+                    proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
+                                   implementations=self.functions)
             except Diagnostic as exc:
                 exc.message = f"{name}: {exc.message}"
                 raise
@@ -166,7 +206,8 @@ class Catalogue:
             uses = {fn.kind, *(k for _, k in fn.params)}
             for root in (*fn.pre, *fn.post, fn.body):
                 uses.update(e.kind for e in walk(root))
-            pins = {k: self.records[k]["revision"] for t in uses for k in type_name(t).split("!") if k in self.types}
+            pins = {k: self.records[k]["revision"] for t in uses for part in type_name(t).split("!")
+                    if (k := part.split("]")[-1].removeprefix("?")) in self.types}
             self.records[name] = dict(category="function", review=review, imports=links, types=pins,
                                       revision=digest([revision(fn), pins, links]),
                                       **proof)
@@ -214,12 +255,18 @@ class Catalogue:
             raise ValueError("local decisions cannot override a base review")
         reviews.update(data["review"])
         for row in data["component"]:
+            if not isinstance(row, dict):
+                raise ValueError("expected a component table")
+            array = row.get("proof") == "array"
+            if array:
+                del row["proof"]
             if set(row) != {"spec", "body"}:
                 raise ValueError("expected spec and body")
             spec = read(path.parent / row["spec"])
             node = function(spec)
             require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
-            sources[node.value] = spec, read(path.parent / row["body"])
+            body = read(path.parent / row["body"])
+            sources[node.value] = ArraySource(spec, body) if array else (spec, body)
         return types + read(path.parent / data["types"]) + "\n", sources, reviews
 
     @classmethod
@@ -227,7 +274,8 @@ class Catalogue:
         declarations, sources, reviews = cls.sources(path)
         if override:
             name, body = override
-            sources[name] = sources[name][0], body
+            prior = sources[name]
+            sources[name] = ArraySource(prior.spec, body) if isinstance(prior, ArraySource) else (prior[0], body)
         return cls(declarations, sources, reviews, timeout_ms=timeout_ms)
 
     def run(self, name, inputs):
@@ -241,6 +289,7 @@ class Catalogue:
 
     def find(self, spec):
         wanted = Checker(self.types, {}).function(function(spec))
+        validate(wanted, self.types, {}, declaration=True)
         return [dict(name=k, **compare(self.types, wanted, fn, self.timeout_ms))
                 for k, fn in self.functions.items() if shape(wanted) == shape(fn)]
 

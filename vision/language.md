@@ -516,6 +516,17 @@ covers several tokeniser families using locally stored tokeniser files.
 candidate names, keywords, operators and indentation styles against a pinned
 panel of tokenisers, offline once the files are fetched.
 
+**Measuring whole programs.** Run `python tools/tokcost/tokcost.py sources`
+with the tokeniser environment active on Windows or Linux. It counts each
+UTF-8 example and declaration separately, with LF line endings, excluding
+the archived original spelling. On the 59-file Milestone 11 corpus the
+[order quotation](../tools/core/examples/orders/quote_lines.daj) cost
+163 tokens on cl100k and o200k, 182 on Qwen, 186 on Tekken and 168 on
+DeepSeek. Its declaration alone cost 148, 148, 167, 169 and 151 tokens
+respectively. The small difference makes a good case for supplying the
+approved declaration once and asking for a body or edit. This measures
+source text only. Measure actual model attempts separately.
+
 **First measurements (December 2026).** These measurements used the
 original keyword list and sample programs. Rerun the position and layout
 checks on the v0 spelling before freezing the grammar.
@@ -2003,6 +2014,11 @@ timing side channels, service exhaustion and faults in trusted components.
 See [section 19](#19-hard-problems-and-honest-risks).
 
 ## 13. Toolchain and compilation
+
+The [One Core migration](core.md#one-core) brings pure array programs and
+checked domain programs into a common interpreter and independent type
+checker. The [long-term goal](vision.md#long-term-goal--daj-builds-daj)
+is to build the entire toolchain in DAJ.
 
 The [first working compiler](core.md#first-wasm-compiler) lowers the verified
 pure Core subset directly to Wasm. Its first [proof-driven optimisation](core.md#removing-proven-checks)

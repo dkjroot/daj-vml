@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 import z3
 
-from domain_core import RANGES, type_name, variants
+from core_ir import RANGES, element, type_name, variants
 from domain_run import Machine
-from spec_logic import Budget, Inconclusive, OPS, concrete, fixed
+from impl_logic import ordered
+from spec_logic import Budget, Inconclusive, OPS, Option, bounded as fit, concrete, division, fixed
 from tree import Diagnostic
 
 
@@ -15,7 +16,36 @@ class Result:
     payload: object
 
 
+def leaves(value, convert):
+    if isinstance(value, dict):
+        return {k: leaves(v, convert) for k, v in value.items()}
+    if isinstance(value, Option):
+        return Option(convert(value.present), leaves(value.payload, convert))
+    return convert(value)
+
+
+@dataclass(frozen=True)
+class Vector:
+    columns: object
+
+    def at(self, i):
+        return leaves(self.columns, lambda column: column[i])
+
+    def store(self, i, value):
+        def put(column, item):
+            if isinstance(column, dict):
+                return {k: put(v, item[k]) for k, v in column.items()}
+            if isinstance(column, Option):
+                return Option(put(column.present, item.present), put(column.payload, item.payload))
+            return z3.Store(column, i, item)
+        return Vector(put(self.columns, value))
+
+
 def choose(cond, yes, no):
+    if isinstance(yes, Vector):
+        return Vector(choose(cond, yes.columns, no.columns))
+    if isinstance(yes, Option):
+        return Option(z3.If(cond, yes.present, no.present), choose(cond, yes.payload, no.payload))
     if isinstance(yes, list):
         return [choose(cond, a, b) for a, b in zip(yes, no, strict=True)]
     if isinstance(yes, Result):
@@ -25,12 +55,10 @@ def choose(cond, yes, no):
     return z3.If(cond, yes, no)
 
 
-def fit(value, kind):
-    low, high = RANGES[kind]
-    return z3.And(low <= value, value <= high)
-
-
 def equal_value(left, right):
+    if isinstance(left, Option):
+        return z3.And(left.present == right.present,
+                      z3.Implies(left.present, equal_value(left.payload, right.payload)))
     if isinstance(left, dict):
         return z3.And(*(equal_value(left[k], right[k]) for k in left))
     return left == right
@@ -47,8 +75,26 @@ class Proof:
         self.checks = 0
         self.state = self.entry = None
         self.frame = ()
+        self.lanes = ()
+        self.mutable = {}
+
+    def symbol(self, sort):
+        # A helper may return a different permitted value on every lane.
+        if self.lanes:
+            return z3.FreshFunction(*(z3.IntSort() for _ in self.lanes), sort)(*self.lanes)
+        return z3.FreshConst(sort)
+
+    def scope(self, fn, env):
+        return {**env, fn.size: self.n} if fn.size else env
 
     def decode(self, model, value):
+        if isinstance(value, Vector):
+            length = self.decode(model, self.n)
+            if length > 128:
+                raise Inconclusive("symbolic array too large to replay")
+            return [self.decode(model, value.at(i)) for i in range(length)]
+        if isinstance(value, Option):
+            return {"some": self.decode(model, value.payload)} if self.decode(model, value.present) else None
         if isinstance(value, list):
             return [self.decode(model, item) for item in value]
         if isinstance(value, dict):
@@ -67,6 +113,15 @@ class Proof:
             return
         model = self.budget.query(bad)
         if model is not None:
+            if hasattr(self, "n") and self.decode(model, self.n) > 6:
+                # A smaller witness can be replayed directly. Never weaken
+                # the original unbounded proof obligation.
+                try:
+                    short = Budget(min(300, self.budget.remaining())).query(bad, self.n <= 6)
+                    if short is not None:
+                        model = short
+                except Inconclusive:
+                    pass
             issue = Diagnostic(code, node.at, message)
             issue.witness = self.decode(model, self.inputs)
             if hasattr(self, "compared"):
@@ -86,17 +141,27 @@ class Proof:
             rows, domains = zip(*(self.fresh(row) for _ in range(model.size)))
             return {table: list(rows)}, z3.And(*domains)
         if kind == "bool":
-            return z3.FreshBool(), z3.BoolVal(True)
+            return self.symbol(z3.BoolSort()), z3.BoolVal(True)
         if kind in RANGES:
-            number = z3.FreshInt()
+            number = self.symbol(z3.IntSort())
             return number, fit(number, kind)
         if "!" in kind:
             payload, domain = self.fresh(kind.split("!")[0])
-            tag = z3.FreshInt()
+            tag = self.symbol(z3.IntSort())
             allowed = [tag == self.tags[k] for k in variants(self.types, kind)]
             # Every type was checked inhabited. An unobservable error payload
             # can always be chosen valid.
             return Result(tag, payload), z3.And(domain, z3.Or(tag == 0, *allowed))
+        if kind.startswith("["):
+            i = z3.FreshInt()
+            self.lanes += (i,)
+            value, domain = self.fresh(element(kind))
+            self.lanes = self.lanes[:-1]
+            return (Vector(leaves(value, lambda x: z3.Lambda(i, x))),
+                    z3.ForAll(i, z3.Implies(z3.And(i >= 0, i < self.n), domain)))
+        if kind.startswith("?"):
+            value, domain = self.fresh(kind[1:])
+            return Option(self.symbol(z3.BoolSort()), value), domain
         t = self.types[kind]
         raw, domain = self.representation(t)
         return raw, z3.And(domain, self.valid(t, raw, domain))
@@ -175,6 +240,9 @@ class Proof:
 
     def start(self, fn):
         self.fn = fn
+        if fn.size:
+            self.n = z3.FreshInt()
+            self.path = fit(self.n, "u32")
         for key, kind in fn.params:
             v, domain = self.fresh(kind)
             self.inputs[key] = v
@@ -183,10 +251,15 @@ class Proof:
             key, kind = fn.loan
             self.model = self.types[type_name(kind)]
             self.entry = self.state = self.inputs[key]
-        self.path = z3.And(self.path, self.clauses(fn.pre, self.inputs, True))
+        env = self.scope(fn, self.inputs)
+        self.path = z3.And(self.path, self.clauses(fn.pre, env, True))
         model = self.budget.query(self.path)
         if model is None:
             raise Diagnostic("VACUOUS", fn.at, "no admitted inputs")
+        if fn.size and self.decode(model, self.n) > 128:
+            model = self.budget.query(self.path, self.n <= 128)
+            if model is None:
+                raise Inconclusive("no small replayable input")
         self.sample = self.decode(model, self.inputs)
         # Even a proposed answer the implementation never chooses must
         # have a defined judgement.
@@ -194,13 +267,13 @@ class Proof:
         self.frame = self.targets(fn, self.inputs, True)
         staged, valid = self.outcomes(self.frame, domain)
         self.state = self.visible(fn, proposed, staged)
-        self.clauses(fn.post, {**self.inputs, fn.result: proposed}, z3.And(domain, valid))
+        self.clauses(fn.post, {**env, fn.result: proposed}, z3.And(domain, valid))
         self.state = self.entry
 
     def finish(self, guard, result):
         staged = self.state
         self.state = self.visible(self.fn, result, staged)
-        env = {**self.inputs, self.fn.result: result}
+        env = self.scope(self.fn, {**self.inputs, self.fn.result: result})
         for term in self.fn.post:
             claim = self.expr(term, env, guard, True)
             self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
@@ -218,6 +291,7 @@ class Proof:
 
     def call(self, site, fn, arguments, guard):
         env = {name: a for (name, _), a in zip(fn.params, arguments, strict=True)}
+        env = self.scope(fn, env)
         outer, before = self.entry, self.state
         self.entry = before
         pre = self.clauses(fn.pre, env, guard)
@@ -237,6 +311,42 @@ class Proof:
         self.entry = outer
         return answer
 
+    def loop(self, loop, env):
+        condition, *invariants, measure, body = loop.args
+
+        def annotations(scope, phase):
+            for term in invariants:
+                claim = self.expr(term, scope, True, True)
+                if phase:
+                    self.prove(term, True, claim, phase, "establish the loop invariant")
+                self.path = z3.And(self.path, claim)
+            bound = self.expr(measure, scope, True, True)
+            if phase:
+                self.prove(measure, True, bound >= 0, "MEASURE", "measure must be nonnegative")
+            self.path = z3.And(self.path, bound >= 0)
+            return bound
+
+        annotations(env, "ENTRY")
+        # Forget every changed binding. Keep facts about the old values.
+        for name in sorted({s.value for s in body.args if s.op in {"set", "store"}}):
+            env[name], domain = self.fresh(self.mutable[name])
+            self.path = z3.And(self.path, domain)
+        before = annotations(env, None)
+        test = self.expr(condition, env, True)
+        exit_path = z3.And(self.path, z3.Not(test))
+        self.path = z3.And(self.path, test)
+        tail = env.copy()
+        for step in body.args:
+            item = self.expr(step.args[-1], tail, True)
+            if step.op == "store":
+                index = self.expr(step.args[0], tail, True)
+                self.prove(step, True, z3.And(index >= 0, index < self.n), "BOUNDS", "store out of bounds")
+                item = tail[step.value].store(index, item)
+            tail[step.value] = item
+        after = annotations(tail, "PRESERVATION")
+        self.prove(measure, True, after < before, "DESCENT", "measure must decrease")
+        self.path = exit_path
+
     def expr(self, e, env, guard, logic=False):
         self.budget.remaining()
         op, value, args = e.op, e.value, e.args
@@ -246,6 +356,28 @@ class Proof:
 
         if op == "var":
             return env[value]
+        if op == "none":
+            return Option(z3.BoolVal(False), self.fresh(e.kind[1:])[0])
+        if op == "gen":
+            i = z3.FreshInt()
+            active = z3.And(guard, i >= 0, i < self.n)
+            before = self.path
+            self.lanes += (i,)
+            item = self.expr(args[0], {**env, value: i}, active)
+            self.lanes = self.lanes[:-1]
+            # All continuing lanes satisfy their call assumptions. A try
+            # already proved the caller's error contract before assuming ok.
+            self.path = z3.And(before, z3.ForAll(i, z3.Implies(active, self.path)))
+            return Vector(leaves(item, lambda x: z3.Lambda(i, x)))
+        if op in {"all", "any"}:
+            lo, hi = read(args[0]), read(args[1])
+            self.prove(e, guard, z3.And(fit(lo, "u32"), fit(hi, "u32")), "BOUNDS",
+                       "quantifier bounds must fit u32")
+            i = z3.FreshInt()
+            inside = z3.And(lo <= i, i < hi)
+            claim = self.expr(args[2], {**env, value: i}, z3.And(guard, inside), True)
+            return (z3.ForAll(i, z3.Implies(inside, claim)) if op == "all"
+                    else z3.Exists(i, z3.And(inside, claim)))
         if op == "loan":
             return self.state
         if op in {"old", "cell"}:
@@ -265,9 +397,13 @@ class Proof:
         if op == "block":
             local = env.copy()
             for step in args[:-1]:
-                if step.op == "write":
+                if step.op == "while":
+                    self.loop(step, local)
+                elif step.op == "write":
                     self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
                 else:
+                    if step.op == "mut":
+                        self.mutable[step.value] = step.kind
                     local[step.value] = self.expr(step.args[0], local, guard)
             return self.expr(args[-1], local, guard)
         if op == "err":
@@ -291,6 +427,24 @@ class Proof:
             return raw
 
         a = read(args[0])
+        if op == "index":
+            i = read(args[1])
+            self.prove(e, guard, z3.And(i >= 0, i < self.n), "BOUNDS", "prove the index is in bounds")
+            return a.at(i)
+        if op == "len":
+            return self.n
+        if op == "sorted":
+            return ordered(a.columns, self.n, pairs=True)
+        if op == "contains":
+            i = z3.FreshInt()
+            return z3.Exists(i, z3.And(i >= 0, i < self.n, a.at(i) == read(args[1])))
+        if op == "some":
+            return Option(z3.BoolVal(True), a)
+        if op in {"is_none", "is_some"}:
+            return a.present if op == "is_some" else z3.Not(a.present)
+        if op == "when_some":
+            return z3.Implies(a.present, self.expr(args[1], {**env, value: a.payload},
+                                                   z3.And(guard, a.present), True))
         if op == "get":
             return a[value]
         if op == "ok":
@@ -330,9 +484,7 @@ class Proof:
             b = read(args[1])
             if op in {"/", "%"}:
                 self.prove(e, guard, b != 0, "DIV_ZERO", "prove the divisor is nonzero")
-                q = z3.Abs(a) / z3.Abs(b)
-                q = z3.If((a < 0) == (b < 0), q, -q)
-                answer = q if op == "/" else a - b * q
+                answer = division(op, a, b)
             else:
                 answer = OPS[op](a, b)
         if not logic and e.kind in RANGES:
@@ -346,7 +498,7 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
     runtime = Machine(types, implementations)
     try:
         proof.start(fn)
-        answer = proof.expr(fn.body, proof.inputs, True)
+        answer = proof.expr(fn.body, proof.scope(fn, proof.inputs), True)
         proof.finish(True, answer)
         if fn.idempotent == "":
             proof.repeat(answer)

@@ -13,7 +13,7 @@ from library_io import distinct, read
 from spec_logic import Inconclusive
 from tree import Diagnostic
 from wasm_build import array_format
-from wgsl_emit import Shader, WIDTH
+from wgsl_emit import WIDTH
 
 
 def hardware(wgpu):
@@ -69,7 +69,7 @@ def require_equal(spec, expected, actual, engine):
 
 def compare(kernel, inputs, *, gpu=False):
     spec = kernel.spec
-    shader = Shader().emit(kernel)
+    shader = kernel.shader
     cpu = kernel.image.run(inputs)
     expected = kernel.reference(inputs)
     require_equal(spec, expected, cpu, "Wasm")
@@ -100,7 +100,14 @@ def command(args):
         raise FileExistsError(args.out)
     try:
         kernel = verify_map(read(args.path), read(args.against), timeout_ms=args.timeout_ms)
-        shader, report = compare(kernel, json.loads(read(args.inputs), object_pairs_hook=distinct), gpu=args.gpu)
+        if args.inputs:
+            shader, report = compare(kernel, json.loads(read(args.inputs), object_pairs_hook=distinct), gpu=args.gpu)
+        else:
+            if args.gpu:
+                raise Diagnostic("INPUT", kernel.spec.at, "supply explicit --inputs for hardware comparison")
+            shader = kernel.shader
+            report = dict(kernel.image.report(), proof="verified", compared=[],
+                          wgsl_sha256=sha256(shader.encode()).hexdigest(), target="WGSL emitted")
         if args.out:
             with args.out.open("xb") as dest:
                 dest.write(shader.encode())

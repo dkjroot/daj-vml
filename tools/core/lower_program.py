@@ -1,7 +1,8 @@
 """Lower one complete, surface-checked DAJ function to typed executable Core."""
 
 from checker import ARITIES, NAME, NON_CORE_CALLS, check
-from executable_core import OPTIONS, Code, Program, validate
+from executable_core import OPTIONS, Code, Program
+from core_import import migrate
 from lower_contract import logic_lowerer, lower as contract, unsupported
 
 
@@ -61,6 +62,8 @@ def lower(module, *, imports=()):
             return Code("if", kind, node.at, args=(code(args[0]), *branches))
         if tag == "name":
             return Code("load", kind, node.at, value)
+        if tag == "gen":
+            return Code("zeros", kind, node.at, args=(code(args[0]),))
         if tag == "bool":
             return Code("bool", kind, node.at, value)
         if tag == "number":
@@ -87,5 +90,7 @@ def lower(module, *, imports=()):
         return Code(op, kind, node.at, args=tuple(map(code, args)))
 
     program = Program(spec, code(body), imports)
-    validate(program)
+    # Keep the old Program for specialised proofs and emission. Check
+    # both representations before handing it to any consumer.
+    migrate(program)
     return program

@@ -1,0 +1,4 @@
+fn quote_lines[n](lines: [n]Line) -> r: [n]Quote ! QuoteError
+  post r is err(overflow) == (any j < n: u32(lines[j].quantity) * u32(lines[j].unit) > 4294967295)
+  post r is ok(q) => (all j < n: u32(q[j].gross) == u32(lines[j].quantity) * u32(lines[j].unit))
+  post r is ok(q) => (all j < n: u32(q[j].total) == (u32(q[j].gross) * (100 - u32(u8(lines[j].discount))) + 50) / 100)

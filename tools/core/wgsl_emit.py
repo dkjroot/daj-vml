@@ -28,11 +28,11 @@ class Shader:
         self.put(f"var {name}: {'bool' if kind == 'bool' else cell(kind)};")
         self.put(f"if ({condition}) {{")
         self.depth += 1
-        self.put(f"{name} = {self.expr(yes)};")
+        self.put(f"{name} = {self.expr(yes) if yes is not None else 'true'};")
         self.depth -= 1
         self.put("} else {")
         self.depth += 1
-        self.put(f"{name} = {self.expr(no)};")
+        self.put(f"{name} = {self.expr(no) if no is not None else 'false'};")
         self.depth -= 1
         self.put("}")
         return name
@@ -57,6 +57,10 @@ class Shader:
         a = self.expr(args[0])
         if op == "if":
             return self.branch(c.type, a, args[1].args[0], args[2].args[0])
+        if op == "and":
+            return self.branch("bool", a, args[1], None)
+        if op == "or":
+            return self.branch("bool", a, None, args[1])
         if op == "u32":
             return a  # u8 already occupies one u32 cell
         if op in ("not", "neg"):

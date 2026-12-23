@@ -38,7 +38,7 @@ def work_bound(types, functions, root):
 
     @cache
     def admission(kind):
-        domain = types.get(kind.split("!")[0])
+        domain = types.get(kind.split("!")[0].removeprefix("?"))
         if not domain:
             return 0
         return cost(domain.rule) + sum(admission(t) for _, t in domain.fields)
@@ -56,6 +56,7 @@ def work_bound(types, functions, root):
     @cache
     def function(name):
         fn = functions[name]
+        require(fn, not fn.size, "sized handlers need a proven task work bound", "BOUND")
         require(fn, not fn.loan, f"{name} borrows a store. Pass owned values to the worker", "ISOLATION")
         return (sum(admission(t) for _, t in fn.params) + admission(fn.kind)
                 + sum(cost(expr) for expr in (*fn.pre, fn.body, *fn.post)))

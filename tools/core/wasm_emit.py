@@ -210,6 +210,10 @@ class Function:
             if int(value) >= 2**63:
                 raise Diagnostic("UNSUPPORTED", c.at, "precondition literal exceeds signed i64")
             self.put(f"i64.const {value}")
+        elif op == "zeros":
+            base = self.module.reserve(c)
+            self.put("global.get $n call $charge", f"i32.const {base} i32.const 0",
+                     "global.get $n i32.wrap_i64 i32.const 4 i32.mul memory.fill", f"i64.const {base}")
         elif op == "call":
             for arg in args:
                 self.expr(arg, env)

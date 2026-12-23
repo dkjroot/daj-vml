@@ -236,6 +236,18 @@ class Checker:
             if not expected.startswith("?"):
                 self.fail(node, f"none does not have type {expected}")
             type_ = expected
+        elif tag == "gen":
+            size, mapper = children
+            if (logic or not expected or not expected.startswith("[") or mapper.tag != "lambda"
+                    or len(mapper.children) != 2 or mapper.children[1].tag != "number"
+                    or mapper.children[1].value != "0"):
+                self.unsupported(node, "this compiler supports gen[n](\\i -> 0) in a typed array context")
+            length, element = self.array_type(node, expected)
+            if size.tag != "name" or size.value != length or length not in self.sizes or element not in BOUNDS:
+                self.fail(node, "zero generation needs the declared size and an integer element type")
+            self.fresh(mapper.children[0])
+            self.expr(size, "u32")
+            type_ = expected
         elif tag == "array":
             type_ = self.array(node, expected, logic)
         elif tag == "index":

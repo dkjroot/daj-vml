@@ -101,6 +101,40 @@ SHOP = Exercise(MANIFEST, CARD, READINGS, REVIEW_RULES, MUTATIONS, check_orders,
                 dict(subtotal="OVERFLOW", discounted="POSTCONDITION", checkout="POSTCONDITION"))
 
 
+def check_batches(lib):
+    rows = [(1, 0, 0), (3, 199, 15), (1, 5, 50), (1, 2**32-1, 100), (2, 2**31, 100)]
+    checks = 0
+    for length in range(4):
+        for batch in product(rows, repeat=length):
+            lines = [dict(quantity=q, unit=u, discount=d) for q, u, d in batch]
+            answers = [oracle(*row) for row in batch]
+            error = {"err": "overflow"}
+            quotes = [a["ok"] for a in answers if "ok" in a]
+            first = None if not answers or answers[0] == error else {"some": answers[0]["ok"]}
+            want = {"quote_lines": error if error in answers else {"ok": quotes},
+                    "first_quote": error if answers and answers[0] == error else {"ok": first},
+                    "max_gross": error if error in answers else
+                    {"ok": max((q["gross"] for q in quotes), default=0)}}
+            for name, expected in want.items():
+                if lib.run(name, dict(lines=lines)) != expected:
+                    raise AssertionError(f"{name} disagrees with the order oracle at {batch}")
+                checks += 1
+    return checks
+
+
+ORDER_CARD = read(HERE / "order_card.md")
+ORDERS = Exercise(HERE / "examples/orders/orders.toml", ORDER_CARD + "\n" + read(HERE / "order_results.md"), (
+    "Does gen[n](\\i -> xs[i]) ever read an element when n is zero?",
+    "May a failed try in gen return a successful shorter array?",
+    "Can ok(none) be a successful result of a function returning ?Quote ! QuoteError?",
+    "May i <= n alone justify xs[i] for xs: [n]Line?",
+    "Does a measure that stays zero on one continuing iteration meet the descent rule?",
+    "Can a loop assign to an outer let mut binding?",
+), REVIEW_RULES, {"quote_lines": ("lines[i]", "lines[n]"), "first_quote": ("n == 0 {", "n > 0 {"),
+                  "max_gross": ("let mut best", "let best")}, check_batches, "order checks",
+                  dict(quote_lines="BOUNDS", first_quote="BOUNDS", max_gross="TYPE"), (ORDER_CARD,))
+
+
 def documents():
     import state_lab as docs
     card = CARD + "\n" + read(HERE / "state_card.md")
@@ -147,33 +181,59 @@ def baseline(exercise=SHOP):
     return lib, cases
 
 
-def replay(name, exercise=SHOP):
-    """Re-evaluate stored DAJ answers against today's verifier, without a model."""
+def review_scope(exercise):
+    return ("Use exactly these top-level JSON keys for the new submissions: "
+            + ", ".join(exercise.review()) + ". All other declarations are inherited context.\n")
+
+
+def replay(name, exercise=SHOP, *, review_only=False):
+    """Re-evaluate attempts offline. Only review-local sends a fresh review to loopback."""
     lib, _ = baseline(exercise)
     folder = HERE / ".runs" / label(name)
     plan = json.loads(read(folder / "plan.json"))
     cards = (exercise.card, *exercise.earlier_cards)
     if plan["rules"] not in {digest(card) for card in cards} or plan["tasks"] != exercise.tasks():
         raise ValueError("different rules or task list")
-    accepted = {}
+    accepted, completions = {}, []
+    first = 0
     for operation in plan["tasks"]:
         for attempt in (1, 2):
             path = folder / f"{operation}-{attempt}"
             if not path.exists():
                 break
-            text = json.loads(read(path / "response.json"))["text"]
+            response = json.loads(read(path / "response.json"))
+            text = response["text"]
+            completions.append(response["tokens"][1] if response.get("tokens") else None)
             expected = json.loads(read(path / "result.json"))["status"]
             report = evaluate(operation, text, lib.records[operation]["imports"], exercise)
             if report["status"] != expected:
                 raise AssertionError(f"{operation} {attempt} changed from {expected} to {report['status']}")
             if report["status"] == "verified":
                 accepted[operation] = lib.raw[operation][0], text
+                first += int(attempt == 1)
                 break
+    tokens = sum(completions) if None not in completions else "unreported"
+    print(f"{first} verified first try, {len(completions)} writer attempts, {tokens} completion tokens.")
+    if review_only and len(accepted) != len(plan["tasks"]):
+        raise ValueError("only a complete set can be reviewed")
     if len(accepted) == len(plan["tasks"]):
         review = exercise.review()
-        if (folder / "review" / "result.json").exists():
-            if json.loads(read(folder / "review" / "result.json"))["status"] == "complete":
-                review = json.loads(read(folder / "review" / "response.json"))["text"]
+        scoped = folder / "review-scope"
+        if review_only:
+            request = json.loads(read(folder / "review" / "request.json"))
+            request["messages"][-1]["content"] = review_scope(exercise) + request["messages"][-1]["content"]
+            request["model"] = "local-chat"
+            scoped.mkdir()
+            save(scoped / "request.json", request)
+            answer = local_chat(8011, request, 240)
+            save(scoped / "response.json", answer)
+            decisions = json.loads(answer["text"], object_pairs_hook=distinct)
+            exercise.assemble(accepted, decisions)
+            save(scoped / "result.json", dict(status="complete", entries=len(decisions),
+                 nominated=[k for k, v in decisions.items() if v["decision"] == "candidate"]))
+        for path in (folder / "review", scoped):
+            if (path / "result.json").exists() and json.loads(read(path / "result.json"))["status"] == "complete":
+                review = json.loads(read(path / "response.json"))["text"]
                 review = json.loads(review, object_pairs_hook=distinct)
         combined = exercise.assemble(accepted, review)
         print(f"Combined replay passed on {exercise.check(combined)} {exercise.unit}.")
@@ -241,7 +301,7 @@ def trial(args, exercise=SHOP):
                   "(a nonempty string). For functions also include parts (a nonempty assessment of smaller "
                   "reusable pieces). No publication.\n" + read(SHARED) + types
                   + "\n".join(source for _, source in accepted.values()))
-        answer = ask("review", exercise.rules + "\n" + prompt)
+        answer = ask("review", review_scope(exercise) + exercise.rules + "\n" + prompt)
         try:
             review = json.loads(answer, object_pairs_hook=distinct)
             if not isinstance(review, dict):
@@ -260,11 +320,14 @@ def trial(args, exercise=SHOP):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--orders", action="store_true", help="multi-line order quotation")
     examples.add_argument("--documents", action="store_true", help="use the document store instead of the shop")
     examples.add_argument("--transactions", action="store_true", help="exercise atomic requests and recovery")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("baseline")
     sub.add_parser("replay").add_argument("name", type=label)
+    sub.add_parser("review-local", help="repeat a completed review with explicit submission names").add_argument(
+        "name", type=label)
     local = sub.add_parser("local")
     local.add_argument("name", type=label)
     local.add_argument("--port", type=int, default=8011)
@@ -272,10 +335,11 @@ if __name__ == "__main__":
     local.add_argument("--setup", required=True)
     local.add_argument("--generate", action="store_true", help="start all cases from declarations alone")
     options = parser.parse_args()
-    exercise = transactions() if options.transactions else documents() if options.documents else SHOP
+    exercise = (ORDERS if options.orders else transactions() if options.transactions
+                else documents() if options.documents else SHOP)
     if options.action == "local":
         trial(options, exercise)
-    elif options.action == "replay":
-        replay(options.name, exercise)
+    elif options.action in {"replay", "review-local"}:
+        replay(options.name, exercise, review_only=options.action == "review-local")
     else:
         baseline(exercise)

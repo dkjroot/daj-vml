@@ -1,0 +1,4 @@
+fn max_gross[n](lines: [n]Line) -> r: Cents ! QuoteError
+  post r is err(overflow) == (any j < n: u32(lines[j].quantity) * u32(lines[j].unit) > 4294967295)
+  post r is ok(m) => (all j < n: u32(lines[j].quantity) * u32(lines[j].unit) <= u32(m))
+  post r is ok(m) => (u32(m) == 0 or (any j < n: u32(lines[j].quantity) * u32(lines[j].unit) == u32(m)))
