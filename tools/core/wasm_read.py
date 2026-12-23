@@ -24,17 +24,17 @@ QUESTIONS = (
 )
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+def readings(card, questions, description):
+    cli = argparse.ArgumentParser(description=description)
     cli.add_argument("action", choices=("local", "replay"))
     cli.add_argument("name", type=label)
     args = cli.parse_args()
     folder = HERE / ".runs" / args.name
-    rules = read(HERE / "wasm_card.md")
+    rules = read(HERE / card)
     replies = []
     if args.action == "local":
         folder.mkdir(parents=True, exist_ok=False)
-    for i, (question, _) in enumerate(QUESTIONS):
+    for i, (question, _) in enumerate(questions):
         request = dict(model="local-chat", temperature=0, max_tokens=1024, stream=False,
                        messages=[dict(role="system", content=rules), dict(role="user", content=question)])
         path = folder / f"{i}.json"
@@ -45,10 +45,10 @@ def main():
             raise ValueError("reading materials changed")
         replies.append(item["response"]["text"].strip().upper())
     unclear = [i for i, reply in enumerate(replies) if reply not in ("YES", "NO")]
-    disagreements = [i for i, (_, key) in enumerate(QUESTIONS)
+    disagreements = [i for i, (_, key) in enumerate(questions)
                      if i not in unclear and (replies[i] == "YES") != key]
-    print(f"{len(QUESTIONS)} readings. Unclear {unclear}. Disagreements {disagreements}.")
+    print(f"{len(questions)} readings. Unclear {unclear}. Disagreements {disagreements}.")
 
 
 if __name__ == "__main__":
-    main()
+    readings("wasm_card.md", QUESTIONS, __doc__)

@@ -1,0 +1,3 @@
+kernel invert[n](pixels: [n]u8) -> out: [n]u8
+  each i in 0..n
+  post all i < n: out[i] == 255 - pixels[i]

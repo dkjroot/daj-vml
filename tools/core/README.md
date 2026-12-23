@@ -129,7 +129,8 @@ The execution limit is 4,096 elements per array plus a work budget.
 Try compiling `first` with and without `--keep-checks`, using different
 output files. Both reject unsorted input. By default the proof that
 `first` meets the requirements of `lower` saves a second scan of the
-array. The switch restores checks inside helpers for comparison.
+array. The build report's `omitted_preconditions` field lists how many
+checks were removed from each helper. The switch restores them for comparison.
 
 ### Wasm checks
 
@@ -152,6 +153,85 @@ python tools/core/wasm_read.py replay wasm-reading
 The local `local-chat` alias agreed with the key on 14 of 14 independent
 yes/no questions, each in a fresh context. This was an uncalibrated
 development check. The model revision wasn't reported.
+
+## Run a kernel
+
+Try averaging two arrays. Here's the [whole specification](examples/kernels/average.spec.daj).
+
+~~~daj
+kernel average[n](a: [n]u32, b: [n]u32) -> out: [n]u32
+  each i in 0..n
+  post all j < n: out[j] == (a[j] + b[j]) / 2
+~~~
+
+For each position, add the two numbers and divide by two, rounding down.
+Now try that with 4,294,967,295 in both arrays. The answer fits in a
+`u32`. The sum doesn't. The [implementation](examples/kernels/average.daj)
+adds the halves and puts one back if both numbers were odd. Replace its
+body with `{ out[i] = (a[i] + b[i]) / 2; }` in a copy and try it against
+the same spec. DAJ should flag the addition even if you only supply small
+test values.
+
+With the [Wasm environment](#build-and-run-wasm) active, this runs the
+Core and Wasmtime comparison on Windows or Linux. It needs no GPU.
+
+~~~text
+python tools/core/daj.py kernel tools/core/examples/kernels/average.daj --against tools/core/examples/kernels/average.spec.daj --inputs tools/core/examples/kernels/average.json
+~~~
+
+To run the shader as well, install the optional native WebGPU package.
+You'll need a working graphics driver with a hardware adapter visible
+to WebGPU. On Windows try Vulkan or Direct3D 12. On Linux use Vulkan
+with permission to access the device.
+
+Windows (PowerShell)
+
+~~~powershell
+python -m pip install -r tools\core\requirements-gpu.txt
+python tools\run_checks.py --with-gpu
+~~~
+
+Linux
+
+~~~bash
+python -m pip install -r tools/core/requirements-gpu.txt
+python tools/run_checks.py --with-gpu
+~~~
+
+On either system, add `--gpu` for a hardware comparison. Use `--out`
+with a fresh filename if you'd like to read the shader.
+
+~~~text
+python tools/core/daj.py kernel tools/core/examples/kernels/average.daj --against tools/core/examples/kernels/average.spec.daj --inputs tools/core/examples/kernels/average.json --gpu --out average.wgsl
+python tools/core/daj.py kernel tools/core/examples/kernels/invert.daj --against tools/core/examples/kernels/invert.spec.daj --inputs tools/core/examples/kernels/invert.json --gpu
+~~~
+
+Look for `["Core", "Wasmtime", "WGSL"]` under `compared`, along with
+your adapter and backend. The average example gives
+`[0, 2, 3, 4294967294, 4294967295]`. The [second example](examples/kernels/invert.daj)
+inverts each byte. Every integer has to agree exactly. A missing
+hardware adapter or a disagreement fails the command. Empty arrays
+dispatch zero workgroups and only the CPU results are counted.
+
+The [first subset](../../vision/core.md#verified-integer-kernels)
+allows a single write to your own output element and reads from any
+input element you can prove is in bounds. Keep the generated shader
+with its host checks. The shader alone doesn't validate inputs.
+
+### Kernel rule readings
+
+The local `local-chat` alias agreed with the key on 16 of 16 fresh
+yes/no readings of the [rules](kernel_card.md), including the Wasm
+check removal rule. These are informal readings by an uncalibrated model
+of unknown revision. The [proof tests](test_kernel.py) and
+[hardware tests](test_gpu.py) check the implementation separately.
+To repeat the readings with your own local server on port 8011, choose
+a new run name. Replay works offline.
+
+~~~text
+python tools/core/kernel_read.py local kernel-reading
+python tools/core/kernel_read.py replay kernel-reading
+~~~
 
 ## Run executable Core
 

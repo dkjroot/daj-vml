@@ -20,6 +20,7 @@ and try the same file in a browser and on a server.
 - [Interrupt a rename](tools/core/README.md#interrupt-a-rename) just before or after commit. Reopen the SQLite store, let someone else edit the document and see what happens when the original request comes back.
 - [Close a busy shop](tools/core/README.md#close-a-busy-shop) with two workers waiting to reply and four orders queued. Try stopping it, then interrupting it, and see what happened to each order.
 - [Open the Wasm workbench](tools/core/README.md#build-and-run-wasm) to compare eight compiled examples with the interpreter. Try a search with duplicates, then switch to First match.
+- [Try the first GPU kernels](tools/core/README.md#run-a-kernel). What happens when you average two numbers that are too big to add together? Check the answer on the CPU and your graphics card.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks and blind marking by hand or by a separate model. It keeps both cards so you can [replay the original syntax comparison](tools/stage0/README.md#paired-results).
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
@@ -47,6 +48,8 @@ python3 tools/run_checks.py
 For the optional solver tests, [install Z3](tools/core/README.md#optional-symbolic-checking) and add `--with-proof`.
 For the compiler and browser tests, [install the Wasm dependencies](tools/core/README.md#build-and-run-wasm)
 and use `--with-wasm`. This includes the proof checks.
+For the [hardware comparisons](tools/core/README.md#run-a-kernel), use
+`--with-gpu`. This runs the Wasm checks too and needs a physical GPU.
 
 It prints one line per check and a summary, and exits non-zero if anything failed.
 

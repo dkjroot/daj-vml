@@ -1,7 +1,8 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit, [reference interpreter](../tools/core/README.md)
-and [first Wasm compiler](core.md#first-wasm-compiler) run today. A production compiler and general verifier remain proposals.
+Status: draft vision, December 2026. The Stage 0 kit, [reference interpreter](../tools/core/README.md),
+[Wasm compiler](core.md#first-wasm-compiler) and [first GPU kernels](core.md#verified-integer-kernels)
+run today. A production compiler and general verifier remain proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -364,9 +365,15 @@ below still describe the requirements for a complete release.
    runs the same bytes through Wasmtime on a local server and WebAssembly
    in the browser. The [comparison suite](../tools/core/test_wasm.py)
    checks eight examples against the interpreter, including both sorts,
-   binary search and linked calls. Compiler correctness remains unproved.
-10. **First GPU execution.** Verify a data-parallel operation and compare
-    its CPU and WGSL results under the declared numerical contract.
+   binary search and linked calls. [Call proofs](core.md#removing-proven-checks)
+   now remove redundant checks within a module. Compiler correctness remains unproved.
+10. **First GPU execution. Complete for integer maps.** [Average two arrays](../tools/core/README.md#run-a-kernel)
+    without overflowing or invert image bytes. The [kernel rules](core.md#verified-integer-kernels)
+    give every lane exclusive ownership of its output element. Prove the
+    sequential Core loop and compare Core, Wasmtime and native WebGPU
+    results exactly. [Hardware checks](../tools/core/test_gpu.py) exercise
+    partial workgroups, signed extremes and the full host capacity.
+    Floating-point tolerances, shared work and performance remain open.
 
 ### Sorting proof repair with a local model
 Use capable models while developing the parser, interpreter, verifier and

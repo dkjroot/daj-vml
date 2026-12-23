@@ -951,3 +951,74 @@ proofs, Wasm structural validation and finite comparisons establish
 different things. We still trust the emitter, assembler, engines and host
 adapters. This milestone makes no performance claim. Domain types,
 capabilities, transactions, scheduling and GPU code are outside this target.
+
+## Verified integer kernels
+
+The [kernel command](../tools/core/README.md#run-a-kernel) accepts one
+Rust-style `kernel` and a separate declaration. The parsed headers must
+match, including the dispatch range, preconditions and postconditions.
+The numerical contract is exact equality of every integer. Every reached
+intermediate must fit its executable type. Arithmetic in the declaration
+uses mathematical integers. For instance, the [average](../tools/core/examples/kernels/average.daj)
+must compute the floor of the mathematical mean even when adding the
+inputs directly would overflow.
+
+### What a lane can do
+
+- Declare one size and `each i in 0..n`. Use up to six inputs of type
+  `u8`, `u32`, `i32` or arrays of these types with that shared length.
+  The result is an array of the same type as at least one input.
+- Write each postcondition as `post all j < n: predicate`. Entry checks
+  have the same limits as Wasm. No imports in this subset.
+- A lane can bind immutable scalar locals, then must assign exactly once
+  to `out[i]`. It cannot read the output or change an input. Other
+  indices on immutable inputs are fine if proved safe. The device emitter
+  supports indexing, length, scalar literals, widening bytes to `u32`,
+  addition, subtraction, negation, multiplication, unsigned division and
+  remainder, single comparisons, Boolean negation and pure value branches.
+  Reject unsupported instructions even on a CPU-only comparison.
+
+### What is proved
+
+The [lowering](../tools/core/kernel.py) builds a sequential loop using a
+private copy of a matching input as the initial output. Every element
+is overwritten before return. A fresh cursor starts at zero, stays at
+most n and advances by one. The measure is n minus the cursor. For every
+postcondition, replace the upper bound n of its outer quantifier with
+the cursor to obtain an invariant over the completed prefix. These are
+obligations for the ordinary Core verifier. A failed or open obligation
+blocks both targets. A symbolic loop state in a diagnostic can include
+the generated cursor and partial output.
+
+The loop proof covers all admitted u32 lengths. Independence follows
+from the restricted syntax and layout. The value for lane i depends only
+on its index and immutable inputs. Different active lanes own different
+four-byte output cells, even for bytes. No invocation can observe another
+invocation's write. Any invocation order therefore gives the same array.
+This argument relies on the compiler preserving the lane expression and
+the host supplying disjoint buffers with the declared shapes.
+
+### Execution and comparison
+
+The [native host](../tools/core/gpu.py) runs the verified loop as Wasm
+and evaluates the typed lane expressions with the Core interpreter,
+checking the final postconditions once. The interpreter avoids rescanning
+all completed prefixes at runtime. Both CPU results must agree before
+requesting hardware. The Wasm size and work limits still apply.
+
+`--gpu` grants access for one comparison. Require an integrated or
+discrete adapter. Bind a separate read-only storage buffer per input
+in parameter order, followed by a fresh output buffer. Use little-endian
+32-bit cells, one for a scalar and n for an array. Zero-extend bytes.
+Dispatch groups of 64, rounding up. The [shader](../tools/core/wgsl_emit.py)
+returns before element access when the global index reaches the output
+length. With no elements, build the pipeline and skip dispatch. Otherwise
+read back all cells and fail on the first difference. The command reports
+the adapter, engines compared, typed graph and hashes of both translations.
+
+The generated WGSL alone assumes validated inputs. The trusted boundary
+includes both translations, the host, WebGPU implementation and driver.
+The [tests](../tools/core/test_gpu.py) exercise actual dispatch. They do
+not prove compiler correctness or establish a speedup. Browser GPU,
+floating point, reductions, atomics, shared memory and barriers remain
+outside this implementation.

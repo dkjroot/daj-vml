@@ -1687,6 +1687,11 @@ on the host can observe the array in between.
 
 ### 10.3 Verified kernels
 
+The [first executable subset](core.md#verified-integer-kernels) handles
+integer maps. Each invocation writes its own output cell and may read
+any proved in-bounds input cell. The CPU and device versions share a
+typed lane expression. The richer kernels below are design targets.
+
 Combinators can't express everything a GPU programmer wants: tiled matrix
 multiplication with workgroup memory, histograms with atomics, custom
 reductions. For those, DAJ has explicit **kernels**. They expose only the GPU
@@ -2003,8 +2008,9 @@ The [first working compiler](core.md#first-wasm-compiler) lowers the verified
 pure Core subset directly to Wasm. Its first [proof-driven optimisation](core.md#removing-proven-checks)
 eliminates repeated helper preconditions inside a verified graph while
 keeping every external entry check.
-The diagram below shows the longer-term design. VIR, optimising rewrites,
-component packaging and GPU emission remain future work.
+The [first WGSL emitter](../tools/core/wgsl_emit.py) consumes typed lanes
+from that same Core. The diagram below shows the longer-term design.
+VIR, general rewrites and component packaging remain future work.
 
 ```
 .daj source

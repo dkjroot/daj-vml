@@ -58,13 +58,15 @@ def array_format(kind, n):
 class Image:
     """An assembled program. Reuse native machine code, isolate each invocation."""
 
-    def __init__(self, programs, binary):
+    def __init__(self, programs, *, proven_calls=False):
         self.program = programs[0]
         self.links = {p.contract.name: p for p in programs[1:]}
-        self.binary = binary
-        self.digest = sha256(binary).hexdigest()
+        self.omitted = {name: len(p.contract.pre) for name, p in self.links.items()
+                        if proven_calls and p.contract.pre}
+        self.binary = assemble(programs, proven_calls=proven_calls)
+        self.digest = sha256(self.binary).hexdigest()
         self.engine = wasmtime.Engine()
-        self.native = wasmtime.Module(self.engine, binary)
+        self.native = wasmtime.Module(self.engine, self.binary)
         if self.native.imports:
             raise Diagnostic("WASM", self.program.contract.at, "unexpected Wasm import")
 
@@ -122,13 +124,17 @@ class Image:
         graph = {self.program.contract.name: revision(self.program)}
         graph.update({name: revision(p) for name, p in self.links.items()})
         return dict(name=self.program.contract.name, contract=revision(self.program.contract),
-                    core_graph=digest(graph), linked=list(self.links),
+                    core_graph=digest(graph), linked=list(self.links), omitted_preconditions=self.omitted,
                     bytes=len(self.binary), sha256=self.digest)
 
 
 def build(source, approved, *, library=None, timeout_ms=15000, keep_checks=False):
     module = parse(source)
     spec = declaration(approved)
+    return build_module(module, spec, library=library, timeout_ms=timeout_ms, keep_checks=keep_checks)
+
+
+def build_module(module, spec, *, library=None, timeout_ms=15000, keep_checks=False):
     if library is None:
         root, links = lower(module), {}
         proof = verify(root, spec, timeout_ms=timeout_ms)
@@ -138,11 +144,14 @@ def build(source, approved, *, library=None, timeout_ms=15000, keep_checks=False
         issue = proof.get("issue", {})
         at = At(issue.get("line", 1), issue.get("column", 1))
         code = "UNKNOWN" if proof["status"] == "open" else issue.get("code", "REJECTED")
-        raise Diagnostic(code, at, f"Cannot compile {spec.name}. " + issue.get("message", "Incomplete proof"))
+        error = Diagnostic(code, at, f"Cannot compile {spec.name}. " + issue.get("message", "Incomplete proof"))
+        if "state" in issue:
+            error.witness = issue["state"]
+        raise error
     programs = closure(root, links)
     # Verification discharges CALL_PRE on every edge. Only the exact
     # linked graph just checked may use this rule.
-    image = Image(programs, assemble(programs, proven_calls=not keep_checks))
+    image = Image(programs, proven_calls=not keep_checks)
     sample = proof["replayed"]
     if image.run(sample) != image.reference(sample):
         raise Diagnostic("WASM", spec.at, "compiled code disagrees with Core on the proof sample")

@@ -18,7 +18,7 @@ from daj import main
 from library import Library, Source
 from library_io import manifest, read, save
 from tree import Diagnostic
-from wasm_build import Image, assemble, build
+from wasm_build import Image, build
 from wasm_emit import CAPACITY, ERRORS, Module
 from wasm_lab import EXAMPLES, examples, outcome, server
 
@@ -169,6 +169,8 @@ class Wasm(unittest.TestCase):
         fast = build(source, spec, library=library)
         full = build(source, spec, library=library, keep_checks=True)
         self.assertLess(len(fast.binary), len(full.binary))
+        self.assertEqual(fast.report()["omitted_preconditions"], {"first": 1, "lower": 1})
+        self.assertEqual(full.report()["omitted_preconditions"], {})
         for image in (fast, full):
             self.compare(image, [dict(xs=[2, 1], key=1), dict(xs=[1, 2], key=2)])
         values = dict(xs=list(range(1000)), key=4)
@@ -200,7 +202,7 @@ class Wasm(unittest.TestCase):
             graph = [image.program, *image.links.values()]
             with patch.object(Module, "emit", lambda m: emit(m).replace(
                     "call $f0\n)", f"call $f0 drop i64.const {bad}\n)")):
-                broken = Image(graph, assemble(graph))
+                broken = Image(graph)
             inputs = dict(xs=[1], key=1) if name == "has" else dict(xs=[1])
             with self.assertRaisesRegex(Diagnostic, "WASM"):
                 broken.run(inputs)

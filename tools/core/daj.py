@@ -47,6 +47,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    kernel = sub.add_parser("kernel", help="verify an integer map and compare Core, Wasm and optionally WGSL")
+    kernel.add_argument("path", type=Path)
+    kernel.add_argument("--against", type=Path, required=True, help="approved kernel declaration")
+    kernel.add_argument("--inputs", type=Path, required=True, help="JSON parameter object")
+    kernel.add_argument("--gpu", action="store_true", help="require a hardware WebGPU dispatch for nonempty inputs")
+    kernel.add_argument("--out", type=Path, help="fresh file for inspecting generated WGSL")
+    kernel.add_argument("--timeout-ms", type=int, default=15000)
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -121,6 +128,9 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "kernel":
+            from gpu import command
+            return command(args)
         if args.command == "wasm":
             from wasm_build import command
             return command(args)
@@ -245,11 +255,14 @@ def main(argv=None):
         if hasattr(exc, "witness"):
             issue["state"] = exc.witness
         print(json.dumps(issue), file=sys.stderr)
-        return 2 if exc.code in ("UNSUPPORTED", "LIMIT", "FUEL", "UNKNOWN", "DOMAIN") else 1
+        return 2 if exc.code in ("UNSUPPORTED", "LIMIT", "FUEL", "UNKNOWN", "DOMAIN", "GPU", "WASM") else 1
     except FileExistsError:
         print("Output already exists. Choose a fresh filename.", file=sys.stderr)
         return 2
     except ModuleNotFoundError as exc:
+        if exc.name == "wgpu":
+            print("Install tools/core/requirements-gpu.txt to run on the GPU.", file=sys.stderr)
+            return 2
         if exc.name == "wasmtime":
             print("Install tools/core/requirements-wasm.txt to build Wasm.", file=sys.stderr)
             return 2

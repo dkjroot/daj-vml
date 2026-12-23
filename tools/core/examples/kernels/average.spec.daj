@@ -1,0 +1,3 @@
+kernel average[n](a: [n]u32, b: [n]u32) -> out: [n]u32
+  each i in 0..n
+  post all j < n: out[j] == (a[j] + b[j]) / 2

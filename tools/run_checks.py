@@ -28,9 +28,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-proof", action="store_true", help="require Z3 and run proof tests")
     parser.add_argument("--with-wasm", action="store_true", help="include proofs, Wasmtime and bundled Chromium")
+    parser.add_argument("--with-gpu", action="store_true", help="include Wasm and require a physical WebGPU adapter")
     checks = CHECKS.copy()
     options = parser.parse_args()
-    if options.with_proof or options.with_wasm:
+    if options.with_proof or options.with_wasm or options.with_gpu:
         checks.append(("specification verifier", [sys.executable, "-m", "unittest", "-q", "test_spec"],
                        TOOLS / "core"))
         checks.append(("implementation verifier", [sys.executable, "-m", "unittest", "-q", "test_impl"],
@@ -49,8 +50,13 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
-    if options.with_wasm:
+    if options.with_wasm or options.with_gpu:
         checks.append(("Wasm compiler and hosts", [sys.executable, "-m", "unittest", "-q", "test_wasm"],
+                       TOOLS / "core"))
+        checks.append(("integer kernel verifier", [sys.executable, "-m", "unittest", "-q", "test_kernel"],
+                       TOOLS / "core"))
+    if options.with_gpu:
+        checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],
                        TOOLS / "core"))
     failed = []
     for name, cmd, cwd in checks:

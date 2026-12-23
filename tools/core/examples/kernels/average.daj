@@ -1,0 +1,8 @@
+kernel average[n](a: [n]u32, b: [n]u32) -> out: [n]u32
+  each i in 0..n
+  post all j < n: out[j] == (a[j] + b[j]) / 2
+{
+  let halves = (a[i] / 2) + (b[i] / 2);
+  let carry = ((a[i] % 2) + (b[i] % 2)) / 2;
+  out[i] = halves + carry;
+}
