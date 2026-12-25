@@ -29,7 +29,8 @@ def trial(programs, name):
         spec = spec.replace("u8(stage) >= 2", "u8(stage) >= 2 or (cancel and u8(stage) == 1)")
         requirement = ("In a separate policy revision only received orders may be cancelled. "
                        "Stages 0,1,2,3 mean received, packed, sent, cancelled. Retain normal progression.")
-        types = read(SOURCE / "types.daj")
+        # Keep the original workflow trial independent of new shop types.
+        types = "".join(lib.records[t]["spec"] + "\n" for t in ("Stage", "Closed"))
     else:
         requirement = ("Change this dependency's implementation without changing the result. "
                        "Use a named u64 local for the weighted product before adding the rounding bias. "

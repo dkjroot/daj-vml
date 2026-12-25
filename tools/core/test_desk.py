@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from desk import application, Programs, Rejected, SOURCE
-from desk_lab import baseline, evaluate
+from desk_lab import baseline, evaluate, trial
 from domain_library import Catalogue
 from tree import Diagnostic
 from webgpu_lab import chromium
@@ -41,6 +41,11 @@ class Shop(unittest.TestCase):
     def setUpClass(cls):
         cls.code = Programs()
         cls.sample = order(cls.code.library.snapshot)
+
+    def test_workflow_trial_types(self):
+        _, prompt = trial(self.code, "advance")
+        self.assertIn("\ntype Stage = u8 valid it <= 3\ntype Closed = closed\n\nOld source\n", prompt)
+        self.assertNotIn("ReceiptError", prompt)
 
     def test_order_lifecycle(self):
         with TemporaryDirectory() as folder:
