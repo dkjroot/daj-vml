@@ -1,0 +1,11 @@
+base = "book.toml"
+types = "stock.daj"
+
+[review]
+Pick = { decision = "private", reason = "This is the shop receipt projection." }
+BalanceError = { decision = "candidate", reason = "Bounded resource pools also need shortage and overflow." }
+adjust = { decision = "candidate", reason = "Reserve or release units from any u32 resource pool.", parts = "One checked adjustment independent of the receipt and workflow." }
+
+[[component]]
+spec = "adjust.spec.daj"
+body = "adjust.daj"

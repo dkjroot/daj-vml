@@ -5,7 +5,9 @@ import json
 
 from domain_run import Machine
 from library_io import distinct
+from persistence import layout_pin
 from storage_sql import validate
+from stock_runtime import Reservations
 
 
 class Session:
@@ -16,6 +18,7 @@ class Session:
         self.next = {"lookup"} if write else {"list"}
         self.complete = False
         self.loaded = None
+        self.balances = None
 
     def run(self, name, values=()):
         if name not in self.next:
@@ -29,6 +32,11 @@ class Session:
             else:
                 self.next = {"load", "create"}
         elif name == "list":
+            if "inventory" in self.plan.steps:
+                self.next = {"inventory"}
+            else:
+                self.complete = True
+        elif name == "inventory":
             self.complete = True
         elif name == "load":
             self.key = values[0]
@@ -56,17 +64,21 @@ class Session:
 
 
 class Binding:
-    def __init__(self, path, plan, image, *, legacy=None):
+    def __init__(self, path, plan, image, *, legacy=None, seed=()):
         self.path, self.plan, self.image, self.legacy = path, plan, image, legacy
         self.m = m = plan.layout
         self.fn = image.fn
         validate(m, plan.steps)
         if (self.fn.name != m.operation or self.fn.loan[1] != "&" + m.capability
+                or plan.pin != layout_pin(m, image.library)
                 or image.library.records[m.operation]["revision"] != plan.revision):
             raise RuntimeError("Storage image does not match the declaration")
         self.fields = tuple(field for field, _ in m.columns)
         self.row_type = image.library.types[m.capability].fields[0][1]
-        plan.install(path, legacy=legacy)
+        self.reservations = None
+        if hasattr(m, "reserve"):
+            self.reservations = Reservations(plan, image.library)
+        plan.install(path, legacy=legacy, seed=seed)
 
     @contextmanager
     def transaction(self, *, write):
@@ -98,13 +110,18 @@ class Binding:
             raise RuntimeError("Invalid stored version")
         return row, document
 
-    def scan(self):
+    def snapshot(self):
         with self.transaction(write=False) as db:
+            orders = []
             for key, stamp, *values in db.run("list"):
                 row, document = self.decode(values)
-                yield key, stamp, row, document
+                orders.append((key, stamp, row, document))
+            return orders, dict(db.run("inventory")) if self.reservations else None
 
-    def write(self, db, expected, *, initial=None, **extra):
+    def scan(self):
+        return iter(self.snapshot()[0])
+
+    def write(self, db, expected, *, initial=None, cancellation=None, **extra):
         """Obtain the old row only from the locked select and the new one only from DAJ."""
         m = self.m
         creating = initial is not None
@@ -136,13 +153,19 @@ class Binding:
         event = dict(tx=db.token, operation=m.operation, mapping=self.plan.pin,
                      snapshot=self.image.library.snapshot, arguments=arguments,
                      before=before, after=after, result=result)
+        if self.reservations:
+            event["balances"] = self.reservations.stage(db, document, before, after, creating, cancellation)
         return result, (key, *values, encoded), event
 
     def verify(self, db, row, request, event, equal):
-        if db._db.total_changes != 3:
+        if self.reservations and db.balances is None:
+            raise RuntimeError("Missing reservation decision")
+        if db._db.total_changes != 3 + len(db.balances or {}):
             raise RuntimeError("Unexpected write count")
         for step, intended in (("readback", row), ("check_request", request), ("check_event", event)):
             actual = self.one(db, step, intended[0])
             if not equal(json.dumps(intended), json.dumps(actual)):
                 raise RuntimeError(f"Staged {step} differs from approved data")
+        if self.reservations:
+            self.reservations.verify(db)
         db.complete = True

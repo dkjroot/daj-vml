@@ -796,8 +796,55 @@ the permitted operations, binding order, read columns, write columns and
 required equality filters. A list may scan and sort by key. A change
 requires key and version together. The document is absent from the
 update list. Both logs are insert-only. Source declarations cannot
-include SQL or change the filters. The CLI exposes the ten statements,
+include SQL or change the filters. The base CLI plan exposes ten statements,
 their access sets, schema, layout identity and operation revision.
+
+### Keyed reservations
+
+The optional clause between `frozen` and `requests` defines one
+additional table. Here `sku` comes from the document and `product`
+is the matching physical key.
+
+~~~text
+reserve inventory key sku = product balance available via adjust {
+  each receipt.lines as Pick take quantity;
+  release stage = 3 via advance(target);
+}
+~~~
+
+The line projection has two u32 fields in key, quantity order. The
+host extracts and validates them from the frozen document. The store
+admits positive u32 keys and u32 balances. Creation reserves in line
+order. An update takes its target from the workflow. Cancellation
+releases in the same line order. All other updates leave stock alone.
+An empty or malformed projection or absent balance fails closed.
+
+The [checker](../tools/core/stock_rules.py) takes symbolic calls against
+the three published contracts. The order must start at stage zero and
+store the workflow result on update. The cancellation stage must be
+terminal and reached exactly on a successful cancellation. Require
+possible successful creation, cancellation and other progress.
+The adjustment must return the precise mathematical balance or the
+corresponding checked error for a negative or excessive result.
+
+For any product, start with its initial balance and zero movement.
+Assume the staged balance equals the initial balance plus the signed
+quantity so far. For an arbitrary next line, the solver checks that the
+updated balance satisfies the same relation. Only a matching key can
+contribute. The sign follows from creation or the stored cancellation
+stage. This covers repeated keys without assuming distinct lines.
+Under the abstract single publication decision, the version changes
+exactly on publication and the visible balance follows the same choice.
+Any failure, including one later in the transaction, exposes the initial
+balance and version. The proof assumes the provider implements this
+decision and visits the actual receipt lines exactly once.
+
+The extended plan adds five statements for initial seeding, listing
+balances, selecting a key, updating by key and original balance, and
+reading it back. Initial seeding is available only to installation.
+The [runtime](../tools/core/stock_runtime.py) stages each line using
+the compiled adjustment, then writes each distinct key once. There is
+no arbitrary join, nested transaction or second mutable loan in Core.
 
 ### Attempts and logical requests
 

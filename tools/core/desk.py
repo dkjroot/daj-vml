@@ -25,16 +25,17 @@ HERE = Path(__file__).parent
 EXAMPLES = HERE / "examples"
 SOURCE = EXAMPLES / "desk"
 BOOK = SOURCE / "book.toml"
+STOCK = SOURCE / "stock.toml"
 PRODUCTS = [(105, "A5 linen notebook", 1295), (207, "Brass page clips", 650),
             (314, "Ink pen · midnight", 895), (407, "Grid paper pad", 495),
             (525, "Letterpress cards", 1050), (638, "Cotton pencil case", 1595)]
 
 
 class Programs:
-    def __init__(self, library=None, *, storage=None):
+    def __init__(self, library=None, *, storage=None, stock=False):
         if library is None:
             pure = Library(manifest(EXAMPLES / "library.toml"))
-            library = Catalogue.load(BOOK, pure=pure)
+            library = Catalogue.load(STOCK if stock else BOOK, pure=pure)
         self.library = library
         lookup = library.pure._sources["first"]
         self.lookup = build(lookup.body, lookup.spec, library=library.pure)
@@ -45,9 +46,16 @@ class Programs:
         self.replay = Image(library, "replay")
         self.same_words = Image(library, "same_words")
         self.revise = Image(library, "revise")
-        self.storage = compile_storage(read(SOURCE / "storage.daj") if storage is None else storage, library)
+        default = "reservations.daj" if stock else "storage.daj"
+        self.storage = compile_storage(read(SOURCE / default) if storage is None else storage, library)
         self.legacy = json.loads(read(SOURCE / "legacy.json"))
         mapping = self.storage.layout
+        rule = getattr(mapping, "reserve", None)
+        if stock != bool(rule) or (rule and (rule.sku, rule.units, rule.lines, rule.stage,
+                                            rule.target, rule.workflow, rule.cancelled) !=
+                                 ("sku", "quantity", "lines", "stage", "target", "advance", 3)):
+            raise ValueError("Use the desk receipt and workflow mapping matching the stock option")
+        self.seed = tuple((key, 12) for key, _, _ in PRODUCTS) if stock else ()
         self.record = Image(library, mapping.operation, grant=mapping.capability)
         self.plan = compile_scope(read(SOURCE / "workers.daj"), self.library, wasm=True)
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
@@ -167,9 +175,9 @@ def server(desk, port=0):
                 return self.send_error(403)
             if self.path in assets:
                 return self.reply(*assets[self.path])
-            if self.path == "/orders":
+            if self.path in ("/orders", "/desk"):
                 try:
-                    rows = desk.list()
+                    rows = desk.list() if self.path == "/orders" else desk.store.snapshot()
                 except (RuntimeError, sqlite3.Error, ValueError):
                     return self.reply("application/json", b'{"error":"Could not read the order book."}', 503)
                 return self.reply("application/json", json.dumps(rows).encode())
@@ -209,13 +217,17 @@ def application(path, programs, port=0):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=HERE / ".runs" / "orders.sqlite")
-    parser.add_argument("--storage", type=Path, default=SOURCE / "storage.daj",
+    parser.add_argument("--db", type=Path)
+    parser.add_argument("--stock", action="store_true", help="reserve stock in a separate order book")
+    parser.add_argument("--storage", type=Path,
                         help="DAJ persistence mapping for this order book")
     parser.add_argument("--port", type=int, default=8096)
     args = parser.parse_args()
+    if args.db is None:
+        args.db = HERE / ".runs" / ("stock.sqlite" if args.stock else "orders.sqlite")
     args.db.parent.mkdir(parents=True, exist_ok=True)
-    with application(args.db, Programs(storage=read(args.storage)), args.port) as (host, desk):
+    code = Programs(storage=read(args.storage) if args.storage else None, stock=args.stock)
+    with application(args.db, code, args.port) as (host, desk):
         print(f"Order desk at http://127.0.0.1:{host.server_port}/   Ctrl+C to close", flush=True)
         try:
             host.serve_forever()

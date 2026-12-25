@@ -97,11 +97,9 @@ def check_reading(lib, source, edit):
         return "no"
 
 
-def run(folder, *, replay, reader, edition):
+def questioner(folder, replay, reader):
     if not replay:
         folder.mkdir(parents=True)
-    lib = Programs().library
-    rules = reference(lib, edition)
 
     def ask(name, text):
         path = folder / (name + ".json")
@@ -118,6 +116,13 @@ def run(folder, *, replay, reader, edition):
         print(name, reply["tokens"], flush=True)
         return reply["text"]
 
+    return ask
+
+
+def run(folder, *, replay, reader, edition):
+    ask = questioner(folder, replay, reader)
+    lib = Programs().library
+    rules = reference(lib, edition)
     if reader:
         answers = []
         for i, (source, edit) in enumerate(readings()):

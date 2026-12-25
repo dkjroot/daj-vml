@@ -1,0 +1,2 @@
+type Pick = {sku: u32, quantity: u32} valid sku > 0 and quantity > 0
+type BalanceError = shortage | overflow

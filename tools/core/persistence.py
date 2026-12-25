@@ -12,6 +12,7 @@ from domain_proof import Proof
 from domain_run import Machine
 from parser import Parser
 from spec_logic import Inconclusive
+from stock_rules import Reservation, check_reservation
 from tree import At, Diagnostic
 
 
@@ -37,6 +38,11 @@ class Layout:
     @property
     def version(self):
         return dict(self.columns)[self.revision]
+
+
+@dataclass(frozen=True)
+class ReservedLayout(Layout):
+    reserve: Reservation
 
 
 def parse_layout(source, lib):
@@ -87,6 +93,7 @@ def parse_layout(source, lib):
     p.need("from")
     argument = p.name()
     p.need(";")
+    reserve = Reservation.parse(p, document) if p.accept("reserve") else None
     p.need("requests")
     requests = p.name()
     p.need(";")
@@ -95,15 +102,20 @@ def parse_layout(source, lib):
     p.need(";")
     p.need("}")
     p.end()
-    for kind, names in (("table", [table, requests, audit]),
+    tables = [table, requests, audit]
+    if reserve:
+        tables.append(reserve.table)
+    for kind, names in (("table", tables),
+                        ("stock column", [reserve.key, reserve.balance] if reserve else []),
                         ("column", [key, stamp, document, *(c for _, c in columns)]),
                         ("field", [frozen, *(f for f, _ in columns)]),
                         ("argument", [creating, expected, argument])):
         require(p.token, len(set(names)) == len(names), f"duplicate {kind} mapping", "MAPPING")
         require(p.token, not any(n.startswith("sqlite_") or n in {"oid", "rowid"} for n in names),
                 f"reserved {kind} name", "MAPPING")
-    return Layout(cap, rows, entry, creating, expected, table, key, stamp, tuple(sorted(columns)),
-                  revision, frozen, document, member, argument, requests, audit)
+    parts = (cap, rows, entry, creating, expected, table, key, stamp, tuple(sorted(columns)),
+             revision, frozen, document, member, argument, requests, audit)
+    return ReservedLayout(*parts, reserve) if reserve else Layout(*parts)
 
 
 def obligations(lib, m):
@@ -176,11 +188,20 @@ def check(source, lib):
             for cell in fn.changes), "map only fields granted by changes on row zero", "FRAME")
     try:
         rules = obligations(lib, m)
+        if isinstance(m, ReservedLayout):
+            rules += check_reservation(lib, m, fields)
     except Inconclusive as exc:
         raise Diagnostic("UNKNOWN", fn.at, str(exc)) from exc
     # Bind the layout to field types, independent of unrelated implementation changes.
-    pin = digest([1, asdict(m), lib.records[row]["revision"]])
+    pin = layout_pin(m, lib)
     return m, rules, pin, tuple(bounds[f] for f, _ in m.columns), lib.records[m.operation]["revision"]
+
+
+def layout_pin(m, lib):
+    names = [lib.types[m.capability].fields[0][1]]
+    if isinstance(m, ReservedLayout):
+        names.extend((m.reserve.pick, m.reserve.adjust, m.reserve.workflow))
+    return digest([1, asdict(m), *(lib.records[k]["revision"] for k in names)])
 
 
 def compile_storage(source, lib):

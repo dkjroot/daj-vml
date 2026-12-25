@@ -55,6 +55,8 @@ def main() -> int:
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     if options.with_wasm or options.with_gpu:
+        checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
+                       TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
                        TOOLS / "core"))
         checks.append(("order book persistence", [sys.executable, "-m", "unittest", "-q", "test_book"],

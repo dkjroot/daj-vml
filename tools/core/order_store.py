@@ -6,6 +6,7 @@ import struct
 
 from one_emit import MAX_ITEMS
 from storage_runtime import Binding
+from stock_runtime import Shortage
 
 
 class Rejected(ValueError):
@@ -45,11 +46,16 @@ def version(result):
 class OrderStore:
     def __init__(self, path, code):
         self.path, self.code = path, code
-        self.adapter = Binding(path, code.storage, code.record, legacy=code.legacy)
+        self.adapter = Binding(path, code.storage, code.record, legacy=code.legacy, seed=code.seed)
 
     def list(self):
-        return [dict(id=i, created=stamp, stage=row["stage"], version=row["version"], **receipt)
-                for i, stamp, row, receipt in self.adapter.scan()]
+        return self.snapshot()["orders"]
+
+    def snapshot(self):
+        rows, stock = self.adapter.snapshot()
+        orders = [dict(id=i, created=stamp, stage=row["stage"], version=row["version"], **receipt)
+                  for i, stamp, row, receipt in rows]
+        return dict(orders=orders, stock=stock)
 
     def apply(self, action, token, data, place, transition):
         expect(type(token) is str and re.fullmatch("[a-zA-Z0-9-]{16,64}", token))
@@ -68,7 +74,10 @@ class OrderStore:
 
             placing = action == "place"
             if placing:
-                result, intended, event = store.write(db, 0, initial=place(data), target=0)
+                try:
+                    result, intended, event = store.write(db, 0, initial=place(data), target=0)
+                except Shortage as error:
+                    raise Rejected(f"Not enough stock for product {error}. No lines saved.") from error
             else:
                 expect(data.keys() == {"id", "version", "cancel"} and integer(data["id"], 1)
                        and integer(data["version"], 1) and type(data["cancel"]) is bool)
@@ -79,7 +88,7 @@ class OrderStore:
                 current = before["version"] if before else 0
                 version(self.code.revise.run(dict(placing=False, current=current, expected=expected)))
                 target = transition(before["stage"], data["cancel"])
-                result, intended, event = store.write(db, expected, target=target)
+                result, intended, event = store.write(db, expected, target=target, cancellation=data["cancel"])
             version(result)
             key = intended[0]
             if not integer(key, 1):

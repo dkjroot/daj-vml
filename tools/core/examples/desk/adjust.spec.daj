@@ -1,0 +1,5 @@
+fn adjust(available: u32, units: u32, release: bool) -> r: u32 ! BalanceError
+  post r is err(shortage) == (not release and units > available)
+  post r is err(overflow) == (release and available + units > 4294967295)
+  post r is ok(v) => (release => v == available + units)
+  post r is ok(v) => (not release => v == available - units)

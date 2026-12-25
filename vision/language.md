@@ -1577,6 +1577,14 @@ particular a field may appear in `changes` because creation sets it,
 yet still be frozen for every subsequent update. The compiler can omit
 that field from the update statement only after proving preservation.
 
+The [reservation extension](core.md#keyed-reservations) adds related
+rows selected by keys in that document. Every occurrence contributes
+to the quantity. Every distinct key names one balance in the combined
+write frame. A release takes its quantities from the stored document.
+The caller cannot supply a new list of products to return. A checked
+failure anywhere discards the whole staged change. A successful request
+binds a single replay token for the entire operation.
+
 Every `@transactional` module or capability must implement the same
 protocol. The domain defines its concrete state, receipt and closed
 error sets. These are the required interface shapes, with names local

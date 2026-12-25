@@ -1724,3 +1724,92 @@ version designation and rejected a correct update that omitted the
 frozen receipt. Keep the compiler checks as the acceptance test. Both
 editions used the same local alias of unknown revision, one development
 run each. This sample cannot establish a general improvement.
+
+### Reserve stock
+
+Try ordering the same notebook twice, six on each line. You've just
+bought the last twelve. Try another order. Cancel the first one and
+the twelve are available again.
+
+Use the [order desk setup](#run-the-order-desk). From the repository
+root, the first command shows the checked plan and the second starts
+the shop.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py persist tools\core\examples\desk\reservations.daj --catalogue tools\core\examples\desk\stock.toml
+.venv\Scripts\python.exe tools\core\desk.py --stock
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py persist tools/core/examples/desk/reservations.daj --catalogue tools/core/examples/desk/stock.toml
+.venv/bin/python tools/core/desk.py --stock
+~~~
+
+Open [Fold & Field](http://127.0.0.1:8096/). The stock example uses
+`tools/core/.runs/stock.sqlite`. Each of the six products starts with
+twelve units on first creation. Restarting preserves the counts. Use
+`--db` with a fresh filename for another shop. The original shop stays
+available without `--stock`. Neither mode converts the other's database.
+
+The extra part of [reservations.daj](examples/desk/reservations.daj)
+fits just after the frozen receipt.
+
+~~~text
+reserve inventory key sku = product balance available via adjust {
+  each receipt.lines as Pick take quantity;
+  release stage = 3 via advance(target);
+}
+~~~
+
+Each receipt line supplies a product code and a quantity. The same
+[checked calculation](examples/desk/adjust.daj) takes units out on
+placement and puts them back on cancellation. You can cancel a received
+or packed order. Dispatch closes it. Packing and dispatch leave the
+available count alone. Use Refresh to see purchases in another tab.
+The server checks availability again when you submit.
+
+The [compiler checks](../../vision/core.md#keyed-reservations) cover
+the workflow, arithmetic, repeated keys and the joint decision to expose
+the new order version and balances. The host still extracts the lines
+and runs the plan. SQLite supplies isolation, rollback and durability.
+The tests use temporary shops, including a race for the last item and
+abrupt process exits on both sides of commit.
+
+### Stock trials
+
+With the virtual environment active, these commands work on Windows
+and Linux. The tests run offline. The two model trials use only
+`local-chat` on 127.0.0.1 port 8011. Use fresh run names and keep
+the private replies in `.runs`. Add `--replay` to repeat a saved
+assessment offline.
+
+~~~text
+python -m unittest discover -s tools/core -p test_stock.py -v
+python tools/core/stock_lab.py my-stock-reader --reader
+python tools/core/stock_lab.py my-stock-writer
+~~~
+
+In one development run the writer passed all three tasks on the first
+submission. It wrote the checked adjustment, repaired a version with
+an equality mistake and unchecked overflow, and mapped stock to a
+differently named table. Both implementations passed proof, 50 boundary
+cases apiece in the interpreter and Wasm, and the SQLite lifecycle.
+The alternative mapping passed the same lifecycle with direct SQL
+checks. The first three replies used 2,399 output tokens in total.
+
+The first assessment accidentally omitted the pure catalogue when
+rebuilding the two implementations. Both original replies passed on
+unchanged replay with the dependency restored. Two follow-up replies
+prompted by that harness error are excluded from scoring and the token
+total. The runner now checks a reference submission before asking
+the writer.
+
+Fresh reader requests using the [rules](stock_card.md) without keys
+matched all ten expected decisions. Writer and reader used the same
+local alias at temperature zero, with 2,048 and 1,024 output tokens
+per attempt respectively. The model revision was unavailable. The
+reader result measures understanding of these scenarios only.

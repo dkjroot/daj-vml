@@ -1,4 +1,4 @@
-"""Closed SQL plans for a single versioned row and its two append-only logs."""
+"""Closed SQL plans for a versioned row, optional keyed balances and two logs."""
 
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -93,7 +93,7 @@ def lower(m):
     body = columns + (m.document,)
     request = ("token", "command", "reply")
     event = ("token", "event")
-    return {
+    steps = {
         "list": Step("select", m.table, (m.key, m.stamp, *body), descending=m.key),
         "load": Step("select", m.table, body, (m.key,)),
         "create": Step("insert", m.table, body),
@@ -105,6 +105,14 @@ def lower(m):
         "append": Step("insert", m.audit, event),
         "check_event": Step("select", m.audit, event, ("token",)),
     }
+    if r := getattr(m, "reserve", None):
+        pair = (r.key, r.balance)
+        steps.update(seed=Step("insert", r.table, pair),
+                     inventory=Step("select", r.table, pair),
+                     stock=Step("select", r.table, pair, (r.key,)),
+                     adjust=Step("update", r.table, (r.balance,), pair),
+                     check_stock=Step("select", r.table, pair, (r.key,)))
+    return steps
 
 
 def validate(m, steps):
@@ -115,12 +123,24 @@ def validate(m, steps):
 
     select = {"list", "load", "readback", "lookup", "check_request", "check_event"}
     insert = {"create", "remember", "append"}
-    ensure(steps.keys() == select | insert | {"change"}, "incomplete or extra operations")
+    updates = {"change"}
+    r = getattr(m, "reserve", None)
+    if r:
+        select.update(("inventory", "stock", "check_stock"))
+        insert.add("seed")
+        updates.add("adjust")
+    ensure(steps.keys() == select | insert | updates, "incomplete or extra operations")
     for name, s in steps.items():
         mode = "select" if name in select else "insert" if name in insert else "update"
         ensure(s.mode == mode, f"{name} must use {mode}")
         ensure(s.descending == (m.key if name == "list" else ""), f"unexpected ordering on {name}")
-        if name in {"lookup", "remember", "check_request"}:
+        if name in {"inventory", "seed", "stock", "adjust", "check_stock"}:
+            owner = r.table
+            fields = (r.balance,) if name == "adjust" else (r.key, r.balance)
+            where = () if name in {"inventory", "seed"} else (r.key,)
+            if name == "adjust":
+                where += (r.balance,)
+        elif name in {"lookup", "remember", "check_request"}:
             owner = m.requests
             fields = ("command", "reply") if name == "lookup" else ("token", "command", "reply")
             where = () if mode == "insert" else ("token",)
@@ -150,11 +170,17 @@ def schema(m, bounds):
         default = 1 if field == m.revision else 0
         columns.append(f"{c} INTEGER NOT NULL DEFAULT {default} CHECK({c} BETWEEN {lo} AND {hi})")
     columns.append(quote(m.document) + " TEXT NOT NULL")
-    return {
+    tables = {
         m.table: f"CREATE TABLE {quote(m.table)} ({', '.join(columns)})",
         m.requests: f"CREATE TABLE {quote(m.requests)} (token TEXT PRIMARY KEY, command TEXT NOT NULL, reply TEXT NOT NULL)",
         m.audit: f"CREATE TABLE {quote(m.audit)} (token TEXT PRIMARY KEY, event TEXT NOT NULL)",
     }
+    if r := getattr(m, "reserve", None):
+        key, count = quote(r.key), quote(r.balance)
+        tables[r.table] = (f"CREATE TABLE {quote(r.table)} ({key} INTEGER PRIMARY KEY "
+                           f"CHECK({key} BETWEEN 1 AND 4294967295), {count} INTEGER NOT NULL "
+                           f"CHECK({count} BETWEEN 0 AND 4294967295))")
+    return tables
 
 
 @dataclass(frozen=True)
@@ -177,7 +203,7 @@ class Plan:
     def open(self, path):
         return sqlite3.connect(path, cached_statements=0)
 
-    def bind(self, db, *, install=False, legacy=None):
+    def bind(self, db, *, install=False, legacy=None, seed=()):
         """Called under a transaction. Only explicitly approved legacy layouts can be adopted."""
         schema_sql = schema(self.layout, self.bounds)
         actual = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='table'"))
@@ -186,6 +212,8 @@ class Plan:
         if new:
             for sql in schema_sql.values():
                 db.execute(sql)
+            for row in seed:
+                self.run(db, "seed", row)
             actual = schema_sql
         is_legacy = False
         if legacy and self.pin == legacy["pin"]:
@@ -207,10 +235,10 @@ class Plan:
         if db.execute("SELECT pin FROM __daj_layout").fetchall() != [(self.pin,)]:
             raise RuntimeError("Persistence declaration changed. Explicit migration required.")
 
-    def install(self, path, *, legacy=None):
+    def install(self, path, *, legacy=None, seed=()):
         with closing(self.open(path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            self.bind(db, install=True, legacy=legacy)
+            self.bind(db, install=True, legacy=legacy, seed=seed)
             for step in self.steps.values():
                 step.execute(db, explain=True)
 

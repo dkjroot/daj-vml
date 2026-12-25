@@ -1,0 +1,12 @@
+persist Book.rows via record(placing, expected) {
+  table orders key id stamp created;
+  column stage = stage;
+  version version = version;
+  frozen total = receipt.total from amount;
+  reserve inventory key sku = product balance available via adjust {
+    each receipt.lines as Pick take quantity;
+    release stage = 3 via advance(target);
+  }
+  requests actions;
+  audit order_events;
+}

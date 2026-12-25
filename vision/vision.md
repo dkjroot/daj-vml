@@ -470,9 +470,24 @@ document, a request ledger and an audit log. The compiler checks that
 even a different implementation satisfying the same published contract
 would have to respect the storage rules. The generated statements and
 transaction protocol still depend on the [trusted runtime](platform.md#the-order-desk-boundary).
-The next useful challenge is an operation spanning related records,
-such as reserving stock while accepting an order. That needs explicit
-key selection, a combined frame and a single decision across all rows.
+
+### Milestone 20 — Verified multi-record reservations
+
+If two buyers try to buy the last notebook, only one order may succeed.
+If the last line of a basket fails, the earlier lines must leave no
+reservations behind. The [stock example](../tools/core/README.md#reserve-stock)
+handles both cases. A cancellation returns the original quantities once.
+Packing and dispatch keep the reservation consumed.
+
+The [declaration](../tools/core/examples/desk/reservations.daj) names the
+keys, quantity, balance, workflow and release stage. A symbolic check
+links the order revision to the balance of an arbitrary product,
+including one appearing several times. One decision publishes the
+order, the selected balances, a request receipt and an audit event.
+The [provider](platform.md#the-order-desk-boundary) implements that
+decision under a database lock. Recovery and independent writer tests
+exercise the real provider. General transactions over arbitrary sets
+of capabilities remain future work.
 
 ### Long-term goal — DAJ builds DAJ
 

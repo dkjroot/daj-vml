@@ -157,6 +157,37 @@ class Shop(unittest.TestCase):
             page.get_by_text("Cancel order", exact=True).click()
             page.wait_for_selector(".s3")
 
+    def test_stock_and_lost_reply(self):
+        code = Programs(stock=True)
+        with TemporaryDirectory() as folder, running(Path(folder) / "orders.sqlite", code) as (url, desk), chromium() as b:
+            page = b.new_page()
+            page.set_default_timeout(7500)
+            page.goto(url)
+            label = page.locator("#stock-105")
+            label.filter(has_text="12 left").wait_for()
+            page.get_by_text("A5 linen notebook").click()
+            page.fill('[aria-label="Quantity 1"]', "13")
+            page.click("#place")
+            page.locator("#notice").filter(has_text="Not enough stock").wait_for()
+            self.assertEqual(desk.list(), [])
+            page.fill('[aria-label="Quantity 1"]', "12")
+
+            def lose(route):
+                self.assertEqual(route.fetch().status, 200)
+                route.abort("failed")
+
+            page.route("**/place", lose, times=1)
+            page.click("#place")
+            page.click("#retry")
+            label.filter(has_text="Sold out").wait_for()
+            self.assertEqual(len(desk.list()), 1)
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.get_by_text("Cancel order", exact=True).click()
+            label.filter(has_text="12 left").wait_for()
+            page.reload()
+            page.wait_for_selector(".s3")
+            label.filter(has_text="12 left").wait_for()
+
     def test_changed_policy_reaches_browser_and_worker(self):
         old = self.code.library.raw["advance"][1]
         body = old.replace("u8(stage) >= 2", "u8(stage) >= 2 or (cancel and u8(stage) == 1)")

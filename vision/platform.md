@@ -42,7 +42,8 @@ the shop rules from the authority to perform I/O.
 | May this order be packed, dispatched or cancelled? | DAJ `advance` determines the available actions and checks the requested transition. |
 | Has this request succeeded before? | The host looks up the token. DAJ `replay` compares the saved and incoming commands and returns fresh, replay or conflict. |
 | Which version can be written? | DAJ `revise` checks creation, missing rows, stale versions and overflow. The atomic `record` stages the stage, version and total. |
-| Who can publish a change? | The generated SQLite plan writes the order, action receipt and audit event in a single transaction. DAJ `same_words` checks all three readbacks. |
+| Which products change? | In stock mode the mapping selects the receipt lines. DAJ `adjust` checks and computes each new balance. |
+| Who can publish a change? | The generated SQLite plan writes the order, selected balances, action receipt and audit event in a single transaction. DAJ `same_words` checks the order and both log readbacks. The runtime checks each stock key and count. |
 
 The browser loads the type layout and validators emitted with each supported
 module. It handles DOM input, presentation and device access. The server
@@ -57,8 +58,19 @@ reservation before looking up a token. Each fresh command selects one
 order. Version zero represents an absent row. A present row must have
 a positive u32 version. An update also names the expected version in
 the SQL predicate and must affect exactly one row. A transaction must
-account for three row changes on its fresh connection. A second writer
+account for three row changes plus one per distinct adjusted product
+on its fresh connection. A second writer
 uses a separate connection and observes the committed decision.
+
+The [stock desk](../tools/core/README.md#reserve-stock) seeds a separate
+database once. Each refresh reads orders and availability in one snapshot.
+Counts on screen can go stale. The locked transaction decides whether
+there is enough stock. It reads each required key once, accumulates
+repeated lines in memory and guards the update with the original count.
+The audit event includes each changed key and its old and new counts.
+The runtime checks the workflow result against the actual cancellation
+flag. Replaying a successful command bypasses the entire fold. A failed
+reservation leaves the token free for a later attempt.
 
 The adapter projects the selected row into the [Book model](../tools/core/examples/desk/book.daj).
 The approval supplies the amount on creation. The workflow supplies
@@ -90,6 +102,7 @@ the connection setup remain trusted. Schema creation and layout metadata
 are provider operations outside the application statement sets.
 
 A private metadata table pins the layout and model type revision.
+Stock mode also pins the line projection, adjustment and workflow revisions.
 The runtime checks physical definitions and the pin under the transaction
 lock. The [legacy allowlist](../tools/core/examples/desk/legacy.json)
 recognises the previous order desk schemas by their normalised table

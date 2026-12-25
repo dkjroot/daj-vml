@@ -18,7 +18,7 @@ const el = (tag, text, cls) => {
   node.textContent = text;
   return node;
 };
-let catalogue, quote, summarise, capacity, savings, gpu, workflow;
+let catalogue, quote, summarise, capacity, savings, gpu, workflow, stock;
 let orders = [], preview, draftID, busy = false, revision = 0;
 const number = n => "#" + String(n).padStart(4,"0");
 
@@ -86,6 +86,18 @@ function add(item={sku:105, quantity:1, discount:0}) {
   return select;
 }
 
+function availability(sku) {
+  if (!stock) return "";
+  const count = stock[sku];
+  return " · " + (count == null ? "Unavailable" : count ? count+" left" : "Sold out");
+}
+
+function describeLine(row) {
+  const product = row.querySelector("select").selectedIndex;
+  const [sku,,unit] = catalogue.products[product] || [];
+  row.querySelector("small").textContent = sku ? sku+" · "+money(unit)+" each"+availability(sku) : "Unavailable";
+}
+
 function calculate() {
   const token = ++revision;
   preview = null;
@@ -103,7 +115,7 @@ function calculate() {
     [select,qty,discount,remove].forEach((node,j) =>
       node.setAttribute("aria-label", ["Product","Quantity","Discount percent","Remove line"][j]+" "+(i+1)));
     const [sku,,unit] = catalogue.products[select.selectedIndex] || [];
-    row.querySelector("small").textContent = sku ? sku+" · "+money(unit)+" each" : "Unavailable";
+    describeLine(row);
     row.querySelector("strong").textContent = "—";
     const values = {quantity:qty.valueAsNumber, discount:discount.valueAsNumber};
     items.push({sku,...values});
@@ -125,7 +137,7 @@ function calculate() {
   $("total").textContent = money(total);
   chart(answer.ok,token);
   preview = {items,expected:answer.ok,reference:$("reference").value,snapshot:catalogue.snapshot};
-  hint.textContent = "Prices checked again when you place the order.";
+  hint.textContent = (stock ? "Prices and stock" : "Prices")+" checked again when you place the order.";
   $("place").disabled = busy;
 }
 
@@ -186,7 +198,15 @@ function render() {
 }
 
 async function refresh() {
-  orders = await request("/orders");
+  const snapshot = await request("/desk");
+  orders = snapshot.orders;
+  stock = snapshot.stock;
+  if (stock) {
+    for (const [sku,,unit] of catalogue.products) {
+      $("stock-"+sku).textContent = money(unit)+availability(sku);
+    }
+    rows().forEach(describeLine);
+  }
   render();
 }
 
@@ -222,6 +242,7 @@ async function submitPending() {
     } else if (error.rejected) {
       pending = null;
       info(error.message,true);
+      if (stock) await refresh().catch(() => info(error.message+" Refresh to check stock.",true));
     } else {
       info("No confirmation yet. Retry here to check or finish this request without duplicating it.",true);
       $("retry").hidden = false;
@@ -243,9 +264,6 @@ async function start() {
                                      name,catalogue.snapshot);
   [workflow,quote,summarise,capacity] = await Promise.all(
     ["advance","quote_lines","summarise","capacity"].map(load));
-  await refresh();
-  $("connection").textContent = "Local · DAJ";
-  $("connection").className = "live";
   $("builder").oninput = calculate;
   $("builder").onsubmit = e => { e.preventDefault(); send("place", preview, draftID); };
   $("add").onclick = () => { add().focus(); calculate(); };
@@ -254,11 +272,16 @@ async function start() {
     const pick = el("button","");
     pick.type = "button";
     const caption = el("span",name);
-    caption.append(el("small",money(unit)));
+    const price = el("small",money(unit));
+    price.id = "stock-"+sku;
+    caption.append(price);
     pick.append(caption);
     pick.onclick = () => { add({sku,quantity:1,discount:0}).focus(); calculate(); };
     $("products").append(pick);
   }
+  await refresh();
+  $("connection").textContent = "Local · DAJ";
+  $("connection").className = "live";
   $("filter").onchange = render;
   $("retry").onclick = submitPending;
   $("refresh").onclick = () => { if (!pending) info(""); refresh().catch(e=>info(e.message,true)); };
