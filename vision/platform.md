@@ -42,7 +42,7 @@ the shop rules from the authority to perform I/O.
 | May this order be packed, dispatched or cancelled? | DAJ `advance` determines the available actions and checks the requested transition. |
 | Has this request succeeded before? | The host looks up the token. DAJ `replay` compares the saved and incoming commands and returns fresh, replay or conflict. |
 | Which version can be written? | DAJ `revise` checks creation, missing rows, stale versions and overflow. The atomic `record` stages the stage, version and total. |
-| Who can publish a change? | The SQLite adapter writes the order, action receipt and audit event in a single transaction. DAJ `same_words` checks the three readbacks. |
+| Who can publish a change? | The generated SQLite plan writes the order, action receipt and audit event in a single transaction. DAJ `same_words` checks all three readbacks. |
 
 The browser loads the type layout and validators emitted with each supported
 module. It handles DOM input, presentation and device access. The server
@@ -52,7 +52,7 @@ The database, adapters, compiler, solver and runtimes remain trusted.
 A passing proof for a DAJ function cannot establish that its host called
 it with the correct data or published only its approved result.
 
-The [order adapter](../tools/core/order_store.py) takes a SQLite write
+The [persistence runtime](../tools/core/storage_runtime.py) takes a SQLite write
 reservation before looking up a token. Each fresh command selects one
 order. Version zero represents an absent row. A present row must have
 a positive u32 version. An update also names the expected version in
@@ -69,6 +69,33 @@ and the token and audit event. The creation timestamp belongs to SQLite.
 The comparison uses length-prefixed UTF-8 packed into little-endian u32
 words with zero padding. The length distinguishes trailing zero bytes.
 This is exact comparison under the trusted encoder and row selection.
+
+The [declaration](core.md#declarative-persistence) determines the
+physical names, field bindings and protected data. The compiler prepares
+the generated statements against a temporary schema. SQLite's authoriser
+checks reads, updated columns and table inserts at preparation time and
+again on the live database. Statements use bound values and fresh
+preparation. SQLite reports an insert at table granularity. The plan
+checker separately checks the ordered insert columns. It also checks
+which filters are required. SQLite's authoriser cannot establish row
+identity or the meaning of a predicate.
+
+The [shop layer](../tools/core/order_store.py) still decodes the command,
+approves the initial document, selects the order key and supplies the
+workflow target. The runtime takes the old state from the locked select
+and the new state from the compiled atomic entry. A transaction must
+finish its list, replay or complete write sequence. An incomplete write
+rolls back. The SQL renderer, value codecs, plan interpreter, SQLite and
+the connection setup remain trusted. Schema creation and layout metadata
+are provider operations outside the application statement sets.
+
+A private metadata table pins the layout and model type revision.
+The runtime checks physical definitions and the pin under the transaction
+lock. The [legacy allowlist](../tools/core/examples/desk/legacy.json)
+recognises the previous order desk schemas by their normalised table
+definitions and the original mapping. Opening an older shop can add
+the missing audit table and the pin. No historical event is invented.
+Unknown schemas or changed layouts require an explicit migration.
 
 The browser keeps the outstanding command and token in memory until a
 reply arrives. It offers an explicit retry after a transport failure.

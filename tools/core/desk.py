@@ -14,6 +14,7 @@ from library_io import distinct, manifest, read
 from one_wasm import Image
 from one_emit import MAX_ITEMS
 from order_store import OrderStore, Rejected, expect, integer
+from persistence import compile_storage
 from task_scope import compile_scope
 from tree import Diagnostic
 from wasm_build import build
@@ -30,7 +31,7 @@ PRODUCTS = [(105, "A5 linen notebook", 1295), (207, "Brass page clips", 650),
 
 
 class Programs:
-    def __init__(self, library=None):
+    def __init__(self, library=None, *, storage=None):
         if library is None:
             pure = Library(manifest(EXAMPLES / "library.toml"))
             library = Catalogue.load(BOOK, pure=pure)
@@ -44,7 +45,10 @@ class Programs:
         self.replay = Image(library, "replay")
         self.same_words = Image(library, "same_words")
         self.revise = Image(library, "revise")
-        self.record = Image(library, "record", grant="Book")
+        self.storage = compile_storage(read(SOURCE / "storage.daj") if storage is None else storage, library)
+        self.legacy = json.loads(read(SOURCE / "legacy.json"))
+        mapping = self.storage.layout
+        self.record = Image(library, mapping.operation, grant=mapping.capability)
         self.plan = compile_scope(read(SOURCE / "workers.daj"), self.library, wasm=True)
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
         self.chart = program("savings")
@@ -164,7 +168,11 @@ def server(desk, port=0):
             if self.path in assets:
                 return self.reply(*assets[self.path])
             if self.path == "/orders":
-                return self.reply("application/json", json.dumps(desk.list()).encode())
+                try:
+                    rows = desk.list()
+                except (RuntimeError, sqlite3.Error, ValueError):
+                    return self.reply("application/json", b'{"error":"Could not read the order book."}', 503)
+                return self.reply("application/json", json.dumps(rows).encode())
             self.send_error(404)
 
         def do_POST(self):
@@ -202,10 +210,12 @@ def application(path, programs, port=0):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=HERE / ".runs" / "orders.sqlite")
+    parser.add_argument("--storage", type=Path, default=SOURCE / "storage.daj",
+                        help="DAJ persistence mapping for this order book")
     parser.add_argument("--port", type=int, default=8096)
     args = parser.parse_args()
     args.db.parent.mkdir(parents=True, exist_ok=True)
-    with application(args.db, Programs(), args.port) as (host, desk):
+    with application(args.db, Programs(storage=read(args.storage)), args.port) as (host, desk):
         print(f"Order desk at http://127.0.0.1:{host.server_port}/   Ctrl+C to close", flush=True)
         try:
             host.serve_forever()

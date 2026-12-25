@@ -739,8 +739,8 @@ The following obligations apply to every admitted projection.
 The guard reuses the existing checked [successor](../tools/core/examples/documents/successor.daj).
 The runtime discards the staged copy on checked failure. The host keeps
 the SQLite transaction private until the three [readbacks](platform.md#the-order-desk-boundary)
-pass. This projection leaves the correspondence between the selected
-row, worker inputs and durable SQL effects in the trusted adapter.
+pass. The [persistence declaration](#declarative-persistence) specifies
+how that projection reaches the database.
 
 The shop has an application-level replay contract. A single local
 caller shares a token namespace across both operations. A successful
@@ -749,6 +749,55 @@ reply. Replay precedes version, workflow and pricing checks. A failed
 transaction leaves no binding. The [decision](../tools/core/examples/desk/replay.spec.daj)
 compares complete word vectors. The separate keyed annotation below
 also covers pending attempts and terminal application failures.
+
+### Declarative persistence
+
+The [compiler](../tools/core/persistence.py) checks a separate Rust-style
+`persist` declaration alongside a reverified catalogue. The name after
+the dot in `Book.rows` is the field declared by `cap Book model rows`.
+Physical names occur inside the braces. The operation names the create
+flag and expected version by parameter name. Each other argument is
+supplied by the application or the frozen projection.
+
+~~~text
+persist Book.rows via record(placing, expected) {
+  table orders key id stamp created;
+  column stage = stage;
+  version version = version;
+  frozen total = receipt.total from amount;
+  requests actions;
+  audit order_events;
+}
+~~~
+
+The current profile requires an exclusive unkeyed atomic entry with a
+checked u32 result. The transactional model has a single row and must
+admit its zero-filled absent state. Its frame covers exactly the mapped
+fields at constant index zero and the provider audit. Bind every field
+once. The distinct physical columns hold a generated key, creation
+timestamp, scalar fields, a positive u32 version and an immutable JSON
+document. Scalar storage supports u8, u32, i32 and nominal refinements.
+The frozen field reads the same-named member of the document and also
+supports u64. The creation argument has that field's type.
+
+The checker takes a symbolic call using the approved contract. Require
+an admitted successful outcome for each mode. For every allowed success
+prove that the create flag agrees with absence, the expected version
+matches the old one, the stored version increases by one, and the result
+returns it. On creation the frozen value equals the designated argument.
+On update it equals its old value. The application supplies that initial
+argument from the document. Leave inconclusive obligations open.
+A weaker contract fails this test even when its current body happens
+to keep the old value. The failure witness describes a permitted
+contract outcome. It need not be a trace through the current body.
+
+The [plan checker](../tools/core/storage_sql.py) independently reconstructs
+the permitted operations, binding order, read columns, write columns and
+required equality filters. A list may scan and sort by key. A change
+requires key and version together. The document is absent from the
+update list. Both logs are insert-only. Source declarations cannot
+include SQL or change the filters. The CLI exposes the ten statements,
+their access sets, schema, layout identity and operation revision.
 
 ### Attempts and logical requests
 

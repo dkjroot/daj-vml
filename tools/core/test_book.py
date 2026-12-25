@@ -166,8 +166,10 @@ class BookTests(unittest.TestCase):
             desk = Desk(self.path, self.code, workers)
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("CREATE TRIGGER deny BEFORE INSERT ON actions BEGIN SELECT RAISE(ABORT,'stop'); END")
-            with self.assertRaises(sqlite3.IntegrityError):
+            # Preparing a trigger would introduce authority beyond the declared statement.
+            with self.assertRaises(sqlite3.DatabaseError) as blocked:
                 desk.apply("place", "a"*16, self.sample)
+            self.assertEqual(blocked.exception.sqlite_errorcode, sqlite3.SQLITE_AUTH)
             self.assertEqual(self.counts(), (0, 0, 0))
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("DROP TRIGGER deny")

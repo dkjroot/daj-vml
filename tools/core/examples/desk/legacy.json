@@ -1,0 +1,8 @@
+{
+  "pin": "c688e1e0b5daf443354cc9d1824b61da98c33dfd11876c4705a8e45938cf1cf7",
+  "tables": {
+    "orders": "03a12f6369b4dcf24cd2c76097e4d71897d11acb40a2100a6708aa5ae2f7f1c9",
+    "actions": "eba4a22ca761a674f2d7459ed608c5dd2db5bcd553cc87dc6dca201e9958d6c6",
+    "order_events": "8f0feb73699a549a204d2a509e2c3420b0eb1d8407c954a7561c2cd069c7b85f"
+  }
+}

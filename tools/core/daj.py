@@ -81,6 +81,9 @@ def main(argv=None):
     domain.add_argument("--inputs", type=Path)
     domain.add_argument("--body", type=Path)
     domain.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
+    storage = sub.add_parser("persist", help="prove a versioned mapping and inspect generated SQLite access")
+    storage.add_argument("path", type=Path)
+    storage.add_argument("--catalogue", type=Path, required=True)
     mixed = sub.add_parser("one-wasm", help="compile a verified mixed entry with a bounded arena")
     mixed.add_argument("path", type=Path)
     mixed.add_argument("name")
@@ -166,6 +169,9 @@ def main(argv=None):
                 return 2
         if args.command in {"domain", "one"}:
             from domain_library import command
+            return command(args)
+        if args.command == "persist":
+            from persistence import command
             return command(args)
         if args.command == "one-wasm":
             from one_wasm import command
@@ -267,6 +273,8 @@ def main(argv=None):
         return 0
     except Diagnostic as exc:
         issue = dict(code=exc.code, line=exc.at.line, column=exc.at.column, message=exc.message)
+        if hasattr(exc, "hint"):
+            issue["hint"] = exc.hint
         if hasattr(exc, "before"):
             issue["before"] = exc.before
         if hasattr(exc, "witness"):

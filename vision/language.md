@@ -1568,6 +1568,15 @@ In the [reference implementation](core.md#single-store-transactions),
 provider. The interpreter owns the handle. The interfaces below also
 describe the obligations of future user-defined providers.
 
+A [`persist` declaration](core.md#declarative-persistence) maps a
+transactional model to durable records. Its first implementation covers
+one versioned row, an immutable document, request receipts and an audit
+log. The mapping states the physical names and their roles. The approved
+contract must imply the rules needed to use those roles safely. In
+particular a field may appear in `changes` because creation sets it,
+yet still be frozen for every subsequent update. The compiler can omit
+that field from the update statement only after proving preservation.
+
 Every `@transactional` module or capability must implement the same
 protocol. The domain defines its concrete state, receipt and closed
 error sets. These are the required interface shapes, with names local

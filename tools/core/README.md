@@ -1555,7 +1555,7 @@ now rechecks seven mixed functions and reuses eleven proofs.
    full counter. [Record](examples/desk/record.daj) applies this check
    to a private copy of the order's stage, version and total. It creates
    the row at version one or advances it once while preserving the price.
-3. The [SQLite adapter](order_store.py) writes the order, original
+3. The [generated SQLite plan](storage_sql.py) writes the order, original
    command and reply, and an audit event. It reads all three back and
    calls [same_words](examples/desk/same_words.daj) before committing.
    It keeps older orders and successful request tokens. The new
@@ -1621,3 +1621,106 @@ inputs and candidate answer. All nine judgements agreed with the
 compiled functions, including a stale update with a correct error and
 an incorrect final stage. The reader used the same alias as the writer,
 with a 1,024 token limit. A second model family remains untested.
+
+### Declarative persistence
+
+The [order desk](#run-the-order-desk) gets its database layout from
+[storage.daj](examples/desk/storage.daj). This is the complete mapping.
+
+~~~text
+persist Book.rows via record(placing, expected) {
+  table orders key id stamp created;
+  column stage = stage;
+  version version = version;
+  frozen total = receipt.total from amount;
+  requests actions;
+  audit order_events;
+}
+~~~
+
+Look at [Book](examples/desk/book.daj) first. In `Book.rows`, the word
+`rows` comes from `model rows`. The SQL table is called `orders`.
+The left of each assignment names a DAJ field. The right names its
+storage. For example, `version version = revision;` keeps the model
+field `version` and stores it in a column called `revision`.
+
+Inspect the plan from the repository root using the [Wasm environment](#run-the-order-desk).
+The command uses an in-memory SQLite database. It prints the six contract
+checks, table definitions, layout identity and access for each statement.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py persist tools\core\examples\desk\storage.daj --catalogue tools\core\examples\desk\book.toml
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py persist tools/core/examples/desk/storage.daj --catalogue tools/core/examples/desk/book.toml
+~~~
+
+Try changing the table and column names in a copy called `my-shop.daj`.
+Use a fresh database. With the environment active, these commands work
+on both systems.
+
+~~~text
+python tools/core/desk.py --storage my-shop.daj --db tools/core/.runs/my-shop.sqlite
+python -m unittest discover -s tools/core -p test_storage.py -v
+~~~
+
+The first command serves the shop until you press Ctrl+C. The second
+checks both layouts, broken contracts and unauthorised operations in
+temporary databases. The regular shop accepts the original database
+layout from milestones 16–18. Opening it adds a layout marker and,
+if needed, an empty audit table. Other schema changes need a migration.
+Changing a declaration doesn't rename or copy your existing data.
+
+When you pack an order, the update must select by ID and expected
+version. It writes only the stage and version. The [compiler](persistence.py)
+checks that [record's contract](examples/desk/record.spec.daj) implies
+preservation of the agreed total. Even a correct body can't compensate
+for removing that promise. The entire receipt stays out of the update.
+The [runtime](storage_runtime.py) binds the row, checks the statement
+sequence and requires all three readbacks. The [shop](order_store.py)
+still supplies the business inputs. See the [trust boundary](../../vision/platform.md#the-order-desk-boundary)
+for what the proofs and SQLite checks cover.
+
+### Persistence trials
+
+With the local model listening on port 8011, use a fresh name for
+each run. Add `--replay` to recheck recorded answers offline. Use
+`--edition 1` for the [original reference](storage_card.md) or the
+default edition 2 for the [additional examples](storage_guide.md).
+
+~~~text
+python tools/core/storage_lab.py my-readings --reader
+python tools/core/storage_lab.py my-mappings
+~~~
+
+Each writer saw the rules, types, atomic contract and requested
+physical layout. Each task had a fresh context with temperature zero,
+up to 2,048 output tokens per attempt and one possible repair. A pass
+required compilation, SQLite authorisation and a temporary shop run
+through creation, packing, reopening, replay and a stale change.
+Separate queries inspected the physical row and log counts.
+
+| Task | Original reference | With clarifications |
+|---|---|---|
+| Write the shop mapping | Both attempts failed | First attempt |
+| Use renamed tables and columns | Both attempts failed | Second attempt |
+| Repair an invalid draft | First attempt | First attempt |
+| Writer output tokens, including failures | 1,667 | 1,306 |
+| Independent yes/no decisions matching the checker | 9 of 10 | 8 of 10 |
+
+The first writer confused the model field with the row type and the
+physical table. An unrelated shelf example clarified which name to use.
+With that example the remaining repair involved the version field.
+
+The reader used separate requests capped at 1,024 output tokens,
+without answer keys. The table counts decisions only. Some correct
+decisions had faulty reasons. The second reader accepted a missing
+version designation and rejected a correct update that omitted the
+frozen receipt. Keep the compiler checks as the acceptance test. Both
+editions used the same local alias of unknown revision, one development
+run each. This sample cannot establish a general improvement.

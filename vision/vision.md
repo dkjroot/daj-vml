@@ -451,11 +451,28 @@ receipt, request and audit event against the planned values before
 committing all three. Independent writers, abrupt process exit and
 lost HTTP replies exercise the parts that still depend on the host.
 
-The next step towards a smaller trusted host is to make the mapping
-between a DAJ capability and stored records explicit and reusable.
-The compiler should be able to derive the read and write set and check
-the adapter against it. Keep separate evidence for the DAJ transition,
-the bytes actually stored and recovery after a lost reply.
+### Milestone 19 — Declarative persistence
+
+The [order desk mapping](../tools/core/examples/desk/storage.daj)
+connects a capability, an atomic contract and a physical layout. The
+compiler proves the contract is strong enough for that layout, derives
+the SQLite operations and checks their permissions. A maintainer can
+inspect the [generated plan](../tools/core/README.md#declarative-persistence)
+without opening a customer's database.
+
+The desk can now use a new database with different table and column
+names by changing just the declaration. The same checks run for both
+layouts. Reopening an existing database requires its pinned layout.
+A change of names alone cannot authorise a migration.
+
+This first profile handles one versioned record with an immutable
+document, a request ledger and an audit log. The compiler checks that
+even a different implementation satisfying the same published contract
+would have to respect the storage rules. The generated statements and
+transaction protocol still depend on the [trusted runtime](platform.md#the-order-desk-boundary).
+The next useful challenge is an operation spanning related records,
+such as reserving stock while accepting an order. That needs explicit
+key selection, a combined frame and a single decision across all rows.
 
 ### Long-term goal — DAJ builds DAJ
 
