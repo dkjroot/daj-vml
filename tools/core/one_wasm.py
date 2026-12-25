@@ -16,9 +16,13 @@ from tree import Diagnostic
 
 
 class Image:
-    def __init__(self, library, name):
+    def __init__(self, library, name, *, grant=None):
         self.library = library
         self.fn = library.functions[name]
+        fn = self.fn
+        require(fn, (not fn.loan and grant is None) or
+                (fn.loan and fn.atomic and type_name(fn.loan[1]) == grant),
+                "Wasm loans require a matching transactional grant", "CAPABILITY")
         emitter = Emitter(library, name)
         self.tags = emitter.tags
         self.binary = bytes(wasmtime.wat2wasm(emitter.module()))
@@ -53,6 +57,10 @@ class Image:
                 result = memory.get(fn.kind.split("!")[0], raw)
                 if "!" in fn.kind:
                     result = {"ok": result}
+            if fn.loan and not tag:
+                guard.state = memory.get(fn.loan[1], args[0])
+            # On checked failure discard the complete staged copy, including
+            # valid writes made before a later failing try.
             guard.finish(fn, inputs, result)
             return result, guard.state
         except (wasmtime.Trap, wasmtime.WasmtimeError, IndexError, struct.error) as exc:
@@ -83,6 +91,9 @@ class Arena:
         return struct.unpack(f"<{count}q", self.memory.read(self.store, pointer, pointer + count * 8))
 
     def put(self, t, value):
+        if t.startswith("&"):
+            (table, row), = self.types[type_name(t)].fields
+            return self.words([self.put(row, item) for item in value[table]])
         if t.startswith("["):
             return self.words([self.put(element(t), x) for x in value])
         if t == "bool":
@@ -95,6 +106,10 @@ class Arena:
         return self.words([self.put(kind, value[k]) for k, kind in domain.fields])
 
     def get(self, t, raw):
+        if t.startswith("&"):
+            domain = self.types[type_name(t)]
+            (table, row), = domain.fields
+            return {table: [self.get(row, item) for item in self.load(raw, domain.size)]}
         if t.startswith("["):
             return [self.get(element(t), x) for x in self.load(raw, self.length)]
         if t == "bool":

@@ -72,10 +72,10 @@ def shutdown(plan, interrupt):
 
 def command(args):
     if args.command == "worker-demo":
-        plan = compile_scope(read(SOURCE), Catalogue.load(SHOP))
+        plan = compile_scope(read(SOURCE), Catalogue.load(SHOP), wasm=args.wasm)
         report = dict(drain=shutdown(plan, False), interrupt=shutdown(plan, True))
     else:
-        plan = compile_scope(read(args.path), Catalogue.load(args.library))
+        plan = compile_scope(read(args.path), Catalogue.load(args.library), wasm=args.wasm)
         report = plan.describe()
         if args.inputs:
             report.update(batch(plan, json.loads(read(args.inputs), object_pairs_hook=distinct)))

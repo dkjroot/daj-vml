@@ -29,7 +29,10 @@ CHILD = """
 import os, sys
 from transaction import Store
 from transaction_lab import Catalogue, MANIFEST, example
-db = Store(Catalogue.load(MANIFEST), 'Docs', example()['db'], path=sys.argv[1])
+from transaction_lab import images
+lib = Catalogue.load(MANIFEST)
+db = Store(lib, 'Docs', example()['db'], path=sys.argv[1],
+           compiled=images(lib) if len(sys.argv) == 4 else None)
 args = dict(request=1, id=1, title=9, seen=7)
 handle = db.begin('rename_once', 'alice', args)
 db.stage(handle)

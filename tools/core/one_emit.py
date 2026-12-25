@@ -56,8 +56,8 @@ class Emitter:
             if k in self.names:
                 return
             fn = lib.functions[k]
-            if lib.records[k]["replacement"] or fn.loan or fn.pre:
-                unsupported(fn, "deprecated entries, loans or preconditions")
+            if lib.records[k]["replacement"] or fn.pre:
+                unsupported(fn, "deprecated entries or preconditions")
             self.names.append(k)
             for _, t in fn.params:
                 supported(fn, t)
@@ -86,6 +86,14 @@ class Emitter:
     def temp(self):
         self.count += 1
         return f"$t{self.count-1}"
+
+    def cell(self, e, env):
+        key, kind = self.fn.loan
+        domain = self.lib.types[type_name(kind)]
+        (_, record), = domain.fields
+        position = list(dict(self.lib.types[record].fields)).index(e.value)
+        row = address(env[key], self.expr(e.args[0], env)) + " i64.load"
+        return address(row, f"i64.const {position}")
 
     def expr(self, e, env, rule=False):
         op, v, args = e.op, e.value, e.args
@@ -119,6 +127,10 @@ class Emitter:
             return f"{read(0)} i32.wrap_i64 if (result i64) {yes} else {no} end"
         if rule:
             unsupported(e, f"mathematical validation operator {op}")
+        if op == "loan":
+            return env[v]
+        if op == "cell":
+            return self.cell(e, env) + " i64.load"
         if op in {"+", "-", "*", "/", "%"}:
             suffix = "_s" if e.kind == "i32" else "_u"
             ins = {"+": "add", "-": "sub", "*": "mul", "/": "div" + suffix, "%": "rem" + suffix}[op]
@@ -127,6 +139,10 @@ class Emitter:
             scope = env.copy()
             code = []
             for step in args[:-1]:
+                if step.op == "write":
+                    target, rhs = step.args
+                    code.append(f"{self.cell(target, scope)} {self.expr(rhs, scope)} i64.store")
+                    continue
                 if step.op != "let":
                     unsupported(step, step.op)
                 slot = self.temp()

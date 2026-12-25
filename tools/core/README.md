@@ -1340,3 +1340,28 @@ This compiler supports the checked record and generator subset. It rejects
 unsupported constructs such as options, arbitrary mathematical validation
 arithmetic and explicit loops. The older pure compiler remains available
 for sorting and other array algorithms with its original slot layout.
+
+### Compiled transactions and workers
+
+In the same Wasm environment on Windows or Linux, try both interruption
+points and a full queue with blocked replies.
+
+~~~text
+python tools/core/daj.py interrupted-rename --wasm --at before_commit
+python tools/core/daj.py interrupted-rename --wasm --at after_commit
+python tools/core/daj.py worker-demo --wasm
+~~~
+
+Only the host can grant the named transactional model to an atomic entry.
+Its private Wasm memory receives a copy of the table. The module has no
+SQLite handle, I/O imports, receipt table or commit authority. On success
+the host rechecks the proposed rows, permitted changes and postconditions.
+A checked error discards staged rows. A trap rolls back the attempt. A
+lost commit reply still requires resolution through the provider.
+SQLite owns the durable decision, audit and retry records.
+
+Use `tasks ... --wasm` for bounded handlers. The host owns queues, close
+events and joins. Each job gets a fresh instance. Checked jobs can observe
+interruption on entry and after computation, before handing off the reply.
+Guaranteed work already running finishes. The host treats a trap as a
+scope failure. Resource bounds and thread scheduling remain host obligations.

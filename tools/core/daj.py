@@ -66,8 +66,10 @@ def main(argv=None):
     tasks.add_argument("path", type=Path)
     tasks.add_argument("--library", type=Path, required=True)
     tasks.add_argument("--inputs", type=Path)
-    sub.add_parser("worker-demo", help="drain and interrupt a full shop queue with blocked replies")
+    worker = sub.add_parser("worker-demo", help="drain and interrupt a full shop queue with blocked replies")
     tx = sub.add_parser("interrupted-rename", help="reopen a temporary transaction store and retry a rename")
+    for item in (worker, tasks, tx):
+        item.add_argument("--wasm", action="store_true", help="run verified handlers in fresh Wasm instances")
     tx.add_argument("--at", choices=("before_commit", "after_commit"), default="after_commit")
     domain = sub.add_parser("one", aliases=["domain"], help="verify a One Core catalogue and optionally run it")
     domain.add_argument("path", type=Path)
@@ -157,7 +159,7 @@ def main(argv=None):
             from spec_logic import Inconclusive
             from transaction_lab import demo
             try:
-                return demo(args.at)
+                return demo(args.at, wasm=args.wasm)
             except (sqlite3.Error, Inconclusive, z3.Z3Exception) as exc:
                 print(f"Transaction demonstration incomplete ({type(exc).__name__}).", file=sys.stderr)
                 return 2

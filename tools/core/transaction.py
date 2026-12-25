@@ -44,8 +44,9 @@ SCHEMA = (
 class Store:
     """One connection per client. Overlapping attempts use snapshot validation."""
 
-    def __init__(self, library, capability, initial=None, *, path=":memory:"):
+    def __init__(self, library, capability, initial=None, *, path=":memory:", compiled=None):
         self.library = library
+        self.compiled = compiled
         self.capability = capability
         self.live = {}
         model = library.types.get(capability)
@@ -168,10 +169,16 @@ class Store:
     def stage(self, handle):
         attempt = self._pending(handle)
         require(attempt.fn, attempt.staged is None, "already staged", "HANDLE")
-        machine = Machine(self.library.types, self.library.functions)
         try:
-            attempt.answer = machine.run(attempt.fn, attempt.inputs)
-            attempt.staged = machine.state
+            if self.compiled is not None:
+                image = self.compiled[attempt.fn.name]
+                require(attempt.fn, image.library is self.library and image.fn is attempt.fn,
+                        "wrong compiled operation or library", "PIN")
+                attempt.answer, attempt.staged = image.invoke(attempt.inputs)
+            else:
+                machine = Machine(self.library.types, self.library.functions)
+                attempt.answer = machine.run(attempt.fn, attempt.inputs)
+                attempt.staged = machine.state
         except BaseException as fault:
             cleanup = self.rollback(handle)
             if cleanup["status"] == "cleanup_unknown":

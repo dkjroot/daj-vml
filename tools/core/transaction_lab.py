@@ -36,17 +36,17 @@ def example():
     return json.loads(read(MANIFEST.parent.parent / "documents" / "rename.json"))
 
 
-def interrupted(lib, point):
+def interrupted(lib, point, *, compiled=None):
     """A real close and reopen at the simulated loss of the client."""
     args = example()
     initial = args.pop("db")
     args["request"] = 101
     with TemporaryDirectory() as folder:
         path = Path(folder) / "store.sqlite"
-        with Store(lib, "Docs", initial, path=path) as store:
+        with Store(lib, "Docs", initial, path=path, compiled=compiled) as store:
             first = store.invoke("rename_once", "alice", args, interrupt=point)
             at_loss = store.snapshot()
-        with Store(lib, "Docs", path=path) as store:
+        with Store(lib, "Docs", path=path, compiled=compiled) as store:
             tx = first["tx"]
             observed = store.resolve(tx)
             store.recover()
@@ -61,7 +61,7 @@ def interrupted(lib, point):
                         replay=repeated, final=store.snapshot())
 
 
-def check_transactions(lib):
+def check_transactions(lib, *, compiled=None):
     count = 0
     high = 2**32 - 1
     for op, i, version, seen, point in product(
@@ -84,7 +84,7 @@ def check_transactions(lib):
                 rows[i]["title"] = 9
             else:
                 rows[i]["body"] = 0
-        with Store(lib, "Docs", initial) as store:
+        with Store(lib, "Docs", initial, compiled=compiled) as store:
             first = store.invoke(op, "alice", args, interrupt=point)
             decision = store.resolve(first["tx"])
             lost = point in {"before_commit", "after_commit"}
@@ -116,7 +116,7 @@ def check_transactions(lib):
                 raise AssertionError("wrong audit record")
         count += 1
     for point in ("before_commit", "after_commit"):
-        report = interrupted(lib, point)
+        report = interrupted(lib, point, compiled=compiled)
         if (report["replay"]["result"] != {"ok": 8} or not report["replay"]["replayed"]
                 or report["final"]["state"]["docs"][1] != dict(title=12, body=420, version=9)
                 or len(report["final"]["audit"]) != 2):
@@ -125,7 +125,12 @@ def check_transactions(lib):
     return count
 
 
-def demo(point):
+def images(lib):
+    from one_wasm import Image
+    return {k: Image(lib, k, grant="Docs") for k, fn in lib.functions.items() if fn.atomic}
+
+
+def demo(point, *, wasm=False):
     lib = Catalogue.load(MANIFEST)
-    print(json.dumps(interrupted(lib, point), indent=2))
+    print(json.dumps(interrupted(lib, point, compiled=images(lib) if wasm else None), indent=2))
     return 0

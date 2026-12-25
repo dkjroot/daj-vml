@@ -72,6 +72,7 @@ class Handler:
     bound: int
     types: MappingProxyType
     functions: MappingProxyType
+    image: object = None
 
     def prepare(self, value):
         owned = deepcopy(value)
@@ -80,7 +81,16 @@ class Handler:
 
     def run(self, value, cancel):
         fn = self.functions[self.name]
-        result = WorkerMachine(self, cancel).run(fn, value)
+        if self.image is None:
+            result = WorkerMachine(self, cancel).run(fn, value)
+        else:
+            # A bounded, import-free call has no external effects. Interrupt
+            # checked jobs at the two boundaries only. Guaranteed work finishes.
+            if "!" in fn.kind and cancel.is_set():
+                raise Cancelled()
+            result = self.image.run(value)
+            if "!" in fn.kind and cancel.is_set():
+                raise Cancelled()
         failed = "!" in fn.kind and "err" in result
         return ("failed" if failed else "completed"), result
 
@@ -113,7 +123,7 @@ class Plan:
             for t in self.tasks])
 
 
-def compile_scope(source, library):
+def compile_scope(source, library, *, wasm=False):
     """The only waiting edges are from the owner to the fixed children."""
     parser = Parser(source, "rust", domain=True)
     functions = MappingProxyType(library.functions.copy())
@@ -161,7 +171,11 @@ def compile_scope(source, library):
             raise Diagnostic("DEPRECATED", site.at, f"Replace {target} with {successor} in task {name}.")
         bound = work_bound(types, functions, target)
         require(site, bound <= 100000, f"{target} exceeds the 100000 evaluation budget", "BOUND")
-        handler = Handler(target, library.records[target]["revision"], bound, types, functions)
+        image = None
+        if wasm:
+            from one_wasm import Image
+            image = Image(library, target)
+        handler = Handler(target, library.records[target]["revision"], bound, types, functions, image)
         if event:
             parser.need("(")
             queue = limit("queue", 1024)

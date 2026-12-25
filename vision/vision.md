@@ -404,9 +404,10 @@ settled Rust-style syntax before freezing the grammar or training on it.
     The quotation uses records, checked returns, wide arithmetic and
     a bounded per-call arena. Core, Wasmtime and Chromium share 259
     differential cases. The older pure backend retains fixed slots.
-14. **Verified effects on Wasm.** Specify the host grant and failure
-    boundaries. Run the interrupted rename and busy-shop shutdown through
-    compiled code. Repeat the recovery, isolation and accounting tests.
+14. **[Verified effects on Wasm](../tools/core/README.md#compiled-transactions-and-workers).**
+    Compiled transitions receive private snapshots. The host retains
+    publication and scheduling authority. Recovery, isolation and job
+    accounting tests cover interrupted rename and busy-shop shutdown.
 15. **Practical GPU computing.** Add browser WebGPU and measure a useful
     workload such as image processing, including transfer costs. Require
     proofs for rearranged reductions and explicit floating-point contracts.
