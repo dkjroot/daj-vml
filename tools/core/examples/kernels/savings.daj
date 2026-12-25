@@ -1,0 +1,7 @@
+kernel savings[n](gross: [n]u32, net: [n]u32) -> out: [n]u32
+  each i in 0..n
+  post all j < n: net[j] <= gross[j] => out[j] == gross[j] - net[j]
+  post all j < n: net[j] > gross[j] => out[j] == 0
+{
+  out[i] = if gross[i] >= net[i] { gross[i] - net[i] } else { 0 };
+}

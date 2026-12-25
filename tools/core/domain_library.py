@@ -255,13 +255,17 @@ class Catalogue:
                                 for k, r in self.records.items()})
 
     @staticmethod
-    def sources(path, *, base=False):
+    def sources(path, *, ancestors=()):
+        path = path.resolve()
+        if path in ancestors or len(ancestors) >= 32:
+            raise Diagnostic("CYCLE", At(1, 1), "repeated or excessively deep catalogue base")
         data = tomllib.loads(read(path))
-        parent = data.pop("base", None) if not base else None
+        parent = data.pop("base", None)
         if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
                 or not isinstance(data["component"], list)):
             raise ValueError("expected types, review and component entries")
-        types, sources, reviews = Catalogue.sources(path.parent / parent, base=True) if parent else ("", {}, {})
+        types, sources, reviews = (Catalogue.sources(path.parent / parent, ancestors=(*ancestors, path))
+                                   if parent else ("", {}, {}))
         if reviews.keys() & data["review"].keys():
             raise ValueError("local decisions cannot override a base review")
         reviews.update(data["review"])
@@ -301,6 +305,9 @@ class Catalogue:
         return result
 
     def find(self, spec):
+        if self.pure or any(row.get("replacement") for row in self.records.values()):
+            from unified import discover
+            return discover(self, spec)
         wanted = Checker(self.types, {}).function(function(spec))
         validate(wanted, self.types, {}, declaration=True)
         return [dict(name=k, **compare(self.types, wanted, fn, self.timeout_ms))
@@ -315,7 +322,9 @@ def command(args):
         from library_io import load
         from unified import discover, index
         pure = load(args.library) if args.library else None
-        prior = Catalogue.load(args.previous, pure=pure) if args.previous else None
+        prior = None
+        for path in args.previous:
+            prior = Catalogue.load(path, pure=pure, previous=prior)
         library = Catalogue.load(args.path, override=override, pure=pure, previous=prior)
         code = 0
         if args.run:

@@ -1,7 +1,8 @@
 # DAJ: vision overview
 
 Status: draft vision, December 2026. The Stage 0 kit, [reference interpreter](../tools/core/README.md),
-[Wasm compiler](core.md#first-wasm-compiler) and [first GPU kernels](core.md#verified-integer-kernels)
+[Wasm compiler](core.md#first-wasm-compiler), [first GPU kernels](core.md#verified-integer-kernels)
+and [local order desk](../tools/core/README.md#run-the-order-desk)
 run today. A production compiler and general verifier remain proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
@@ -412,10 +413,13 @@ settled Rust-style syntax before freezing the grammar or training on it.
     Browser WebGPU runs a verified thumbnail conversion and an exact
     binary32 reduction with a proof of partial-sum bounds. Measurements
     include transfers. General floating-point tolerances remain open.
-16. **A complete DAJ application.** Build the order-management application
-    across UI, server, durable state, workers and GPU visualisation.
-    Evaluate the whole development process, including the cost of changing
-    a requirement and upgrading a dependency.
+16. **[A complete local order application](../tools/core/README.md#run-the-order-desk).**
+    Browser and server share compiled quotation and workflow rules.
+    Scoped workers check line prices and transitions. SQLite persists
+    orders and request receipts. WebGPU plots line savings. The hosts
+    still supply HTTP, DOM, scheduling, storage and drawing. Two local
+    [change trials](../tools/core/README.md#changing-the-shop) measure
+    repairs, proof reuse and the effect of a changed requirement.
 
 ### Long-term goal — DAJ builds DAJ
 

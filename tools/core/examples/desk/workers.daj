@@ -1,0 +1,6 @@
+scope fulfilment(sched: Sched) drain_ms 2000 {
+  @service(shutdown)
+  spawn pricing = checkout(queue: 8, workers: 2, outcomes: 12);
+  @service(shutdown)
+  spawn workflow = advance(queue: 4, workers: 1, outcomes: 4);
+}

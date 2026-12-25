@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order desk · Fold & Field</title>
+<link rel="stylesheet" href="/desk.css">
+<script defer src="/order_wasm.js"></script>
+<script defer src="/gpu_web.js"></script>
+<script defer src="/desk.js"></script>
+</head>
+<body>
+<header><div class="wrap mast">
+  <div class="brand"><svg viewBox="0 0 52 42" width="44" aria-hidden="true">
+    <path fill="#ef5c39" d="M1 5l24 7 8 22zM26 14L50 1 34 34z"/>
+    <path fill="#172e36" d="M18 21l12 12-16 7zM32 10l6-7 8-1z"/>
+  </svg>Fold <em>&amp;</em> Field</div>
+  <span class="divider">Wholesale stationery</span>
+  <span id="connection">Starting desk…</span>
+</div></header>
+<main class="wrap">
+  <div class="heading"><h1>Order desk</h1><span id="today"></span></div>
+  <form id="builder">
+    <section class="paper">
+      <div class="row"><h2>New order</h2><button type="button" class="link" id="reset">Clear lines</button></div>
+      <label class="ref">Reference <span>Optional</span>
+        <input id="reference" maxlength="60" placeholder="Customer or purchase order number" autocomplete="off">
+      </label>
+      <div id="picker"><h3>Choose a product to start</h3><div id="products"></div></div>
+      <div id="titles" class="grid titles"><span>Product</span><span>Qty</span><span>Disc. %</span><span>Amount</span></div>
+      <div id="lines"></div>
+      <button type="button" id="add">＋ Add product</button>
+    </section>
+    <aside>
+      <div class="row"><h2>Quotation</h2><span id="units"></span></div>
+      <svg class="parcel" viewBox="0 0 310 121" aria-hidden="true">
+        <g stroke="#83afa8" stroke-width="1.3" fill="none" stroke-linejoin="round">
+          <path stroke-dasharray="4 5" d="M0 60Q58 0 71 56T22 63Q24 23 109 45M209 74Q254 12 311 56"/>
+          <path d="M97 32L147 8 213 28 161 55Z" fill="#9ed3bf"/>
+          <path d="M97 32L161 55 161 110 97 85Z" fill="#42686a"/>
+          <path d="M161 55L213 28 213 82 161 110Z" fill="#25484d"/>
+          <path d="M122 42L174 16 186 20 134 46 134 70 128 63 122 65Z" stroke="#ff9165" fill="#ff9165"/>
+          <path d="M178 59L201 47V66L178 78Z" fill="#f4f3ec"/>
+          <path d="M183 63l12-6m-12 10 9-5" stroke="#19363d"/>
+        </g>
+      </svg>
+      <canvas id="chart" height="92" width="650" role="img" aria-label="Line amounts with savings"></canvas>
+      <div class="row legend"><span>Net amount</span><span>Savings</span><small id="engine"></small></div>
+      <dl>
+        <div><dt>Subtotal</dt><dd id="gross">—</dd></div>
+        <div><dt>Discount</dt><dd id="saved">—</dd></div>
+        <div class="grand"><dt>Order total</dt><dd id="total">—</dd></div>
+      </dl>
+      <button id="place" disabled>Place order <span>→</span></button>
+      <div id="hint" role="status">Preparing the catalogue…</div>
+    </aside>
+  </form>
+  <section id="book">
+    <div class="row"><h2>Order book <span id="count"></span></h2>
+      <div class="row tools">
+        <select id="filter" aria-label="Filter orders"><option value="all">All orders</option>
+          <option>Received</option><option>Packed</option><option>Dispatched</option><option>Cancelled</option>
+        </select><button class="link" id="refresh">Refresh</button>
+      </div>
+    </div>
+    <div id="notice" role="status"></div>
+    <div id="orders"></div>
+  </section>
+  <footer>Fold &amp; Field <span>Local order book · GBP</span></footer>
+</main>
+<template id="line">
+  <div class="grid line">
+    <div class="product"><select></select><small></small></div>
+    <label><span>Qty</span><input type="number" min="1" max="4294967295" required></label>
+    <label><span>Disc. %</span><input type="number" min="0" max="100" required></label>
+    <strong>—</strong>
+    <button type="button" class="link remove">×</button>
+  </div>
+</template>
+</body></html>

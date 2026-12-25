@@ -1,0 +1,11 @@
+fn advance(stage: Stage, cancel: bool) -> r: Stage ! Closed
+  post r is err(closed) == (u8(stage) >= 2)
+  post r is ok(v) => (cancel => u8(v) == 3)
+  post r is ok(v) => (not cancel => u8(v) == u8(stage) + 1)
+{
+  if u8(stage) >= 2 {
+    err(closed)
+  } else {
+    if cancel { ok(Stage(3)) } else { ok(Stage(u8(stage) + 1)) }
+  }
+}

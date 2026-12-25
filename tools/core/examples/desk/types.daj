@@ -1,0 +1,2 @@
+type Stage = u8 valid it <= 3
+type Closed = closed

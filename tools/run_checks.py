@@ -64,6 +64,8 @@ def main() -> int:
         checks.append(("integer kernel verifier", [sys.executable, "-m", "unittest", "-q", "test_kernel"],
                        TOOLS / "core"))
     if options.with_gpu:
+        checks.append(("order desk", [sys.executable, "-m", "unittest", "-q", "test_desk"],
+                       TOOLS / "core"))
         checks.append(("browser WebGPU and reductions", [sys.executable, "-m", "unittest", "-q", "test_reduce"],
                        TOOLS / "core"))
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],

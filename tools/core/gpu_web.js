@@ -23,10 +23,12 @@ async function gpuExecutor(shaders, shadersConfig, hardware = true) {
     const {limit, divisor, width} = shadersConfig;
     const reduction = key === "light";
     const count = channels[0].length;
-    if (!Object.hasOwn(plans, key) || channels.length !== (key === "luma" ? 3 : 1) ||
+    const sizes = {luma: 3, light: 1, savings: 2};
+    const max = key === "savings" ? 4294967295 : 255;
+    if (!Object.hasOwn(plans, key) || channels.length !== sizes[key] ||
         count > limit || channels.some(xs => xs.length !== count ||
-          !Array.from(xs).every(n => Number.isInteger(n) && n >= 0 && n <= 255))) {
-      throw Error("Invalid byte planes");
+          !Array.from(xs).every(n => Number.isInteger(n) && n >= 0 && n <= max))) {
+      throw Error("Invalid input planes");
     }
     if (count === 0) return {values: reduction ? [0] : [], ms: 0, bytes: 0};
     const start = performance.now();

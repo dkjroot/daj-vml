@@ -72,7 +72,7 @@ def admit(lib, previous):
             require(fn, match["status"] != "open", f"unresolved overlap between {name} and {other}", "UNKNOWN")
             if match["status"] != "compatible":
                 continue
-            if not previous or name not in previous.functions and other in previous.functions:
+            if not previous or (name not in previous.functions and other in previous.functions):
                 raise Diagnostic("REUSE", fn.at, f"{other} already meets {name}. Use the existing operation.")
             reverse = assess(lib, candidate, fn)
             require(fn, reverse["status"] == "incompatible", f"keep one definition of {name} and {other}",
@@ -120,7 +120,10 @@ def discover(lib, spec):
     except Diagnostic:
         if not lib.pure:
             raise
-        return lib.pure.find(declaration(spec))
+        rows = lib.pure.find(declaration(spec))
+        for row in rows:
+            row["replacement"] = lib.records[row["name"]]["replacement"]
+        return rows
     for_check = []
     for k, fn in lib.functions.items():
         if shape(wanted) != shape(fn):

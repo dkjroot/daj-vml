@@ -1,0 +1,244 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const money = n => (n / 100).toLocaleString("en-GB", {style:"currency", currency:"GBP"});
+const states = ["Received","Packed","Dispatched","Cancelled"];
+const date = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric"});
+const rows = () => Array.from($("lines").children);
+const info = (msg, error=false) => {
+  $("notice").textContent = msg;
+  $("notice").className = error ? "error" : "";
+};
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  node.textContent = text;
+  return node;
+};
+let catalogue, quote, gpu, workflow, orders = [], preview, draftID, busy = false, revision = 0;
+const number = n => "#" + String(n).padStart(4,"0");
+
+async function request(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const reason = await response.json().catch(() => ({}));
+    throw Error(reason.error || "The order desk is unavailable.");
+  }
+  return response.json();
+}
+
+function draw(net, discounts, engine) {
+  const canvas = $("chart");
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1,...net.map((v,i) => v+discounts[i]));
+  const stride = h / Math.max(3,net.length);
+  for (let i=0; i<net.length; i++) {
+    const y = i*stride, height = stride*.72;
+    ctx.fillStyle = "#304e53";
+    ctx.fillRect(0,y,w,height);
+    ctx.fillStyle = "#99d9c2";
+    const width = net[i]/max*w;
+    ctx.fillRect(0,y,width,height);
+    ctx.fillStyle = "#ff9165";
+    ctx.fillRect(width,y,discounts[i]/max*w,height);
+  }
+  $("engine").textContent = engine;
+}
+
+async function chart(quotes, token) {
+  const net = quotes.map(x => x.total), gross = quotes.map(x => x.gross);
+  const expected = gross.map((n,i) => n-net[i]);
+  if (gpu && net.length) {
+    try {
+      const result = await gpu.dispatch("savings", [gross,net]);
+      if (token !== revision) return;
+      if (result.values.length !== net.length || result.values.some((v,i)=>v!==expected[i]))
+        throw Error("Graph mismatch");
+      draw(net, result.values, "WebGPU");
+      return;
+    } catch {
+      if (token !== revision) return;
+      gpu.close();
+      gpu = null;
+    }
+  }
+  draw(net, expected, net.length ? "CPU chart" : "");
+}
+
+function add(item={sku:105, quantity:1, discount:0}) {
+  const row = $("line").content.firstElementChild.cloneNode(true);
+  const select = row.querySelector("select");
+  for (const [id,name] of catalogue.products) select.add(new Option(name,id));
+  select.value = item.sku;
+  const [qty, discount] = row.querySelectorAll("input");
+  qty.value = item.quantity;
+  discount.value = item.discount;
+  row.querySelector("button").onclick = () => { row.remove(); calculate(); };
+  $("lines").append(row);
+  return select;
+}
+
+function calculate() {
+  const token = ++revision;
+  preview = null;
+  draftID = crypto.randomUUID();
+  $("place").disabled = true;
+  $("add").disabled = rows().length >= catalogue.limit;
+  $("reset").disabled = !rows().length;
+  $("gross").textContent = $("saved").textContent = $("total").textContent = "—";
+  $("units").textContent = "";
+  draw([],[],"");
+  const lines = [], items = [];
+  rows().forEach((row, i) => {
+    const [select,qty,discount,remove] = row.querySelectorAll("select,input,button");
+    [select,qty,discount,remove].forEach((node,j) =>
+      node.setAttribute("aria-label", ["Product","Quantity","Discount percent","Remove line"][j]+" "+(i+1)));
+    const [sku,,unit] = catalogue.products[select.selectedIndex] || [];
+    row.querySelector("small").textContent = sku ? sku+" · "+money(unit)+" each" : "Unavailable";
+    row.querySelector("strong").textContent = "—";
+    const values = {quantity:qty.valueAsNumber, discount:discount.valueAsNumber};
+    items.push({sku,...values});
+    lines.push({unit,...values});
+  });
+  const hint = $("hint");
+  if (!lines.length) { hint.textContent = "Add a product to start."; return; }
+  if (!$("builder").checkValidity()) { hint.textContent = "Check the quantities and discounts."; return; }
+  let answer;
+  try { answer = quote(lines); }
+  catch { hint.textContent = "Check each line before continuing."; return; }
+  if (answer.err) { hint.textContent = "Amount too large. Reduce the quantity."; return; }
+  const gross = answer.ok.reduce((sum,q) => sum+q.gross,0);
+  const total = answer.ok.reduce((sum,q) => sum+q.total,0);
+  rows().forEach((row,i) => row.querySelector("strong").textContent = money(answer.ok[i].total));
+  const units = lines.reduce((sum,line)=>sum+line.quantity,0);
+  $("units").textContent = units + (units===1 ? " item" : " items");
+  $("gross").textContent = money(gross);
+  $("saved").textContent = money(gross-total);
+  $("total").textContent = money(total);
+  chart(answer.ok,token);
+  preview = {items,expected:answer.ok,reference:$("reference").value,snapshot:catalogue.snapshot};
+  hint.textContent = "Prices checked again when you place the order.";
+  $("place").disabled = busy;
+}
+
+function fill(lines, ref="") {
+  $("reference").value = ref;
+  $("lines").replaceChildren();
+  lines.forEach(add);
+  calculate();
+}
+
+function transition(stage, cancel) {
+  const {run,error} = new WebAssembly.Instance(workflow).exports;
+  const next = Number(run(BigInt(stage),BigInt(cancel)));
+  if (error.value && catalogue.tags[error.value] !== "closed") throw Error("Unknown transition");
+  return error.value ? null : next;
+}
+
+function render() {
+  $("orders").replaceChildren();
+  const filter = $("filter").value;
+  const visible = orders.filter(o => filter==="all" || filter===states[o.stage]);
+  $("count").textContent = visible.length;
+  if (!visible.length) {
+    $("orders").append(el("div", orders.length ? "No orders match this filter." :
+      "Placed orders will appear here for packing and dispatch.", "empty"));
+  }
+  visible.forEach(o => {
+    const entry = document.createElement("details"), summary = document.createElement("summary");
+    const detail = el("div","","detail"), actions = el("div","","row actions");
+    summary.append(el("span",number(o.id)), el("span",o.reference||"Counter sale"),
+      el("span",date.format(new Date(o.created.replace(" ","T")+"Z"))),
+      el("span",states[o.stage],"stage s"+o.stage), el("span",money(o.total)));
+    entry.append(summary,detail);
+    for (const line of o.lines) {
+      const pair = el("p","","row");
+      pair.append(el("span",line.quantity+" × "+line.name+" · "+line.discount+"% off"),
+        el("strong",money(line.total)));
+      detail.append(pair);
+    }
+    function button(text,fn) {
+      const b = el("button",text);
+      b.onclick = fn;
+      actions.append(b);
+    }
+    button("Copy to draft", () => {
+      if (busy || (rows().length && !confirm("Replace the draft with this order at current prices?"))) return;
+      fill(o.lines,o.reference);
+      $("reference").focus();
+    });
+    const next = cancel => send("change",{id:o.id,version:o.version,cancel},crypto.randomUUID());
+    if (transition(o.stage,true) === 3) {
+      button("Cancel order", () => { if (confirm("Cancel order "+number(o.id)+"?")) next(true); });
+    }
+    const stage = transition(o.stage,false);
+    if (stage !== null) button(stage===1 ? "Mark packed" : "Dispatch", () => next(false));
+    detail.append(actions);
+    $("orders").append(entry);
+  });
+}
+
+async function refresh() {
+  orders = await request("/orders");
+  render();
+}
+
+async function send(action, data, id) {
+  if (busy || !data) return;
+  busy = true;
+  $("builder").inert = true;
+  $("place").disabled = true;
+  info("Saving…");
+  try {
+    const reply = await request("/"+action,{method:"POST", headers:{"Content-Type":"application/json",
+      "X-Request-ID":id},body:JSON.stringify(data)});
+    if (action==="place") fill([]);
+    $("filter").value = "all";
+    await refresh();
+    info("Order "+number(reply.id)+(action==="place" ? " received." : " updated."));
+    const current = orders.findIndex(o=>o.id===reply.id);
+    if (current>=0) $("orders").children[current].open = true;
+  } catch (error) {
+    info(error.message + " Refresh the order book to check the outcome.",true);
+  } finally {
+    busy = false;
+    $("builder").inert = false;
+    $("place").disabled = !preview;
+  }
+}
+
+async function start() {
+  $("today").textContent = date.format(new Date());
+  catalogue = await request("/catalogue");
+  workflow = await WebAssembly.compile(await (await fetch("/workflow.wasm")).arrayBuffer());
+  const bytes = await (await fetch("/quote.wasm")).arrayBuffer();
+  quote = await orderCompiler(bytes,catalogue.tags);
+  await refresh();
+  $("connection").textContent = "Local · DAJ";
+  $("connection").className = "live";
+  $("builder").oninput = calculate;
+  $("builder").onsubmit = e => { e.preventDefault(); send("place", preview, draftID); };
+  $("add").onclick = () => { add().focus(); calculate(); };
+  $("reset").onclick = () => fill([], $("reference").value);
+  for (const [sku,name,unit] of catalogue.products) {
+    const pick = el("button","");
+    pick.type = "button";
+    const caption = el("span",name);
+    caption.append(el("small",money(unit)));
+    pick.append(caption);
+    pick.onclick = () => { add({sku,quantity:1,discount:0}).focus(); calculate(); };
+    $("products").append(pick);
+  }
+  $("filter").onchange = render;
+  $("refresh").onclick = () => { info(""); refresh().catch(e=>info(e.message,true)); };
+  fill([]);
+  try {
+    gpu = await gpuExecutor({savings:catalogue.shader},{limit:catalogue.limit,width:catalogue.width});
+    if (preview) chart(preview.expected,revision);
+  } catch { gpu = null; }
+}
+start().catch(() => {
+  $("hint").textContent = "Unable to start. Check the local server and reload.";
+  $("connection").textContent = "Offline";
+});

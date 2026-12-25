@@ -1,0 +1,11 @@
+base = "../orders/orders.toml"
+types = "types.daj"
+
+[review]
+Stage = { decision = "private", reason = "Workflow states are local to this shop." }
+Closed = { decision = "private", reason = "The meaning of closed depends on the workflow." }
+advance = { decision = "private", reason = "Local packing and cancellation policy.", parts = "One transition, with a shared terminal check." }
+
+[[component]]
+spec = "advance.spec.daj"
+body = "advance.daj"

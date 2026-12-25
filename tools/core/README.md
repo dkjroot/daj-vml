@@ -1,5 +1,9 @@
 # Trying DAJ on a small program
 
+For a working application, try the [order desk](#run-the-order-desk).
+It uses the same compiled quotation and workflow rules in the browser
+and on the server.
+
 The quickest way to see what this does is to run binary search, change
 the input and try it again. Write new code in Rust-style DAJ. We've kept
 the old spelling for replaying the Stage 0 comparison.
@@ -1301,7 +1305,7 @@ new manifest. The checker pins nominal definitions and replays samples
 when reusing identical in-process proofs. A proven improvement with a
 reverse gap retires the old name. Current internal callers must migrate
 in the same change. Client projects can still use their pinned snapshots.
-Supply the predecessor again when rebuilding an upgrade. A fresh manifest
+Repeat `--previous` in oldest-first order to rebuild a chain. A fresh manifest
 without that history rejects overlapping definitions. Pure bundles retain
 their existing patch generator. Mixed upgrades give diagnostics only.
 
@@ -1392,3 +1396,79 @@ dispatches moved 81,924 bytes altogether including expanded byte cells
 and readback. Measurements include buffer creation, upload, queueing,
 execution and readback. They exclude initial compilation, input validation
 and the CPU cross-check. There is no claim of a speedup at this size.
+
+### Run the order desk
+
+Fold & Field is a fictional stationery shop. Start with Python 3.11 or
+later at the repository root. If you've already set up the Wasm tools,
+you only need the last command.
+
+Windows (PowerShell)
+
+~~~powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r tools\core\requirements-wasm.txt
+.venv\Scripts\python.exe tools\core\desk.py
+~~~
+
+Linux
+
+~~~bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tools/core/requirements-wasm.txt
+.venv/bin/python tools/core/desk.py
+~~~
+
+Open [the order desk](http://127.0.0.1:8096/). Pick a notebook, set the
+quantity to two and the discount to 10%. Add a pack of clips. The total
+should be £29.81. Place the order, mark it packed and dispatch it.
+Expand a saved order to copy it into a fresh draft at current prices.
+Cancel a received or packed order to close it. Dispatched and cancelled
+orders are final. Ctrl+C stops the server and joins its workers.
+
+Use `--port 8097` to choose another port or `--db PATH` for a separate
+SQLite file. The default is `tools/core/.runs/orders.sqlite`. Keep it
+private. This single-user local example has no accounts, payment processing
+or remote access controls. Use sample data. Drafts live only in the tab.
+After losing a reply, refresh the order book before making a fresh request.
+An unchanged draft retries with the same request ID until edited or reloaded.
+
+The preview calls DAJ Wasm. The server uses the verified first-match
+search to retrieve prices for up to 32 lines, then checks the whole
+quotation against the preview and the individual worker replies.
+Prices use integer pence. A missing product, invalid input, overflow or
+disagreement prevents the entire order being saved. The visualisation
+uses [savings](examples/kernels/savings.daj) on hardware WebGPU when
+available. It labels the CPU chart when the browser cannot use the GPU
+or a comparison fails. Each horizontal bar follows one line in order.
+
+The [workflow](examples/desk/advance.daj) drives both available buttons
+and allowed server transitions. The host checks the order version and
+commits the change and request receipt together. Python owns HTTP, SQLite,
+worker supervision and the final sum. JavaScript owns the DOM, input
+adapters and drawing. Those hosts and the Wasm and GPU translations are
+tested parts of the trusted base. This example uses real SQLite transactions
+for variable-length orders. The DAJ transactional table model still has
+fixed-size rows.
+
+### Changing the shop
+
+In the active environment on either system run
+`python tools/core/desk_lab.py` for offline controls. Add a fresh run
+name to try the local writer on 8011. Add `--replay` after the same
+name to check saved submissions offline. Both trials use a fresh context
+with the old source and approved new contract, temperature zero and a
+2,048 output token limit per attempt. The model gets at most one repair.
+The examples remain unchanged.
+
+| Change | First attempt on the local alias | What had to be checked |
+|---|---|---|
+| Stop cancellation after packing | 475 output tokens, passed | Incompatible with the old contract. Rebuild all nine mixed functions under the new policy and exercise eight state and action pairs. |
+| Name the weighted product in the discount helper | 1,719 output tokens, passed | Reuse three mixed proofs and recheck six linked bodies. Compare 15 batches of 101 lines against the original Wasm. |
+
+The trial tests individual changes. It excludes initial development,
+evaluation and host programming from the token counts. The pure library
+was already loaded. Automated checks also load the changed workflow into
+the browser and worker, reject a stale implementation and catch a wrong
+rounding bias. Run `python tools/run_checks.py --with-gpu` with the GPU
+test dependencies to include the whole shop and the browser chart.

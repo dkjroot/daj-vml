@@ -51,6 +51,9 @@ class Linked(unittest.TestCase):
         reviews = {k: review for k in sources}
         current = Catalogue("", sources, reviews, previous=previous)
         self.assertEqual(current.records["inc"]["replacement"], "next_value")
+        successor = Catalogue("", sources, reviews, previous=current)
+        self.assertEqual(successor.find(weak)[0]["name"], "next_value")
+        self.assertEqual(successor.records["inc"]["replacement"], "next_value")
         self.assertEqual(discover(current, better.replace("101", "102"))[0]["gap"], "precondition")
         same = weak.replace("inc", "same_inc").replace("x < 100", "x <= 99")
         with self.assertRaisesRegex(Diagnostic, "REUSE"):

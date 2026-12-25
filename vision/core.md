@@ -1094,7 +1094,36 @@ the original lower-bound search. A manifest entry with `proof = "array"`
 must be a closed sized leaf in the pure subset. Verify its source
 against its separate declaration and check the imported interface for
 exact equality. Calls see only that interface. An unsuccessful proof
-blocks registration. This does not yet import arbitrary `.dajlib`
-graphs. Nominal types inside arrays and options participate in revision
+blocks registration. For a linked pure graph, use the
+[unified catalogue](../tools/core/README.md#one-verified-library) instead.
+Nominal types inside arrays and options participate in revision
 pins and the private dependency check. Keep existing unsized store pins
 stable. See the [order trials](../tools/core/README.md#one-core-trials).
+
+### Linked execution and trust boundaries
+
+One Core can link a reverified pure snapshot. A mixed proof may use a
+pure function only when its migrated declaration and the mixed checker's
+interpretation agree exactly. Other entries remain visible for pure
+clients. In-process reuse keys include the checked body, proof profile,
+transitive type identities and dependency revisions. Recheck semantic
+compatibility before admitting upgrades. A new policy that removes a
+previously guaranteed success needs an explicit new contract.
+
+The [mixed emitter](../tools/core/one_emit.py) uses an isolated arena,
+64-bit words and a checked error tag. Verified executable arithmetic
+uses its proved range. Unsupported mathematical predicates fail at build
+time. A host authenticates a transaction grant and copies only its model
+into the instance. SQLite owns commit, rollback and recovery. Workers
+own independent instances. A trap cannot authorise publication. These
+are [tested protocol boundaries](../tools/core/README.md#compiled-transactions-and-workers).
+There is no general compiler-correctness proof.
+
+The [first reduction](../tools/core/examples/kernels/light.daj) has a
+dedicated declaration parser. For a byte vector of at most 4,096 elements,
+the exact rational sum divided by 256 has an integer numerator at most
+1,044,480. Any disjoint partial sum obeys the same bound. The solver
+checks the induction step and the integer laws for regrouping. Under the
+binary32 assumptions in the [GPU notes](../tools/core/README.md#browser-webgpu)
+this gives an exact representable result for every permitted tree. The
+emitter's lane coverage, barriers and the drivers remain trusted.

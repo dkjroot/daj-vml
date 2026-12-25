@@ -86,7 +86,8 @@ def main(argv=None):
     mixed.add_argument("name")
     mixed.add_argument("--out", type=Path)
     mixed.add_argument("--inputs", type=Path)
-    domain.add_argument("--previous", type=Path, help="check upgrade against a prior One Core manifest")
+    domain.add_argument("--previous", type=Path, action="append", default=[],
+                        help="check prior One Core manifests, oldest first")
     mode.add_argument("--index", action="store_true", help="list local interfaces without bodies")
     lint = sub.add_parser("lint", help="check local source or a consumer manifest for verified upgrades")
     lint.add_argument("path", type=Path)
