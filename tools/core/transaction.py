@@ -128,6 +128,8 @@ class Store:
 
     def begin(self, name, caller, arguments):
         fn = self.library.functions[name]
+        if successor := self.library.records[name].get("replacement"):
+            raise Diagnostic("DEPRECATED", fn.at, f"Replace {name} with {successor}.")
         require(fn, fn.atomic and type_name(fn.loan[1]) == self.capability,
                 "operation needs this transactional store", "ATOMIC")
         require(fn, type(caller) is str and caller.strip() and type(arguments) is dict

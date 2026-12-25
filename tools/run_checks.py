@@ -44,6 +44,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("One Core and multi-line orders", [sys.executable, "-m", "unittest", "-q", "test_one"],
                        TOOLS / "core"))
+        checks.append(("unified catalogue", [sys.executable, "-m", "unittest", "-q", "test_unified"],
+                       TOOLS / "core"))
         checks.append(("state and capabilities", [sys.executable, "-m", "unittest", "-q", "test_state"],
                        TOOLS / "core"))
         checks.append(("transactions and restart", [sys.executable, "-m", "unittest", "-q", "test_transaction"],

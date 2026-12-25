@@ -1,0 +1,14 @@
+base = "../quotation/quotation.toml"
+types = "types.daj"
+
+[review]
+first_price = { decision = "private", reason = "Shop-specific unit type.", parts = "Search is shared. Only the guarded projection is new." }
+quote_lines = { decision = "private", reason = "Uses the private Line type.", parts = "The shared line calculation already covers overflow and rounding." }
+
+[[component]]
+spec = "first_price.spec.daj"
+body = "first_price.daj"
+
+[[component]]
+spec = "quote_lines.spec.daj"
+body = "quote_lines.daj"

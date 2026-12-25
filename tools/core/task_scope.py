@@ -9,6 +9,7 @@ from domain_core import require, walk
 from domain_run import Machine
 from parser import Parser
 from task_runtime import Cancelled, Scope
+from tree import Diagnostic
 
 
 class WorkerMachine(Machine):
@@ -156,6 +157,8 @@ def compile_scope(source, library):
         parser.need("=")
         target = parser.name()
         require(site, target in functions, f"no verified handler named {target}", "LINK")
+        if successor := library.records[target].get("replacement"):
+            raise Diagnostic("DEPRECATED", site.at, f"Replace {target} with {successor} in task {name}.")
         bound = work_bound(types, functions, target)
         require(site, bound <= 100000, f"{target} exceeds the 100000 evaluation budget", "BOUND")
         handler = Handler(target, library.records[target]["revision"], bound, types, functions)

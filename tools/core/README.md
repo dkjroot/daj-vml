@@ -1274,3 +1274,45 @@ English, unsupported and missing answers are reported separately.
 Replay returns 1 if any submission has a diagnostic other than English
 or unsupported. Read the coverage counts before interpreting a zero exit.
 It never alters the stored source grades.
+
+### One verified library
+
+From the repository root with the proof environment active on Windows or
+Linux, choose a fresh local bundle filename. These commands keep the
+source, review decisions and private contracts on this machine.
+
+~~~text
+python tools/core/daj.py register tools/core/examples/library.toml --out shop.dajlib
+python tools/core/daj.py one tools/core/examples/orders/linked.toml --library shop.dajlib --index
+python tools/core/daj.py one tools/core/examples/orders/linked.toml --library shop.dajlib --find tools/core/examples/search.spec.daj
+python tools/core/daj.py one tools/core/examples/orders/linked.toml --library shop.dajlib --run first_price --inputs tools/core/examples/orders/prices.json
+~~~
+
+The bundle is reverified on load. A mixed caller can use a pure contract
+only when both front ends agree on its meaning. For instance the mixed
+profile currently lacks the counting predicate used by sort. The index
+marks that entry unavailable for mixed calls. Query either profile by
+contract. A failed precondition gives a counterexample. A timeout leaves
+the comparison open. Discovery checks individual operations. The author
+still chooses how to compose them.
+
+Use `--previous OLD.toml` for an upgrade. Keep the old entries in the
+new manifest. The checker pins nominal definitions and replays samples
+when reusing identical in-process proofs. A proven improvement with a
+reverse gap retires the old name. Current internal callers must migrate
+in the same change. Client projects can still use their pinned snapshots.
+Supply the predecessor again when rebuilding an upgrade. A fresh manifest
+without that history rejects overlapping definitions. Pure bundles retain
+their existing patch generator. Mixed upgrades give diagnostics only.
+
+The local trial `python tools/core/discovery_lab.py NAME` needs a fresh
+name and the loopback model on 8011. Repeat with `--replay` offline.
+The writer saw the available declarations and two required specifications,
+with no helper selection. Each format had two attempts in fresh contexts
+at temperature zero, 4,096 tokens each. The second included the failed
+answer and a diagnostic. Whole functions needed 2,738 output tokens
+including a syntax repair. Body edits needed 5,318 including a repair for
+missed reuse. Both final submissions used lower and quote and kept both
+functions private. A separate uncalibrated reading correctly distinguished
+an insertion point from an exact hit. One paired task on one local alias
+of unknown revision cannot establish a winning edit format.

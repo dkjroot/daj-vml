@@ -394,11 +394,12 @@ settled Rust-style syntax before freezing the grammar or training on it.
     [Local trials](../tools/core/README.md#one-core-trials) exercise generation
     and repair. The GPU subset now supports changing integer element
     types and short-circuit conditions.
-12. **One verified library.** Unify discovery, local admission, review,
-    proof reuse and upgrades across the two catalogues. Include nominal
-    identity, effects and error sets in compatibility checks. Give models
-    a request and a catalogue without preselecting the helpers. Measure
-    discovery and verified multi-file changes with text and structured edits.
+12. **[One verified library](../tools/core/README.md#one-verified-library).**
+    The local linked catalogue combines discovery, admission, review,
+    proof reuse and upgrades. Compatibility includes nominal identity,
+    effects and error sets. A local model discovered the search and pricing
+    helpers in a two-file change after feedback in both edit formats.
+    Automatic composition and mixed-source patch generation remain open.
 13. **Wasm for real programs.** Compile the complete quotation, including
     records, checked returns and wide arithmetic. Replace the fixed slot
     scheme with bounded allocation and compare the interpreter, server

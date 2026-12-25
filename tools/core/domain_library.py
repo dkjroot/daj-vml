@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tomllib
 from typing import NamedTuple
+from types import MappingProxyType
 
 import z3
 
@@ -129,7 +130,10 @@ def compare(types, wanted, candidate, timeout_ms):
 
 
 class Catalogue:
-    def __init__(self, declarations, sources, decisions, *, timeout_ms=5000):
+    def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None):
+        from unified import admit, connect
+        self.pure = pure
+        evidence = {}
         self.types, self.functions, self.records = {}, {}, {}
         self.timeout_ms = timeout_ms
         self.raw = sources
@@ -162,8 +166,11 @@ class Catalogue:
                                             imports=imports, same_representation_and_rule=similar,
                                             revision=digest([revision(t), imports]))
         headers, bodies = {}, {}
+        if pure:
+            connect(self, pure, headers)
         for name, (spec, source) in sources.items():
             node = function(spec)
+            require(node, name not in self.records, f"duplicate entry {name}", "NAME")
             require(node, node.value == name, "name differs from approved declaration", "FIXED")
             headers[name] = Checker(self.types, {}).function(node)
             validate(headers[name], self.types, {}, declaration=True)
@@ -195,20 +202,28 @@ class Catalogue:
             if checker.calls.intersection({*dict(fn.params), fn.result}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
             validate(fn, self.types, {k: headers[k] for k in checker.calls}, legacy=array)
-            try:
-                if not array:
-                    proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
-                                   implementations=self.functions)
-            except Diagnostic as exc:
-                exc.message = f"{name}: {exc.message}"
-                raise
             links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}
             uses = {fn.kind, *(k for _, k in fn.params)}
             for root in (*fn.pre, *fn.post, fn.body):
                 uses.update(e.kind for e in walk(root))
             pins = {k: self.records[k]["revision"] for t in uses for part in type_name(t).split("!")
                     if (k := part.split("]")[-1].removeprefix("?")) in self.types}
+            key = digest([revision(fn), pins, links, array])
+            reused = False
+            try:
+                if not array and previous and key in previous._evidence:
+                    proof = json.loads(previous._evidence[key])
+                    Machine(self.types, self.functions).run(fn, proof["sample"])
+                    reused = True
+                elif not array:
+                    proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
+                                   implementations=self.functions)
+            except Diagnostic as exc:
+                exc.message = f"{name}: {exc.message}"
+                raise
+            evidence[key] = json.dumps(proof)
             self.records[name] = dict(category="function", review=review, imports=links, types=pins,
+                                      proof_key=key, proof="reused" if reused else "checked",
                                       revision=digest([revision(fn), pins, links]),
                                       **proof)
             self.functions[name] = fn
@@ -216,7 +231,8 @@ class Catalogue:
 
         for name in sorted(sources):
             register(name)
-        extra = set(decisions) - {k for k, v in self.records.items() if v["review"]["decision"] != "core"}
+        extra = set(decisions) - {k for k, v in self.records.items()
+                                  if v["review"]["decision"] != "core" and v.get("profile") != "pure"}
         if extra:
             raise Diagnostic("REVIEW", At(1, 1), f"stale review entries {sorted(extra)}")
         # Type fields and calls point only to earlier verified entries. Surface
@@ -231,17 +247,10 @@ class Catalogue:
             record["private_dependencies"] = sorted(private)
             if private and record["review"]["decision"] == "candidate":
                 record["review_warning"] = "Keep this local. Review the private dependencies before proposing reuse."
-        for name, fn in self.functions.items():
-            for other, candidate in self.functions.items():
-                if other == name or shape(fn) != shape(candidate):
-                    continue
-                match = compare(self.types, fn, candidate, timeout_ms)
-                if match["status"] == "compatible":
-                    raise Diagnostic("REUSE", fn.at, f"{other} already meets {name}. Use the existing operation.")
-                if match["status"] == "open":
-                    raise Diagnostic("UNKNOWN", fn.at, f"unresolved overlap between {name} and {other}")
+        admit(self, previous)
+        self._evidence = MappingProxyType(evidence)
         self.code_snapshot = digest({k: r["revision"] for k, r in self.records.items()})
-        self.snapshot = digest({k: [r["revision"], r["review"]] for k, r in self.records.items()})
+        self.snapshot = digest({k: [r["revision"], r["review"], r.get("replacement")] for k, r in self.records.items()})
 
     @staticmethod
     def sources(path, *, base=False):
@@ -270,17 +279,19 @@ class Catalogue:
         return types + read(path.parent / data["types"]) + "\n", sources, reviews
 
     @classmethod
-    def load(cls, path, *, override=None, timeout_ms=5000):
+    def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None):
         declarations, sources, reviews = cls.sources(path)
         if override:
             name, body = override
             prior = sources[name]
             sources[name] = ArraySource(prior.spec, body) if isinstance(prior, ArraySource) else (prior[0], body)
-        return cls(declarations, sources, reviews, timeout_ms=timeout_ms)
+        return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous)
 
     def run(self, name, inputs):
         machine = Machine(self.types, self.functions)
         fn = self.functions[name]
+        if target := self.records[name]["replacement"]:
+            raise Diagnostic("DEPRECATED", fn.at, f"{name} is deprecated. Use {target}.")
         require(fn, not fn.atomic, "invoke a transaction through the store protocol", "ATOMIC")
         result = machine.run(fn, inputs)
         if fn.loan:
@@ -299,13 +310,19 @@ def command(args):
         raise ValueError("pair --run with --inputs and --replace with --body")
     try:
         override = (args.replace, read(args.body)) if args.replace else None
-        library = Catalogue.load(args.path, override=override)
+        from library_io import load
+        from unified import discover, index
+        pure = load(args.library) if args.library else None
+        prior = Catalogue.load(args.previous, pure=pure) if args.previous else None
+        library = Catalogue.load(args.path, override=override, pure=pure, previous=prior)
         code = 0
         if args.run:
             result = library.run(args.run, json.loads(read(args.inputs), object_pairs_hook=distinct))
+        elif args.index:
+            result = index(library)
         elif args.find:
-            result = library.find(read(args.find))
-            if not any(row["status"] == "compatible" for row in result):
+            result = discover(library, read(args.find))
+            if not any(row["status"] == "compatible" and not row.get("replacement") for row in result):
                 code = 2 if any(row["status"] == "open" for row in result) else 1
         elif args.show:
             result = library.records[args.show].copy()
