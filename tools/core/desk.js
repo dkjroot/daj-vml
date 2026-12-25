@@ -1,6 +1,10 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const money = n => (n / 100).toLocaleString("en-GB", {style:"currency", currency:"GBP"});
+const money = n => {
+  const pence = Number(n);
+  if (!Number.isSafeInteger(pence)) throw Error("Amount outside the display range");
+  return (pence / 100).toLocaleString("en-GB", {style:"currency", currency:"GBP"});
+};
 const states = ["Received","Packed","Dispatched","Cancelled"];
 const date = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric"});
 const rows = () => Array.from($("lines").children);
@@ -14,7 +18,8 @@ const el = (tag, text, cls) => {
   node.textContent = text;
   return node;
 };
-let catalogue, quote, gpu, workflow, orders = [], preview, draftID, busy = false, revision = 0;
+let catalogue, quote, summarise, capacity, savings, gpu, workflow;
+let orders = [], preview, draftID, busy = false, revision = 0;
 const number = n => "#" + String(n).padStart(4,"0");
 
 async function request(url, options) {
@@ -48,7 +53,7 @@ function draw(net, discounts, engine) {
 
 async function chart(quotes, token) {
   const net = quotes.map(x => x.total), gross = quotes.map(x => x.gross);
-  const expected = gross.map((n,i) => n-net[i]);
+  const expected = savings.run({gross,net});
   if (gpu && net.length) {
     try {
       const result = await gpu.dispatch("savings", [gross,net]);
@@ -84,7 +89,8 @@ function calculate() {
   preview = null;
   draftID = crypto.randomUUID();
   $("place").disabled = true;
-  $("add").disabled = rows().length >= catalogue.limit;
+  const policy = capacity({count:rows().length});
+  $("add").disabled = !policy.can_add;
   $("reset").disabled = !rows().length;
   $("gross").textContent = $("saved").textContent = $("total").textContent = "—";
   $("units").textContent = "";
@@ -103,18 +109,17 @@ function calculate() {
   });
   const hint = $("hint");
   if (!lines.length) { hint.textContent = "Add a product to start."; return; }
+  if (!policy.allowed) { hint.textContent = "Check the number of lines."; return; }
   if (!$("builder").checkValidity()) { hint.textContent = "Check the quantities and discounts."; return; }
   let answer;
-  try { answer = quote(lines); }
+  try { answer = quote({lines}); }
   catch { hint.textContent = "Check each line before continuing."; return; }
   if (answer.err) { hint.textContent = "Amount too large. Reduce the quantity."; return; }
-  const gross = answer.ok.reduce((sum,q) => sum+q.gross,0);
-  const total = answer.ok.reduce((sum,q) => sum+q.total,0);
+  const {gross,total,saved,units} = summarise({lines,quotes:answer.ok});
   rows().forEach((row,i) => row.querySelector("strong").textContent = money(answer.ok[i].total));
-  const units = lines.reduce((sum,line)=>sum+line.quantity,0);
-  $("units").textContent = units + (units===1 ? " item" : " items");
+  $("units").textContent = units + (units===1n ? " item" : " items");
   $("gross").textContent = money(gross);
-  $("saved").textContent = money(gross-total);
+  $("saved").textContent = money(saved);
   $("total").textContent = money(total);
   chart(answer.ok,token);
   preview = {items,expected:answer.ok,reference:$("reference").value,snapshot:catalogue.snapshot};
@@ -130,10 +135,9 @@ function fill(lines, ref="") {
 }
 
 function transition(stage, cancel) {
-  const {run,error} = new WebAssembly.Instance(workflow).exports;
-  const next = Number(run(BigInt(stage),BigInt(cancel)));
-  if (error.value && catalogue.tags[error.value] !== "closed") throw Error("Unknown transition");
-  return error.value ? null : next;
+  const next = workflow({stage,cancel});
+  if (next.err && next.err !== "closed") throw Error("Unknown transition");
+  return next.ok ?? null;
 }
 
 function render() {
@@ -211,9 +215,12 @@ async function send(action, data, id) {
 async function start() {
   $("today").textContent = date.format(new Date());
   catalogue = await request("/catalogue");
-  workflow = await WebAssembly.compile(await (await fetch("/workflow.wasm")).arrayBuffer());
-  const bytes = await (await fetch("/quote.wasm")).arrayBuffer();
-  quote = await orderCompiler(bytes,catalogue.tags);
+  savings = await loadDaj(await (await fetch("/savings.wasm")).arrayBuffer());
+  if (savings.name !== "savings") throw Error("Wrong chart kernel");
+  const load = async name => loadOne(await (await fetch("/"+name+".wasm")).arrayBuffer(),
+                                     name,catalogue.snapshot);
+  [workflow,quote,summarise,capacity] = await Promise.all(
+    ["advance","quote_lines","summarise","capacity"].map(load));
   await refresh();
   $("connection").textContent = "Local · DAJ";
   $("connection").className = "live";
@@ -234,7 +241,7 @@ async function start() {
   $("refresh").onclick = () => { info(""); refresh().catch(e=>info(e.message,true)); };
   fill([]);
   try {
-    gpu = await gpuExecutor({savings:catalogue.shader},{limit:catalogue.limit,width:catalogue.width});
+    gpu = await gpuExecutor({savings:catalogue.shader},{limit:catalogue.max_items,width:catalogue.width});
     if (preview) chart(preview.expected,revision);
   } catch { gpu = null; }
 }

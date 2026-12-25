@@ -2,6 +2,13 @@ base = "../orders/orders.toml"
 types = "types.daj"
 
 [review]
+ReceiptError = { decision = "private", reason = "Shop-specific reconciliation failures." }
+confirm = { decision = "private", reason = "Receipt approval for this shop.", parts = "Compose quote_lines, same_quotes and summarise." }
+Capacity = { decision = "private", reason = "Draft and placement permissions for this desk." }
+Totals = { decision = "private", reason = "Quantities and pence have shop-specific meanings." }
+capacity = { decision = "private", reason = "Shop size policy.", parts = "One rule shared by the editor and admission." }
+same_quotes = { decision = "private", reason = "The quote record belongs to the shop.", parts = "Use the built-in universal test on paired values." }
+summarise = { decision = "private", reason = "Depends on private line and quote records.", parts = "Reuse exact integer summation for all four projections." }
 Stage = { decision = "private", reason = "Workflow states are local to this shop." }
 Closed = { decision = "private", reason = "The meaning of closed depends on the workflow." }
 advance = { decision = "private", reason = "Local packing and cancellation policy.", parts = "One transition, with a shared terminal check." }
@@ -9,3 +16,19 @@ advance = { decision = "private", reason = "Local packing and cancellation polic
 [[component]]
 spec = "advance.spec.daj"
 body = "advance.daj"
+
+[[component]]
+spec = "capacity.spec.daj"
+body = "capacity.daj"
+
+[[component]]
+spec = "same_quotes.spec.daj"
+body = "same_quotes.daj"
+
+[[component]]
+spec = "summarise.spec.daj"
+body = "summarise.daj"
+
+[[component]]
+spec = "confirm.spec.daj"
+body = "confirm.daj"

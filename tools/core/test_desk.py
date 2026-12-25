@@ -7,8 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
-from desk import application, Programs, Rejected
+from desk import application, Programs, Rejected, SOURCE
 from desk_lab import baseline, evaluate
 from domain_library import Catalogue
 from tree import Diagnostic
@@ -88,9 +89,45 @@ class Shop(unittest.TestCase):
         policy, upgrade = baseline(self.code)
         self.assertEqual(policy["cases"], 8)
         self.assertEqual(upgrade["cases"], 15)
-        self.assertEqual(upgrade["reused"], 3)
-        self.assertEqual(upgrade["checked"], ["checkout", "discounted", "first_quote", "max_gross",
+        self.assertEqual(upgrade["reused"], 6)
+        self.assertEqual(upgrade["checked"], ["checkout", "confirm", "discounted", "first_quote", "max_gross",
                                               "quote", "quote_lines"])
+
+    def test_no_partial_receipt_or_action(self):
+        with TemporaryDirectory() as folder, running(Path(folder) / "o.sqlite", self.code) as (_, desk):
+            token = "r"*16
+            for change in ({"total": False}, {"total": 2331.0}, {"total": 2591}, {"note": "unexpected"}):
+                bad = deepcopy(self.sample)
+                bad["expected"][0].update(change)
+                with self.assertRaises(Rejected):
+                    desk.apply("place", token, bad)
+            wrong = deepcopy(self.sample)
+            wrong["expected"].reverse()  # Same total, wrong products.
+            with self.assertRaisesRegex(Rejected, "preview differs"):
+                desk.apply("place", token, wrong)
+            with patch.object(desk, "jobs", return_value=[{"ok": row} for row in wrong["expected"]]):
+                with self.assertRaisesRegex(RuntimeError, "price disagreement"):
+                    desk.apply("place", token, self.sample)
+            self.assertEqual(desk.list(), [])
+            desk.apply("place", token, self.sample)
+            receipt, = desk.list()
+            self.assertEqual([receipt[k] for k in ("units", "gross", "total", "saved")], [3, 3240, 2981, 259])
+
+    def test_capacity_change_reaches_both_hosts(self):
+        types, sources, reviews = Catalogue.sources(SOURCE / "desk.toml")
+        sources["capacity"] = tuple(s.replace(" 32", " 1") for s in sources["capacity"])
+        app = Programs(Catalogue(types, sources, reviews, pure=self.code.library.pure))
+        with TemporaryDirectory() as folder, running(Path(folder) / "o.sqlite", app) as (url, desk), chromium() as b:
+            page = b.new_page()
+            page.goto(url)
+            page.get_by_text("A5 linen notebook").click()
+            self.assertTrue(page.is_disabled("#add"))
+            self.assertFalse(page.is_disabled("#place"))
+            with self.assertRaisesRegex(Rejected, "number of lines"):
+                desk.apply("place", "m"*16, order(app.library.snapshot))
+            page.click("#place")
+            page.wait_for_selector(".s0")
+            self.assertEqual(desk.list()[0]["units"], 1)
 
     def test_loopback(self):
         with TemporaryDirectory() as folder, running(Path(folder) / "o.sqlite", self.code) as (url, desk):

@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import BUILTINS, RANGES, Domain, Expr, Function, element, type_name, variants
+from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants
 from tree import Diagnostic
 
 
@@ -274,11 +274,27 @@ class Checker:
             require(node, logic and element(base.kind) in RANGES, f"{name} needs an integer array in a clause")
             return make(name, "bool", children=[base, *(read(arg, element(base.kind)) for arg in args[1:])])
         if tag in {"all", "any"}:
-            require(node, logic and self.size, "bounded quantifiers need a sized clause")
+            require(node, self.size, "bounded quantifiers need a sized function")
             local = env.copy()
             bind(local, node, name, "u32")
-            return make(tag, "bool", name, [read(args[0], "u32"), read(args[1], "u32"),
-                                           self.expr(args[2], local, "bool", logic=True)])
+            lo, hi = read(args[0], "u32"), read(args[1], "u32")
+            test = self.expr(args[2], local, "bool", logic=logic)
+            if not logic:
+                require(node, lo.op == "int" and lo.value == "0" and hi.op == "var" and hi.value == self.size,
+                        "executable all and any must cover the whole array")
+                require(node, all(v.op in LANE_OPS for v in walk(test)), "use a pure lane predicate")
+            return make(tag, "bool", name, [lo, hi, test])
+        if tag == "sum":
+            length, mapper = args
+            require(node, self.size and length.tag == "name" and length.value == self.size
+                    and mapper.tag == "lambda" and len(mapper.children) == 2,
+                    "sum needs the declared array length and a single index")
+            key, expr = mapper.children
+            local = env.copy()
+            bind(local, key, key.value, "u32")
+            item = self.expr(expr, local, "u32", logic=logic)
+            require(node, all(v.op in LANE_OPS for v in walk(item)), "sum needs a pure u32 expression")
+            return make("sum", "u64", key.value, [item])
         if tag == "gen":
             require(node, not expected or "!" not in expected,
                     "gen builds an array. Wrap the entire array in ok(...) for a checked return")

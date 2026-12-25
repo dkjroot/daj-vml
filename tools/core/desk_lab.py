@@ -16,6 +16,15 @@ from tree import Diagnostic
 def trial(programs, name):
     lib = programs.library
     spec, body = lib.raw[name]
+    if name in ("summarise", "confirm"):
+        types, _, _ = Catalogue.sources(SOURCE / "desk.toml")
+        helpers = ("capacity", "same_quotes", "quote_lines", "summarise", "advance", "quote")
+        available = "\n".join(lib.raw[k][0] for k in helpers if k != name)
+        purpose = ("Return units, gross, net total and savings for the whole order." if name == "summarise"
+                   else "Reprice the order. Reject overflow first, a changed preview second, then worker "
+                   "disagreement. On agreement summarise the approved preview.")
+        return spec, "\n".join([read(HERE / "receipt_card.md"), lib.records["Percent"]["spec"], types,
+                                 "Available operations", available, purpose, "Approved declaration", spec])
     if name == "advance":
         spec = spec.replace("u8(stage) >= 2", "u8(stage) >= 2 or (cancel and u8(stage) == 1)")
         requirement = ("In a separate policy revision only received orders may be cancelled. "
@@ -40,6 +49,32 @@ def evaluate(programs, name, source, *, return_library=False):
     types, sources, reviews = Catalogue.sources(SOURCE / "desk.toml")
     sources[name] = spec, source
     start = perf_counter()
+    if name in ("summarise", "confirm"):
+        changed = Catalogue(types, sources, reviews, pure=lib.pure)
+        if name == "confirm" and set(changed.records[name]["imports"]) != {"quote_lines", "same_quotes", "summarise"}:
+            raise ValueError("Use the available repricing, comparison and summary operations.")
+        compiled = Image(changed, name)
+        cases = 0
+        for n in (0, 1, 2, 32):
+            lines = [dict(quantity=1, unit=5, discount=50), dict(quantity=1, unit=2**32-1, discount=0)] * 16
+            lines = lines[:n]
+            quotes = programs.quote.run(dict(lines=lines))["ok"]
+            inputs = (dict(lines=lines, quotes=quotes) if name == "summarise"
+                      else dict(lines=lines, preview=quotes, workers=quotes))
+            if compiled.run(inputs) != lib.run(name, inputs):
+                raise ValueError("receipt differs from reference")
+            cases += 1
+            if name == "confirm" and n:
+                for key in ("workers", "preview"):
+                    wrong = {**inputs, key: [dict(gross=5, total=2), *quotes[1:]]}
+                    if compiled.run(wrong) != lib.run(name, wrong):
+                        raise ValueError("wrong mismatch handling")
+                    cases += 1
+                bad = dict(inputs, lines=[dict(quantity=2, unit=2**31, discount=100), *lines[1:]])
+                if compiled.run(bad) != {"err": "overflow"}:
+                    raise ValueError("wrong overflow priority")
+                cases += 1
+        return dict(cases=cases, imports=sorted(changed.records[name]["imports"]))
     # The changed business rule is deliberately incompatible. Build a fresh
     # policy after demonstrating that a transparent upgrade is refused.
     if name == "advance":
@@ -101,16 +136,25 @@ def baseline(programs):
             evaluate(programs, "discounted", better)]
 
 
-def writer(programs, run, replay):
+CALL_GUIDE = """
+The [n] on an ordinary function declaration binds its size. Omit it at
+every call. For fn copy[n](xs: [n]u32) use copy(xs), never copy[n](xs).
+The built-in forms sum[n] and gen[n] always keep the size.
+"""
+
+
+def writer(programs, run, replay, *, receipt=False, call_guide=False):
     folder = HERE / ".runs" / label(run)
     if not replay:
         folder.mkdir(parents=True)
-    for name in ("advance", "discounted"):
+    for name in (("summarise", "confirm") if receipt else ("advance", "discounted")):
         _, initial = trial(programs, name)
+        if call_guide:
+            initial = CALL_GUIDE + initial
         content = initial
         for attempt in (1, 2):
             request = dict(model="local-chat", messages=[dict(role="user", content=content)],
-                           stream=False, max_tokens=2048, temperature=0)
+                           stream=False, max_tokens=4096 if receipt else 2048, temperature=0)
             path = folder / f"{name}-{attempt}.json"
             if replay:
                 saved = json.loads(read(path))
@@ -133,9 +177,13 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name", nargs="?")
     p.add_argument("--replay", action="store_true")
+    p.add_argument("--receipt", action="store_true", help="generate the two receipt functions from contracts")
+    p.add_argument("--call-guide", action="store_true", help="add the sized-call example to the receipt card")
     args = p.parse_args()
+    if (args.call_guide and not args.receipt) or ((args.replay or args.receipt) and not args.name):
+        p.error("give a run name for --receipt or --replay and pair --call-guide with --receipt")
     programs = Programs()
     if args.name:
-        writer(programs, args.name, args.replay)
+        writer(programs, args.name, args.replay, receipt=args.receipt, call_guide=args.call_guide)
     else:
         print(baseline(programs))

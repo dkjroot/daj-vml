@@ -1100,6 +1100,38 @@ Nominal types inside arrays and options participate in revision
 pins and the private dependency check. Keep existing unsized store pins
 stable. See the [order trials](../tools/core/README.md#one-core-trials).
 
+### Whole-array operations
+
+In mixed One Core, `sum[n](\i -> expr)` visits indices zero through
+`n - 1` in order, starting at zero. An executable item must fit `u32`.
+The accumulator and result are `u64`. A contract uses the same syntax
+with mathematical integer arithmetic. A contract sum alone grants no
+machine range guarantee.
+
+Executable `all i < n: p` and `any i < n: p` short-circuit and return
+true and false respectively for empty input. The executable forms currently
+require the whole declared dimension. More general bounds are available
+in contracts. The repeated expression must be pure, with no calls, effects,
+checked exits or nested traversals. The checker conservatively requires
+every active index to be safe, even after a possible early exit.
+
+The verifier proves the lane expression safe at an arbitrary index.
+The prefix of length i has a sum between zero and i times 4,294,967,295.
+The verifier checks that adding the next lane preserves this bound and
+fits the accumulator. Even the product of two maximum u32 values fits u64.
+To reason about exact answers, the symbolic model evaluates lengths zero
+and one directly and distributes integer sums over addition and subtraction.
+It represents remaining projections by an uninterpreted function of
+the length and the indexed values. This can leave correct claims open.
+A small concrete witness may explain a failure. It cannot close an
+unresolved universal obligation.
+
+The [summary](../tools/core/examples/desk/summarise.daj) sums each line's
+gross less net. The `Quote` rule justifies subtraction at each index.
+Linearity then proves that the result equals gross sum less net sum.
+The [receipt contract](../tools/core/examples/desk/confirm.spec.daj)
+separately defines failure priority and successful totals.
+
 ### Linked execution and trust boundaries
 
 One Core can link a reverified pure snapshot. A mixed proof may use a
@@ -1112,8 +1144,18 @@ previously guaranteed success needs an explicit new contract.
 
 The [mixed emitter](../tools/core/one_emit.py) uses an isolated arena,
 64-bit words and a checked error tag. Verified executable arithmetic
-uses its proved range. Unsupported mathematical predicates fail at build
-time. A host authenticates a transaction grant and copies only its model
+uses its proved range. Unsupported executable predicates fail at build
+time. For supported loan-free entries the compiler emits a `daj.one`
+custom section with parameter and result layouts, typed error tags,
+the catalogue snapshot and references to compiled validation functions.
+The browser loader checks the entry and snapshot, enforces exact fields
+and lengths and transports u64 as BigInt. It checks nominal rules on
+both sides of the call. An unsupported boundary predicate omits the
+entire browser interface. Native hosts can still use their mathematical
+validator. The metadata identifies a build and does not authenticate it.
+Only trusted build output may be loaded.
+
+A host authenticates a transaction grant and copies only its model
 into the instance. SQLite owns commit, rollback and recovery. Workers
 own independent instances. A trap cannot authorise publication. These
 are [tested protocol boundaries](../tools/core/README.md#compiled-transactions-and-workers).

@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Order desk · Fold & Field</title>
 <link rel="stylesheet" href="/desk.css">
-<script defer src="/order_wasm.js"></script>
+<script defer src="/one_loader.js"></script>
+<script defer src="/wasm_loader.js"></script>
 <script defer src="/gpu_web.js"></script>
 <script defer src="/desk.js"></script>
 </head>
@@ -71,8 +72,8 @@
 <template id="line">
   <div class="grid line">
     <div class="product"><select></select><small></small></div>
-    <label><span>Qty</span><input type="number" min="1" max="4294967295" required></label>
-    <label><span>Disc. %</span><input type="number" min="0" max="100" required></label>
+    <label><span>Qty</span><input type="number" required></label>
+    <label><span>Disc. %</span><input type="number" required></label>
     <strong>—</strong>
     <button type="button" class="link remove">×</button>
   </div>

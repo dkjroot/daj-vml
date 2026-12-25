@@ -421,6 +421,27 @@ settled Rust-style syntax before freezing the grammar or training on it.
     [change trials](../tools/core/README.md#changing-the-shop) measure
     repairs, proof reuse and the effect of a changed requirement.
 
+### Milestone 17 — Shrink the trusted host
+
+The [order desk](../tools/core/README.md#verified-receipts) now uses DAJ
+for the line limit, the totals, the comparison of quotes and the decision
+to accept a price. The browser and server run the same compiled policy
+and summary. The server reprices the order using the catalogue and checks
+every preview and worker result before writing a receipt. The chart checks
+GPU output against Wasm compiled from the same kernel.
+
+The measure of progress is which decisions can change in DAJ alone.
+A test changes the maximum to one line. The browser disables another
+addition and the server rejects a second line without either host being
+edited. The normal limit remains 32.
+
+Keep [host responsibilities](platform.md#the-order-desk-boundary) explicit.
+The next candidates are the request and version checks around persistence,
+then the relationship between an accepted receipt and a durable write.
+For each change, keep an independent test of the original behaviour,
+reject a deliberately broken implementation and exercise the new rule
+through the real application.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

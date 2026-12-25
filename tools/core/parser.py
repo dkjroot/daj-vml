@@ -438,11 +438,11 @@ class Parser:
         if self.accept("none"):
             return Node("none", start.at)
         name = self.typename() if TYPE.fullmatch(self.text) else self.name()
-        if name == "gen" and self.accept("["):
+        if (name == "gen" or self.domain and name == "sum") and self.accept("["):
             size = self.expr()
             self.need("]")
             self.need("(")
-            value = Node("gen", start.at, "", (size, self.expr()))
+            value = Node(name, start.at, "", (size, self.expr()))
             self.need(")")
             return value
         if self.accept("("):

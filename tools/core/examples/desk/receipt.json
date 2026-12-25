@@ -1,0 +1,8 @@
+{
+  "lines": [
+    {"quantity": 2, "unit": 1295, "discount": 10},
+    {"quantity": 1, "unit": 650, "discount": 0}
+  ],
+  "preview": [{"gross": 2590, "total": 2331}, {"gross": 650, "total": 650}],
+  "workers": [{"gross": 2590, "total": 2331}, {"gross": 650, "total": 650}]
+}

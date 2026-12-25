@@ -1,0 +1,12 @@
+fn summarise[n](lines: [n]Line, quotes: [n]Quote) -> r: Totals
+  post r.units == sum[n](\i -> u32(lines[i].quantity))
+  post r.gross == sum[n](\i -> u32(quotes[i].gross))
+  post r.total == sum[n](\i -> u32(quotes[i].total))
+  post r.saved == r.gross - r.total
+{
+  let units = sum[n](\i -> u32(lines[i].quantity));
+  let gross = sum[n](\i -> u32(quotes[i].gross));
+  let total = sum[n](\i -> u32(quotes[i].total));
+  let saved = sum[n](\i -> u32(quotes[i].gross) - u32(quotes[i].total));
+  {units: units, gross: gross, total: total, saved: saved}
+}

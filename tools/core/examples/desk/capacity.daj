@@ -1,0 +1,7 @@
+fn capacity(count: u32) -> r: Capacity
+  post r.allowed == (count > 0 and count <= 32)
+  post r.can_add == (count < 32)
+{
+  let limit: u32 = 32;
+  {allowed: count > 0 and count <= limit, can_add: count < limit}
+}

@@ -13,6 +13,7 @@ from domain_library import Catalogue
 from library import Library
 from library_io import distinct, manifest, read
 from one_wasm import Image
+from one_emit import MAX_ITEMS
 from task_scope import compile_scope
 from tree import Diagnostic
 from wasm_build import build
@@ -25,7 +26,6 @@ SOURCE = EXAMPLES / "desk"
 PRODUCTS = [(105, "A5 linen notebook", 1295), (207, "Brass page clips", 650),
             (314, "Ink pen · midnight", 895), (407, "Grid paper pad", 495),
             (525, "Letterpress cards", 1050), (638, "Cotton pencil case", 1595)]
-LIMIT = 32
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -66,10 +66,13 @@ class Programs:
         lookup = library.pure._sources["first"]
         self.lookup = build(lookup.body, lookup.spec, library=library.pure)
         self.quote = Image(self.library, "quote_lines")
+        self.summary = Image(self.library, "summarise")
+        self.capacity = Image(self.library, "capacity")
+        self.confirm = Image(self.library, "confirm")
         self.plan = compile_scope(read(SOURCE / "workers.daj"), self.library, wasm=True)
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
         self.chart = program("savings")
-        self.catalogue = dict(products=PRODUCTS, limit=LIMIT, tags=self.quote.tags,
+        self.catalogue = dict(products=PRODUCTS, max_items=MAX_ITEMS,
                               snapshot=self.library.snapshot, width=WIDTH, shader=self.chart.shader)
 
 
@@ -106,31 +109,36 @@ class Desk:
         expect(data["snapshot"] == self.code.library.snapshot, "Pricing changed. Reload before placing an order.")
         ref, items = data["reference"], data["items"]
         expect(type(ref) is str and len(ref) <= 60 and (not ref or ref.isprintable()))
-        expect(type(items) is list and 1 <= len(items) <= LIMIT, "Choose between 1 and 32 lines.")
+        expect(type(items) is list and len(items) <= MAX_ITEMS and
+               self.code.capacity.run(dict(count=len(items)))["allowed"], "Check the number of lines.")
         lines, labels = [], []
         keys = [k for k, _, _ in PRODUCTS]
         for item in items:
             expect(type(item) is dict and item.keys() == {"sku", "quantity", "discount"})
             sku, qty, discount = item["sku"], item["quantity"], item["discount"]
-            expect(integer(sku, 1, 2**31-1) and integer(qty, 1) and integer(discount, 0, 100),
+            expect(integer(sku, 1, 2**31-1) and integer(qty) and integer(discount, 0, 255),
                    "Check product codes, quantities and discounts.")
             hit = self.code.lookup.run(dict(xs=keys, key=sku))
             expect(hit is not None, f"Unknown product {sku}. No lines saved.")
             _, label, unit = PRODUCTS[hit["some"]]
             lines.append(dict(quantity=qty, unit=unit, discount=discount))
             labels.append(label)
-        answer = self.code.quote.run(dict(lines=lines))
-        expect("ok" in answer, "Line amount exceeds the pricing limit. No lines saved.")
-        expect(json.dumps(data["expected"], sort_keys=True) == json.dumps(answer["ok"], sort_keys=True),
-               "Your preview differs from the server. Reload before placing this order.")
         checks = self.jobs("pricing", lines)
-        if checks != [{"ok": q} for q in answer["ok"]]:
+        for check in checks:
+            expect("ok" in check, f"Pricing failed ({check.get('err')}). No lines saved.")
+        preview = data["expected"]
+        try:
+            decision = self.code.confirm.run(dict(lines=lines, preview=preview, workers=[x["ok"] for x in checks]))
+        except Diagnostic as fault:
+            if fault.code in {"INPUT", "INVALID", "LIMIT"}:
+                raise Rejected("Invalid preview. No lines saved.") from fault
+            raise
+        if decision.get("err") == "disagreement":
             raise RuntimeError("price disagreement")
+        expect("ok" in decision, "Your preview differs from the server. Reload before placing this order.")
         detail = [dict(item, name=name, unit=line["unit"], **q)
-                  for item, name, line, q in zip(items, labels, lines, answer["ok"], strict=True)]
-        # At most 32 unsigned 32-bit line amounts fit exactly in Python and JS.
-        receipt = dict(reference=ref.strip(), lines=detail, snapshot=data["snapshot"],
-                       total=sum(row["total"] for row in detail))
+                  for item, name, line, q in zip(items, labels, lines, preview, strict=True)]
+        receipt = dict(reference=ref.strip(), lines=detail, snapshot=data["snapshot"], **decision["ok"])
         return db.execute("INSERT INTO orders(receipt) VALUES(?)", (json.dumps(receipt),)).lastrowid
 
     def transition(self, db, data):
@@ -163,10 +171,11 @@ class Desk:
 def server(desk, port=0):
     assets = {"/": ("text/html; charset=utf-8", (HERE / "desk.html").read_bytes()),
               "/desk.css": ("text/css", (HERE / "desk.css").read_bytes()),
-              "/quote.wasm": ("application/wasm", desk.code.quote.binary),
-              "/workflow.wasm": ("application/wasm", desk.code.workflow.binary),
+              "/savings.wasm": ("application/wasm", desk.code.chart.image.binary),
               "/catalogue": ("application/json", json.dumps(desk.code.catalogue).encode())}
-    for file in ("desk.js", "gpu_web.js", "order_wasm.js"):
+    for image in (desk.code.quote, desk.code.summary, desk.code.capacity, desk.code.workflow):
+        assets[f"/{image.fn.name}.wasm"] = ("application/wasm", image.binary)
+    for file in ("desk.js", "gpu_web.js", "one_loader.js", "wasm_loader.js"):
         assets["/" + file] = ("text/javascript", (HERE / file).read_bytes())
 
     class Handler(BaseHTTPRequestHandler):

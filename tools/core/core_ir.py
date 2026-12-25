@@ -7,7 +7,12 @@ from tree import At
 
 
 RANGES = {**LIMITS, "u64": (0, 2**64 - 1)}
-BUILTINS = {*RANGES, "bool", "ok", "err", "old", "changes", "some", "len", "sorted", "contains"}
+BUILTINS = {*RANGES, "bool", "ok", "err", "old", "changes", "some", "len", "sorted", "contains", "sum"}
+
+# Repeated lane expressions cannot perform a call, propagate a failure or
+# start another traversal. Every read and arithmetic step must be proved safe.
+LANE_OPS = {"int", "bool", "var", "get", "index", "len", "cast", "+", "-", "*", "/", "%",
+            "and", "or", "not", "==", "!=", "<", "<=", ">", ">="}
 
 
 @dataclass(frozen=True)

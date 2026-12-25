@@ -194,11 +194,13 @@ class Machine:
             return None
         if op == "gen":
             return [self.eval(args[0], {**env, value: i}) for i in range(self.length)]
+        if op == "sum":
+            return sum(self.eval(args[0], {**env, value: i}, logic) for i in range(self.length))
         if op in {"all", "any"}:
             lo, hi = read(args[0]), read(args[1])
             require(e, 0 <= lo < 2**32 and 0 <= hi < 2**32, "quantifier bound outside u32", "BOUNDS")
             return (all if op == "all" else any)(
-                self.eval(args[2], {**env, value: i}, True) for i in range(lo, hi))
+                self.eval(args[2], {**env, value: i}, logic) for i in range(lo, hi))
         if op == "loan":
             return self.state
         if op in {"old", "cell"}:

@@ -2,13 +2,19 @@
 
 import re
 
-from core_ir import RANGES, Expr, Function, element, type_name, variants
+from core_ir import LANE_OPS, RANGES, Expr, Function, element, type_name, variants
 from tree import Diagnostic
 
 
 def need(site, condition, message="invalid typed operation"):
     if not condition:
         raise Diagnostic("CORE", site.at, message)
+
+
+def lane(expr):
+    need(expr, expr.op in LANE_OPS, "invalid repeated operation")
+    for child in expr.args:
+        lane(child)
 
 
 def extend(site, env, name, kind):
@@ -124,14 +130,14 @@ class Check:
         need(e, type(e) is Expr and (want is None or k == want), f"expected {want}, got {k}")
         if op in {"chain", "neg"}:
             need(e, self.legacy, f"{op} is outside the mixed proof profile")
-        if op not in {"int", "bool", "var", "call", "all", "any", "gen", "construct", "get", "cell",
+        if op not in {"int", "bool", "var", "call", "all", "any", "gen", "sum", "construct", "get", "cell",
                       "old", "when_ok", "when_some", "is_err", "err", "chain"}:
             need(e, not v, f"unexpected name on {op}")
         if logic:
             need(e, op not in {"call", "block", "if", "try", "match", "ok", "err", "construct", "gen",
                                "some", "none"}, "code in logic")
         else:
-            need(e, op not in {"all", "any", "=>", "when_ok", "when_some", "is_err", "old",
+            need(e, op not in {"=>", "when_ok", "when_some", "is_err", "old",
                                "sorted", "contains", "count", "hits", "ordered", "same"}, "logic in code")
 
         def read(child, expected=None):
@@ -153,6 +159,10 @@ class Check:
             for branch in a[1:]:
                 self.block(branch, env, mutable or {})
                 need(e, branch.kind == k or (self.legacy and branch.kind == "never"))
+        elif op == "sum":
+            need(e, self.fn and self.fn.size and not self.legacy and k == "u64" and len(a) == 1)
+            self.expr(a[0], extend(e, env, v, "u32"), logic, "u32")
+            lane(a[0])
         elif op in {"all", "any", "gen"}:
             if op == "gen":
                 need(e, self.fn.size and k.startswith("[") and len(a) == 1)
@@ -161,6 +171,10 @@ class Check:
                 need(e, k == "bool" and len(a) == 3)
                 read(a[0], "u32")
                 read(a[1], "u32")
+                if not logic:
+                    need(e, self.fn and self.fn.size and not self.legacy and a[0].op == "int" and a[0].value == "0"
+                         and a[1].op == "var" and a[1].value == self.fn.size)
+                    lane(a[-1])
             self.expr(a[-1], extend(e, env, v, "u32"), logic, element(k) if op == "gen" else "bool")
         elif op in {"cell", "old"}:
             need(e, self.fn and self.fn.loan and len(a) == 1 and (op != "old" or self.post))

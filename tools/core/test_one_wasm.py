@@ -26,10 +26,11 @@ class MixedWasm(unittest.TestCase):
         browser = pw.chromium.launch()
         cls.addClassCleanup(browser.close)
         cls.page = browser.new_page()
-        cls.page.add_script_tag(content=read(HERE / "order_wasm.js"))
-        cls.page.evaluate("""async ([bytes,tags]) => {
-          window.quote = await orderCompiler(new Uint8Array(bytes), tags);
-        }""", [list(cls.image.binary), cls.image.tags])
+        cls.page.add_script_tag(content=read(HERE / "one_loader.js"))
+        cls.page.evaluate("""async ([bytes,snapshot]) => {
+          const run = await loadOne(new Uint8Array(bytes), "quote_lines", snapshot);
+          window.quote = lines => run({lines});
+        }""", [list(cls.image.binary), cls.lib.snapshot])
 
     def test_three_hosts(self):
         rows = [(1, 0, 0), (3, 199, 15), (1, 5, 50), (1, 2**32-1, 100),
@@ -74,3 +75,35 @@ class MixedWasm(unittest.TestCase):
             Image(self.lib, "max_gross")
         with self.assertRaisesRegex(Diagnostic, "option layout"):
             Image(self.lib, "first_quote")
+
+    def test_generated_abi_checks_revision_shape_and_mathematical_validation(self):
+        types = "type Split = {a: u64, b: u64, c: u64} valid a + b == c"
+        spec = "fn echo(x: Split) -> r: u64\n post r == x.c"
+        image = Image(build(types, (spec, "x.c")), "echo")
+        results = self.page.evaluate("""async ([raw, snapshot]) => {
+          const bytes = new Uint8Array(raw);
+          const run = await loadOne(bytes, "echo", snapshot);
+          const max = (1n << 64n)-1n;
+          const cases = [
+            () => run({x:{c:max,b:1n,a:max-1n}}).toString(),
+            () => run({x:{a:max,b:1n,c:0n}}),
+            () => run({x:{a:0,b:0n,c:0n}}),
+            () => run({x:{a:0n,b:0n,c:0n,d:0n}}),
+            () => loadOne(bytes, "other", snapshot),
+            () => loadOne(bytes, "echo", "stale")
+          ];
+          return Promise.all(cases.map(async f => {
+            try { return await f(); } catch (e) { return e.message; }
+          }));
+        }""", [list(image.binary), image.library.snapshot])
+        self.assertEqual(results, [str(2**64-1), "INVALID", "INPUT", "INPUT", "REVISION", "REVISION"])
+
+    def test_unrepresentable_browser_rule_has_no_abi(self):
+        lib = build("type Small = u32 valid it * it < 100",
+                    ("fn echo(x: Small) -> r: u32\n post r == u32(x)", "u32(x)"))
+        image = Image(lib, "echo")
+        self.assertEqual(image.run(dict(x=9)), 9)
+        error = self.page.evaluate("""async bytes => {
+          try { await loadOne(new Uint8Array(bytes), "echo"); } catch (e) { return e.message; }
+        }""", list(image.binary))
+        self.assertEqual(error, "ABI")

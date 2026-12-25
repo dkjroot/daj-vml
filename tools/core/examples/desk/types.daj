@@ -1,2 +1,5 @@
 type Stage = u8 valid it <= 3
 type Closed = closed
+type ReceiptError = overflow | changed | disagreement
+type Capacity = {allowed: bool, can_add: bool} valid true
+type Totals = {units: u64, gross: u64, total: u64, saved: u64} valid total + saved == gross

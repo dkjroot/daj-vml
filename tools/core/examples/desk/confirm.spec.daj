@@ -1,0 +1,7 @@
+fn confirm[n](lines: [n]Line, preview: [n]Quote, workers: [n]Quote) -> r: Totals ! ReceiptError
+  post r is err(overflow) == (any i < n: u32(lines[i].quantity) * u32(lines[i].unit) > 4294967295)
+  post not (r is err(overflow)) => (r is err(changed) == (any i < n: u32(preview[i].gross) != u32(lines[i].quantity) * u32(lines[i].unit) or u32(preview[i].total) != (u32(preview[i].gross) * (100 - u32(u8(lines[i].discount))) + 50) / 100))
+  post not (r is err(overflow)) and not (r is err(changed)) => (r is err(disagreement) == (any i < n: u32(preview[i].gross) != u32(workers[i].gross) or u32(preview[i].total) != u32(workers[i].total)))
+  post r is ok(t) => t.units == sum[n](\i -> u32(lines[i].quantity))
+  post r is ok(t) => t.gross == sum[n](\i -> u32(preview[i].gross))
+  post r is ok(t) => t.total == sum[n](\i -> u32(preview[i].total))

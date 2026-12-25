@@ -1,0 +1,5 @@
+fn same_quotes[n](a: [n]Quote, b: [n]Quote) -> r: bool
+  post r == (all i < n: u32(a[i].gross) == u32(b[i].gross) and u32(a[i].total) == u32(b[i].total))
+{
+  all j < n: u32(a[j].gross) == u32(b[j].gross) and u32(a[j].total) == u32(b[j].total)
+}

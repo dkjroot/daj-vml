@@ -1,6 +1,7 @@
 # DAJ: the application platform
 
-Status: draft vision, December 2026. The application platform is still a proposal.
+Status: draft vision, December 2026. The local order desk exercises part
+of the proposed application platform.
 
 This document describes how whole applications are built on DAJ: the
 designer–LLM workflow, application architecture, UI, persistence, external
@@ -26,6 +27,28 @@ features, it belongs here, not in the language.
 |Game-style web UIs|DAJ can express a bespoke animated interaction on a free-form surface and equally capable keyboard, screen-reader and reduced-motion alternatives governed by the same application rules.|
 |Responsive in use|On stated hardware, drag an order marker while chart updates arrive. Measure input-to-visible-response latency, 95th and 99th percentile frame times, and missed refresh deadlines at the target refresh rate, with all guarantees enforced.|
 |Non-experts can steer it|A designer who doesn't read DAJ can approve a spec, understand each consequential decision put to them, and see in previews what they approved.|
+
+### The order desk boundary
+
+The [working example](../tools/core/README.md#verified-receipts) separates
+the shop rules from the authority to perform I/O.
+
+| Decision or action | Owner today |
+|-|-|
+| May a draft accept another line or be submitted? | DAJ `capacity` runs on both sides. |
+| What does each item cost? | The host supplies catalogue data. The server runs DAJ search and pricing. The browser gets an independent price preview from the same quotation code. |
+| Do all three views of the order agree? | DAJ `confirm` checks the server price, preview and worker quotes in order. A discrepancy on one line blocks the receipt even if the sums agree. |
+| What totals can be shown or persisted? | DAJ `summarise` computes units, gross, net and savings. A valid totals record reconciles gross with net plus savings. |
+| May this order be packed, dispatched or cancelled? | DAJ `advance` determines the available actions and checks the requested transition. |
+| Who can publish a change? | The local Python host checks the version and request ID, issues statements and commits the order and action receipt in SQLite. |
+
+The browser loads the type layout and validators emitted with each supported
+module. It handles DOM input, presentation and device access. The server
+decodes requests, binds product IDs to the trusted catalogue, dispatches
+jobs, maps checked failures and decides when to invoke the database.
+The database, adapters, compiler, solver and runtimes remain trusted.
+A passing proof for a DAJ function cannot establish that its host called
+it with the correct data or published only its approved result.
 
 ## 2. The designer–LLM workflow
 

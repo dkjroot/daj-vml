@@ -1337,8 +1337,9 @@ input limit and a ten million instruction fuel budget in Wasmtime.
 Values, pointers and unsigned products occupy 64 bits. A nonzero error
 tag invalidates the whole result. The host discards the entire arena
 after reading the result or on a trap. A resource fault is a host failure.
-The native host checks the postconditions. The browser adapter is
-specific to this quotation and its field order. Load only trusted builds.
+The native host checks the postconditions. The [browser loader](one_loader.js)
+reads the emitted type layout and calls the compiled validators. A module
+without the complete browser interface is refused. Load only trusted builds.
 
 This compiler supports the checked record and generator subset. It rejects
 unsupported constructs such as options, arbitrary mathematical validation
@@ -1439,17 +1440,42 @@ quotation against the preview and the individual worker replies.
 Prices use integer pence. A missing product, invalid input, overflow or
 disagreement prevents the entire order being saved. The visualisation
 uses [savings](examples/kernels/savings.daj) on hardware WebGPU when
-available. It labels the CPU chart when the browser cannot use the GPU
-or a comparison fails. Each horizontal bar follows one line in order.
+available. The same kernel compiled to Wasm checks the GPU answer and
+supplies the CPU chart if the GPU is unavailable or a comparison fails.
+Each horizontal bar follows one line in order.
 
 The [workflow](examples/desk/advance.daj) drives both available buttons
 and allowed server transitions. The host checks the order version and
 commits the change and request receipt together. Python owns HTTP, SQLite,
-worker supervision and the final sum. JavaScript owns the DOM, input
+worker supervision and request replay. JavaScript owns the DOM, input
 adapters and drawing. Those hosts and the Wasm and GPU translations are
 tested parts of the trusted base. This example uses real SQLite transactions
 for variable-length orders. The DAJ transactional table model still has
 fixed-size rows.
+
+### Verified receipts
+
+The [capacity rule](examples/desk/capacity.daj) controls the add button
+and the server's order limit. The [summary](examples/desk/summarise.daj)
+calculates units, subtotal, amount due and savings in DAJ. The server
+runs [confirm](examples/desk/confirm.daj) with the catalogue-priced lines,
+the preview and the successful worker replies. It recalculates the prices
+and checks every corresponding pair with [same_quotes](examples/desk/same_quotes.daj).
+Swapping two different line prices keeps the total unchanged and still
+fails the check. Existing receipts keep their original amounts.
+
+With the Wasm environment active, try it on Windows or Linux from the
+repository root.
+
+~~~text
+python tools/core/daj.py one-wasm tools/core/examples/desk/desk.toml confirm --inputs tools/core/examples/desk/receipt.json
+~~~
+
+The example returns 3 units, 3,240 pence gross, 2,981 pence due and
+259 pence saved. Change a preview amount to get `changed`. Change only
+a worker amount to get `disagreement`. An overflowing line takes priority.
+The CLI checks the receipt calculation in isolation. The order desk also
+checks capacity, product availability, input types and worker success.
 
 ### Changing the shop
 
@@ -1461,7 +1487,7 @@ with the old source and approved new contract, temperature zero and a
 2,048 output token limit per attempt. The model gets at most one repair.
 The examples remain unchanged.
 
-| Change | First attempt on the local alias | What had to be checked |
+| Change in the milestone 16 catalogue | First attempt on the local alias | What had to be checked |
 |---|---|---|
 | Stop cancellation after packing | 475 output tokens, passed | Incompatible with the old contract. Rebuild all nine mixed functions under the new policy and exercise eight state and action pairs. |
 | Name the weighted product in the discount helper | 1,719 output tokens, passed | Reuse three mixed proofs and recheck six linked bodies. Compare 15 batches of 101 lines against the original Wasm. |
@@ -1472,3 +1498,34 @@ was already loaded. Automated checks also load the changed workflow into
 the browser and worker, reject a stale implementation and catch a wrong
 rounding bias. Run `python tools/run_checks.py --with-gpu` with the GPU
 test dependencies to include the whole shop and the browser chart.
+
+The milestone 17 catalogue now has thirteen mixed functions. A change
+to the discount implementation rechecks seven including `confirm`
+and reuses the other six proofs.
+
+### Receipt authoring trial
+
+Use fresh names for each run with the loopback model on port 8011.
+Add `--replay` to either command to recheck saved submissions offline.
+
+~~~text
+python tools/core/desk_lab.py receipts --receipt
+python tools/core/desk_lab.py receipts-guided --receipt --call-guide
+~~~
+
+Each task supplies the [reference card](receipt_card.md), local type
+definitions, available interfaces and an approved declaration. The
+writer sees no implementation or test answers. It gets a fresh context,
+temperature zero, up to 4,096 output tokens per attempt and at most one
+repair. Rebuild the proofs, check the required imports and compare Wasm
+with the reference on four summary and thirteen receipt cases.
+
+| Local trial | Summary | Receipt | Writer output tokens |
+|---|---|---|---|
+| Original card | First attempt | Both attempts failed to parse | 2,714 |
+| With a sized-call example | First attempt | First attempt | 4,478 |
+
+The original writer repeated `[n]` when calling a sized function. The
+extra example shows that `copy(xs)` infers its length while `sum[n]`
+keeps it. This was one development run per condition on the same local
+alias of unknown revision. It does not establish a general success rate.

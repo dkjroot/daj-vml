@@ -5,7 +5,9 @@ leaves its payload on the stack and its variant in $error. Intermediate
 failures escape via try or are consumed immediately by match.
 """
 
-from core_ir import type_name
+import json
+
+from core_ir import type_name, variants
 from domain_core import walk
 from tree import Diagnostic
 
@@ -70,7 +72,46 @@ class Emitter:
 
     def module(self):
         functions = "\n".join(self.function(self.lib.functions[k]) for k in self.names)
-        return f"(module\n{ARENA}\n{functions}\n)"
+        try:
+            boundary = self.browser_boundary()
+        except Diagnostic as fault:
+            if fault.code != "UNSUPPORTED":
+                raise
+            # The native host can check arbitrary admitted type rules. Never
+            # export a partial browser interface if a predicate is missing.
+            boundary = ""
+        return f"(module\n{ARENA}\n{functions}\n{boundary})"
+
+    def browser_boundary(self):
+        fn = self.lib.functions[self.name]
+        if fn.loan:
+            return ""
+        types, validators = {}, []
+
+        def include(kind):
+            name = kind.partition("]")[2] if kind.startswith("[") else kind
+            if name in types or name not in self.lib.types:
+                return
+            domain = self.lib.types[name]
+            export = f"check{len(types)}"
+            types[name] = dict(base=domain.base, fields=domain.fields, check=export)
+            env = {"it": "local.get 0"} if domain.base else {}
+            for i, (key, t) in enumerate(domain.fields):
+                include(t)
+                env[key] = address("local.get 0", f"i64.const {i}") + " i64.load"
+            body = self.expr(domain.rule, env, rule=True)
+            validators.append(f'(func (export "{export}") (param i64) (result i64) {body})')
+
+        for _, kind in fn.params:
+            include(kind)
+        result = fn.kind.split("!")[0]
+        include(result)
+        errors = {self.tags.index(tag): tag for tag in variants(self.lib.types, fn.kind)}
+        data = dict(version=1, name=self.name, params=fn.params, result=result, types=types,
+                    errors=errors, capacity=MAX_ITEMS, snapshot=self.lib.snapshot)
+        raw = json.dumps(data, separators=(",", ":")).encode()
+        escaped = "".join(f"\\{b:02x}" for b in raw)
+        return "\n".join(validators) + f'\n(@custom "daj.one" "{escaped}")\n'
 
     def function(self, fn):
         self.fn = fn
@@ -114,6 +155,15 @@ class Emitter:
                 unsupported(e, "signed validation projection")
             return read(0)  # Only verified executable narrowing or mathematical projections.
         if op in {"==", "!=", ">", ">=", "<", "<="}:
+            if rule and op == "==" and args[0].op == "+":
+                # x + y == z over mathematical integers. For unsigned
+                # fields only, compare the difference after ruling out x > z.
+                x, y = args[0].args
+                z = args[1]
+                if all(t.op == "var" and t.kind in {"u8", "u32", "u64"} for t in (x, y, z)):
+                    a, b, c = (env[t.value] for t in (x, y, z))
+                    return (f"{a} {c} i64.le_u if (result i64) {c} {a} i64.sub {b} i64.eq "
+                            "i64.extend_i32_u else i64.const 0 end")
             signed = args[0].kind == "i32"
             if rule and (signed or args[1].kind == "i32" or
                          any(a.op == "int" and int(a.value) < 0 for a in args)):
@@ -125,10 +175,14 @@ class Emitter:
         if op in {"and", "or"}:
             yes, no = (read(1), "i64.const 0") if op == "and" else ("i64.const 1", read(1))
             return f"{read(0)} i32.wrap_i64 if (result i64) {yes} else {no} end"
+        if op == "not":
+            return f"{read(0)} i64.eqz i64.extend_i32_u"
         if rule:
             unsupported(e, f"mathematical validation operator {op}")
         if op == "loan":
             return env[v]
+        if op == "len":
+            return f"{read(0)} drop {env[self.fn.size]}"
         if op == "cell":
             return self.cell(e, env) + " i64.load"
         if op in {"+", "-", "*", "/", "%"}:
@@ -196,6 +250,17 @@ class Emitter:
             return f"{read(0)} local.set {slot} {tail}"
         if op == "index":
             return address(read(0), read(1)) + " i64.load"
+        if op in {"all", "any", "sum"}:
+            n, i, acc = env[self.fn.size], self.temp(), self.temp()
+            body = self.expr(args[-1], {**env, v: f"local.get {i}"})
+            if op == "sum":
+                update = f"local.get {acc} {body} i64.add local.set {acc}"
+            else:
+                stop = "i64.eqz" if op == "all" else "i32.wrap_i64"
+                update = f"{body} local.tee {acc} {stop} br_if 1"
+            return (f"i64.const {int(op == 'all')} local.set {acc} i64.const 0 local.set {i} "
+                    f"block loop local.get {i} {n} i64.ge_u br_if 1 {update} "
+                    f"local.get {i} i64.const 1 i64.add local.set {i} br 0 end end local.get {acc}")
         if op == "gen":
             n, i, dst = env[self.fn.size], self.temp(), self.temp()
             loc = address(f"local.get {dst}", f"local.get {i}")

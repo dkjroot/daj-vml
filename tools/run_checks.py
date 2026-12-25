@@ -55,6 +55,8 @@ def main() -> int:
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     if options.with_wasm or options.with_gpu:
+        checks.append(("verified order receipts", [sys.executable, "-m", "unittest", "-q", "test_receipt"],
+                       TOOLS / "core"))
         checks.append(("One Core Wasm", [sys.executable, "-m", "unittest", "-q", "test_one_wasm"],
                        TOOLS / "core"))
         checks.append(("compiled effects", [sys.executable, "-m", "unittest", "-q", "test_effect_wasm"],

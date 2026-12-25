@@ -77,6 +77,7 @@ class Proof:
         self.frame = ()
         self.lanes = ()
         self.mutable = {}
+        self.sigma = None
 
     def symbol(self, sort):
         # A helper may return a different permitted value on every lane.
@@ -111,7 +112,21 @@ class Proof:
         bad = z3.simplify(z3.And(self.path, guard, z3.Not(claim)))
         if z3.is_false(bad):
             return
-        model = self.budget.query(bad)
+        try:
+            model = self.budget.query(bad)
+        except Inconclusive as original:
+            if self.sigma is None:
+                raise
+            # Some solvers cannot produce a model containing a lambda as
+            # an array argument. Search exact tiny cases for a witness only.
+            # Failure to find one leaves the original obligation open.
+            for n in (0, 1):
+                small = z3.simplify(z3.substitute(bad, (self.n, z3.IntVal(n))))
+                model = self.budget.query(self.n == n, small)
+                if model is not None:
+                    break
+            else:
+                raise original
         if model is not None:
             if hasattr(self, "n") and self.decode(model, self.n) > 6:
                 # A smaller witness can be replayed directly. Never weaken
@@ -347,6 +362,37 @@ class Proof:
         self.prove(measure, True, after < before, "DESCENT", "measure must decrease")
         self.path = exit_path
 
+    def summation(self, e, env, guard, logic):
+        """A conservative model of finite sums, shared by code and contracts."""
+        i = z3.FreshInt()
+        active = z3.And(guard, i >= 0, i < self.n)
+        item = self.expr(e.args[0], {**env, e.value: i}, active, logic)
+        if self.sigma is None:
+            integer = z3.IntSort()
+            self.sigma = z3.FreshFunction(integer, z3.ArraySort(integer, integer), integer)
+
+        def total(x):
+            # Integer sums distribute over addition and subtraction. Keep
+            # all other lanes opaque, including the values outside 0..n.
+            if z3.is_add(x):
+                return z3.Sum([total(y) for y in x.children()])
+            if z3.is_sub(x) and x.num_args() == 2:
+                return total(x.arg(0)) - total(x.arg(1))
+            vector = z3.Lambda(i, x)
+            return z3.If(self.n == 0, 0, z3.If(self.n == 1, vector[0], self.sigma(self.n, vector)))
+
+        result = total(item)
+        if not logic:
+            # Base prefix is zero. Prove the step for an arbitrary active
+            # index before using its bound at n. Never narrow a logic sum.
+            limit = RANGES["u32"][1]
+            prefix = z3.FreshInt()
+            self.prove(e, z3.And(active, prefix >= 0, prefix <= i * limit),
+                       z3.And(prefix + item >= 0, prefix + item <= (i + 1) * limit,
+                              fit(prefix + item, "u64")), "OVERFLOW", "sum must fit u64")
+            self.path = z3.And(self.path, z3.Implies(guard, z3.And(result >= 0, result <= self.n * limit)))
+        return result
+
     def expr(self, e, env, guard, logic=False):
         self.budget.remaining()
         op, value, args = e.op, e.value, e.args
@@ -369,13 +415,15 @@ class Proof:
             # already proved the caller's error contract before assuming ok.
             self.path = z3.And(before, z3.ForAll(i, z3.Implies(active, self.path)))
             return Vector(leaves(item, lambda x: z3.Lambda(i, x)))
+        if op == "sum":
+            return self.summation(e, env, guard, logic)
         if op in {"all", "any"}:
             lo, hi = read(args[0]), read(args[1])
             self.prove(e, guard, z3.And(fit(lo, "u32"), fit(hi, "u32")), "BOUNDS",
                        "quantifier bounds must fit u32")
             i = z3.FreshInt()
             inside = z3.And(lo <= i, i < hi)
-            claim = self.expr(args[2], {**env, value: i}, z3.And(guard, inside), True)
+            claim = self.expr(args[2], {**env, value: i}, z3.And(guard, inside), logic)
             return (z3.ForAll(i, z3.Implies(inside, claim)) if op == "all"
                     else z3.Exists(i, z3.And(inside, claim)))
         if op == "loan":

@@ -322,6 +322,7 @@ experiments only. A released grammar accepts one spelling per construct.
 |Error propagation|`try e`|
 |Function value|`\x, y -> x * y` (always pure)|
 |Logic|`and`, `or`, `not`, `=>`, `all x in r: p`, `any x in r: p`|
+|Whole-array operations in One Core|`sum[n](\i -> xs[i])` widens each executable `u32` item into a `u64` total. `all i < n: p` and `any i < n: p` also run over the full array.|
 |Parameter modes|`x: T` by value, `x: &T` for an exclusive loan, `x: &read T` for observation. Mark loans at the call too.|
 |Tagged template|`sql"… {v} …"`, `html"…"`|
 |Proofs|`inv`, `measure`, `lemma`, `ghost`, `assert e by { }`, `check(e)`|
@@ -1666,6 +1667,11 @@ arrays, whose function arguments must be shared-plane:
 |`scatter(dst, idx, vals)`|Parallel write; index distinctness is a proof obligation.|
 |`stencil(xs, window, f)`|Neighbourhood computation with defined boundary handling.|
 |`gen[n](f)`, `gen[m, n](f)`|Build an array from an index function.|
+
+The [executable One Core subset](core.md#whole-array-operations) uses
+the declared length in `sum[n]` and `gen[n]`. An ordinary sized helper
+declares its length once, as in `fn copy[n](xs: [n]u32)`. A caller
+writes `copy(xs)`. The argument supplies the length.
 
 ```daj
 fn saxpy[n](a: f32, x: [n]f32, y: [n]f32) -> [n]f32 {
