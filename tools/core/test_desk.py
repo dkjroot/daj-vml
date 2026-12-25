@@ -94,7 +94,7 @@ class Shop(unittest.TestCase):
         policy, upgrade = baseline(self.code)
         self.assertEqual(policy["cases"], 8)
         self.assertEqual(upgrade["cases"], 15)
-        self.assertEqual(upgrade["reused"], 6)
+        self.assertEqual(upgrade["reused"], 11)
         self.assertEqual(upgrade["checked"], ["checkout", "confirm", "discounted", "first_quote", "max_gross",
                                               "quote", "quote_lines"])
 
@@ -119,7 +119,7 @@ class Shop(unittest.TestCase):
             self.assertEqual([receipt[k] for k in ("units", "gross", "total", "saved")], [3, 3240, 2981, 259])
 
     def test_capacity_change_reaches_both_hosts(self):
-        types, sources, reviews = Catalogue.sources(SOURCE / "desk.toml")
+        types, sources, reviews = Catalogue.sources(SOURCE / "book.toml")
         sources["capacity"] = tuple(s.replace(" 32", " 1") for s in sources["capacity"])
         app = Programs(Catalogue(types, sources, reviews, pure=self.code.library.pure))
         with TemporaryDirectory() as folder, running(Path(folder) / "o.sqlite", app) as (url, desk), chromium() as b:
@@ -205,3 +205,34 @@ class Shop(unittest.TestCase):
             self.assertTrue(page.is_disabled("#place"))
             self.assertEqual(page.inner_text("#total"), "—")
             self.assertFalse(errors, errors)
+
+    def test_lost_http_reply_reuses_exact_request(self):
+        with TemporaryDirectory() as folder, running(Path(folder) / "o.sqlite", self.code) as (url, desk), chromium() as b:
+            page = b.new_page()
+            page.set_default_timeout(7000)
+            page.goto(url)
+            page.get_by_text("A5 linen notebook").click()
+            for endpoint, button, stage in (("place", "Place order", 0), ("change", "Mark packed", 1)):
+                sends = []
+
+                def lose_first(route):
+                    request = route.request
+                    sends.append((request.headers["x-request-id"], request.post_data))
+                    if len(sends) == 1:
+                        self.assertEqual(route.fetch().status, 200)
+                        route.abort("failed")
+                    else:
+                        route.continue_()
+
+                page.route("**/" + endpoint, lose_first)
+                page.get_by_role("button", name=button).click()
+                page.wait_for_selector("#retry")
+                self.assertEqual(desk.list()[0]["stage"], stage)
+                self.assertTrue(page.is_disabled("#place"))
+                page.click("#retry")
+                page.wait_for_selector(f".s{stage}")
+                self.assertEqual(len(sends), 2)
+                self.assertEqual(*sends)
+                self.assertTrue(page.is_hidden("#retry"))
+            row, = desk.list()
+            self.assertEqual(row["version"], 2)

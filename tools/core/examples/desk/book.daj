@@ -1,0 +1,6 @@
+type Limit = overflow
+type Conflict = conflict
+type RevisionError = stale | overflow
+type OrderRow = {stage: Stage, version: u32, total: u64} valid true
+cap Book model rows: [1]OrderRow
+@transactional spec Book

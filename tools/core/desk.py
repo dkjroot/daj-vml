@@ -1,11 +1,10 @@
 """Local order desk. Host-owned I/O, compiled DAJ pricing, workflow and workers."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import re
 import sqlite3
 from threading import Lock
 
@@ -14,6 +13,7 @@ from library import Library
 from library_io import distinct, manifest, read
 from one_wasm import Image
 from one_emit import MAX_ITEMS
+from order_store import OrderStore, Rejected, expect, integer
 from task_scope import compile_scope
 from tree import Diagnostic
 from wasm_build import build
@@ -23,45 +23,17 @@ from wgsl_emit import WIDTH
 HERE = Path(__file__).parent
 EXAMPLES = HERE / "examples"
 SOURCE = EXAMPLES / "desk"
+BOOK = SOURCE / "book.toml"
 PRODUCTS = [(105, "A5 linen notebook", 1295), (207, "Brass page clips", 650),
             (314, "Ink pen · midnight", 895), (407, "Grid paper pad", 495),
             (525, "Letterpress cards", 1050), (638, "Cotton pencil case", 1595)]
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP,
-    stage INTEGER NOT NULL DEFAULT 0 CHECK(stage BETWEEN 0 AND 3),
-    version INTEGER NOT NULL DEFAULT 1, receipt TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS actions (
-    token TEXT PRIMARY KEY, command TEXT NOT NULL, reply TEXT NOT NULL
-);
-"""
-
-
-class Rejected(ValueError):
-    pass
-
-
-def expect(ok, message="Invalid order request."):
-    if not ok:
-        raise Rejected(message)
-
-
-def integer(v, low=0, high=2**32-1):
-    return type(v) is int and low <= v <= high
-
-
-def records(db):
-    return [dict(id=i, created=created, stage=stage, version=v, **json.loads(receipt))
-            for i, created, stage, v, receipt in db.execute(
-                "SELECT id,created,stage,version,receipt FROM orders ORDER BY id DESC")]
 
 
 class Programs:
     def __init__(self, library=None):
         if library is None:
             pure = Library(manifest(EXAMPLES / "library.toml"))
-            library = Catalogue.load(SOURCE / "desk.toml", pure=pure)
+            library = Catalogue.load(BOOK, pure=pure)
         self.library = library
         lookup = library.pure._sources["first"]
         self.lookup = build(lookup.body, lookup.spec, library=library.pure)
@@ -69,6 +41,10 @@ class Programs:
         self.summary = Image(self.library, "summarise")
         self.capacity = Image(self.library, "capacity")
         self.confirm = Image(self.library, "confirm")
+        self.replay = Image(library, "replay")
+        self.same_words = Image(library, "same_words")
+        self.revise = Image(library, "revise")
+        self.record = Image(library, "record", grant="Book")
         self.plan = compile_scope(read(SOURCE / "workers.daj"), self.library, wasm=True)
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
         self.chart = program("savings")
@@ -80,20 +56,19 @@ class Desk:
     def __init__(self, path, programs, workers):
         self.path, self.code, self.workers = path, programs, workers
         self.lock = Lock()
-        with closing(sqlite3.connect(path)) as db:
-            db.executescript(SCHEMA)
+        self.store = OrderStore(path, programs)
 
     def list(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            return records(db)
+        return self.store.list()
 
     def jobs(self, pool, values):
         worker = self.workers.tasks[pool]
         # The single dispatcher owns collection. Stay below the queue limit
         # even if neither pricing worker has started running yet.
         results = []
-        for i in range(0, len(values), worker.plan.queue):
-            batch = values[i:i+worker.plan.queue]
+        width = min(worker.plan.queue, worker.plan.outcomes)
+        for i in range(0, len(values), width):
+            batch = values[i:i+width]
             for item in batch:
                 if worker.offer(item).kind != "accepted":
                     raise RuntimeError("worker unavailable")
@@ -104,7 +79,7 @@ class Desk:
                 results.append(item.value)
         return results
 
-    def place(self, db, data):
+    def place(self, data):
         expect(data.keys() == {"items", "reference", "snapshot", "expected"})
         expect(data["snapshot"] == self.code.library.snapshot, "Pricing changed. Reload before placing an order.")
         ref, items = data["reference"], data["items"]
@@ -139,33 +114,16 @@ class Desk:
         detail = [dict(item, name=name, unit=line["unit"], **q)
                   for item, name, line, q in zip(items, labels, lines, preview, strict=True)]
         receipt = dict(reference=ref.strip(), lines=detail, snapshot=data["snapshot"], **decision["ok"])
-        return db.execute("INSERT INTO orders(receipt) VALUES(?)", (json.dumps(receipt),)).lastrowid
+        return receipt
 
-    def transition(self, db, data):
-        expect(data.keys() == {"id", "version", "cancel"} and integer(data["id"], 1)
-               and integer(data["version"], 1) and type(data["cancel"]) is bool)
-        row = db.execute("SELECT stage FROM orders WHERE id=? AND version=?",
-                         (data["id"], data["version"])).fetchone()
-        expect(row is not None, "Order changed or missing. Refresh the order book.")
-        result, = self.jobs("workflow", [dict(stage=row[0], cancel=data["cancel"])])
+    def transition(self, stage, cancel):
+        result, = self.jobs("workflow", [dict(stage=stage, cancel=cancel)])
         expect("ok" in result, "This order is closed to that change.")
-        db.execute("UPDATE orders SET stage=?,version=version+1 WHERE id=?", (result["ok"], data["id"]))
-        return data["id"]
+        return result["ok"]
 
     def apply(self, action, token, data):
-        expect(type(token) is str and re.fullmatch("[a-zA-Z0-9-]{16,64}", token))
-        expect(action in ("place", "change") and type(data) is dict)
-        body = json.dumps([action, data], sort_keys=True, allow_nan=False)
-        with self.lock, closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT command,reply FROM actions WHERE token=?", (token,)).fetchone()
-            if old:
-                expect(body == old[0], "This request ID was used for different data.")
-                return json.loads(old[1])
-            key = self.place(db, data) if action == "place" else self.transition(db, data)
-            reply = dict(id=key)
-            db.execute("INSERT INTO actions VALUES(?,?,?)", (token, body, json.dumps(reply)))
-            return reply
+        with self.lock:
+            return self.store.apply(action, token, data, self.place, self.transition)
 
 
 def server(desk, port=0):

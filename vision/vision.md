@@ -435,12 +435,27 @@ A test changes the maximum to one line. The browser disables another
 addition and the server rejects a second line without either host being
 edited. The normal limit remains 32.
 
-Keep [host responsibilities](platform.md#the-order-desk-boundary) explicit.
-The next candidates are the request and version checks around persistence,
-then the relationship between an accepted receipt and a durable write.
-For each change, keep an independent test of the original behaviour,
-reject a deliberately broken implementation and exercise the new rule
-through the real application.
+### Milestone 18 — Verified persistence and request handling
+
+The [order book](../tools/core/README.md#verified-order-book) makes a
+lost response a recoverable event. A customer can place an order, lose
+the confirmation, then retry the same request even after someone packs
+it. The answer is the original order ID. There is still one order and
+one packing action. Reusing the request token for different data fails.
+
+DAJ verifies the replay decision, the version check and the atomic
+transition of one projected order. A stale writer cannot advance the
+version. Packing or dispatching cannot change the agreed price. The
+[SQLite adapter](platform.md#the-order-desk-boundary) checks the staged
+receipt, request and audit event against the planned values before
+committing all three. Independent writers, abrupt process exit and
+lost HTTP replies exercise the parts that still depend on the host.
+
+The next step towards a smaller trusted host is to make the mapping
+between a DAJ capability and stored records explicit and reusable.
+The compiler should be able to derive the read and write set and check
+the adapter against it. Keep separate evidence for the DAJ transition,
+the bytes actually stored and recovery after a lost reply.
 
 ### Long-term goal — DAJ builds DAJ
 

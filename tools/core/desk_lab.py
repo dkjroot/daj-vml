@@ -4,7 +4,8 @@ import argparse
 import json
 from time import perf_counter
 
-from desk import Programs, SOURCE
+from desk import BOOK, Programs, SOURCE
+from book_lab import TASKS, prompt as book_prompt, assess, integrated, read_book
 from domain_lab import HERE, label, local_chat, save
 from domain_library import Catalogue
 from library_io import read
@@ -16,6 +17,8 @@ from tree import Diagnostic
 def trial(programs, name):
     lib = programs.library
     spec, body = lib.raw[name]
+    if name in TASKS:
+        return spec, book_prompt(lib, name)
     if name in ("summarise", "confirm"):
         types, _, _ = Catalogue.sources(SOURCE / "desk.toml")
         helpers = ("capacity", "same_quotes", "quote_lines", "summarise", "advance", "quote")
@@ -47,7 +50,9 @@ def trial(programs, name):
 def evaluate(programs, name, source, *, return_library=False):
     lib = programs.library
     spec, _ = trial(programs, name)
-    types, sources, reviews = Catalogue.sources(SOURCE / "desk.toml")
+    if name in TASKS:
+        return assess(lib, BOOK, name, source)
+    types, sources, reviews = Catalogue.sources(BOOK)
     sources[name] = spec, source
     start = perf_counter()
     if name in ("summarise", "confirm"):
@@ -144,18 +149,20 @@ The built-in forms sum[n] and gen[n] always keep the size.
 """
 
 
-def writer(programs, run, replay, *, receipt=False, call_guide=False):
+def writer(programs, run, replay, *, receipt=False, call_guide=False, book=False):
     folder = HERE / ".runs" / label(run)
     if not replay:
         folder.mkdir(parents=True)
-    for name in (("summarise", "confirm") if receipt else ("advance", "discounted")):
+    tasks = ("summarise", "confirm") if receipt else ("advance", "discounted")
+    accepted = {}
+    for name in (TASKS if book else tasks):
         _, initial = trial(programs, name)
         if call_guide:
             initial = CALL_GUIDE + initial
         content = initial
         for attempt in (1, 2):
             request = dict(model="local-chat", messages=[dict(role="user", content=content)],
-                           stream=False, max_tokens=4096 if receipt else 2048, temperature=0)
+                           stream=False, max_tokens=4096 if receipt or book else 2048, temperature=0)
             path = folder / f"{name}-{attempt}.json"
             if replay:
                 saved = json.loads(read(path))
@@ -168,23 +175,34 @@ def writer(programs, run, replay, *, receipt=False, call_guide=False):
             print(name, attempt, reply["tokens"])
             try:
                 print(evaluate(programs, name, reply["text"]))
+                accepted[name] = reply["text"]
                 break
             except (ValueError, Inconclusive) as exc:
                 print("rejected", getattr(exc, "code", type(exc).__name__))
                 content = initial + "\nPrior reply\n" + reply["text"] + "\nCorrect this issue\n" + str(exc)
+    if book and len(accepted) == len(TASKS):
+        print(integrated(programs.library, accepted))
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name", nargs="?")
     p.add_argument("--replay", action="store_true")
+    p.add_argument("--book", action="store_true", help="generate replay, version and atomic write operations")
+    p.add_argument("--read-book", action="store_true", help="fresh independent readings of proposed outcomes")
     p.add_argument("--receipt", action="store_true", help="generate the two receipt functions from contracts")
     p.add_argument("--call-guide", action="store_true", help="add the sized-call example to the receipt card")
     args = p.parse_args()
+    if args.read_book and (not args.name or args.book or args.receipt):
+        p.error("use --read-book with a separate run name")
+    if args.book and (not args.name or args.receipt):
+        p.error("use --book with a run name and without --receipt")
     if (args.call_guide and not args.receipt) or ((args.replay or args.receipt) and not args.name):
         p.error("give a run name for --receipt or --replay and pair --call-guide with --receipt")
     programs = Programs()
-    if args.name:
-        writer(programs, args.name, args.replay, receipt=args.receipt, call_guide=args.call_guide)
+    if args.read_book:
+        read_book(programs, args.name, args.replay)
+    elif args.name:
+        writer(programs, args.name, args.replay, receipt=args.receipt, call_guide=args.call_guide, book=args.book)
     else:
         print(baseline(programs))

@@ -1,0 +1,18 @@
+@atomic(db)
+fn record(db: &Book, placing: bool, expected: u32, target: Stage, amount: u64) -> r: u32 ! RevisionError
+  changes db.rows[0].stage, db.rows[0].version, db.rows[0].total, db.audit
+  post r is err(stale) == (old(db.rows[0].version) != expected or placing != (old(db.rows[0].version) == 0))
+  post r is err(overflow) == (not placing and old(db.rows[0].version) == expected and expected == 4294967295)
+  post r is ok(v) => v == old(db.rows[0].version) + 1 and db.rows[0].version == v
+  post r is ok(v) => (placing => u8(db.rows[0].stage) == 0 and db.rows[0].total == amount)
+  post r is ok(v) => (not placing => u8(db.rows[0].stage) == u8(target) and db.rows[0].total == old(db.rows[0].total))
+  post r is err(stale) or r is err(overflow) => db.rows[0].version == old(db.rows[0].version) and u8(db.rows[0].stage) == u8(old(db.rows[0].stage)) and db.rows[0].total == old(db.rows[0].total)
+{
+  atomic &db {
+    let v = try revise(placing, db.rows[0].version, expected);
+    db.rows[0].stage = if placing { Stage(0) } else { target };
+    db.rows[0].total = if placing { amount } else { db.rows[0].total };
+    db.rows[0].version = v;
+    ok(v)
+  }
+}

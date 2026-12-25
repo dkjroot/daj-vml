@@ -26,7 +26,9 @@ async function request(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
     const reason = await response.json().catch(() => ({}));
-    throw Error(reason.error || "The order desk is unavailable.");
+    const failure = Error(reason.error || "The order desk is unavailable.");
+    failure.rejected = response.status === 400 || response.status === 403;
+    throw failure;
   }
   return response.json();
 }
@@ -188,15 +190,26 @@ async function refresh() {
   render();
 }
 
+let pending;
 async function send(action, data, id) {
-  if (busy || !data) return;
+  if (busy || pending || !data) return;
+  pending = {action,id,body:JSON.stringify(data)};
+  await submitPending();
+}
+
+async function submitPending() {
+  if (busy || !pending) return;
+  const {action,id,body} = pending;
   busy = true;
   $("builder").inert = true;
+  $("orders").inert = true;
   $("place").disabled = true;
+  $("retry").hidden = true;
   info("Saving…");
   try {
     const reply = await request("/"+action,{method:"POST", headers:{"Content-Type":"application/json",
-      "X-Request-ID":id},body:JSON.stringify(data)});
+      "X-Request-ID":id},body});
+    pending = null;
     if (action==="place") fill([]);
     $("filter").value = "all";
     await refresh();
@@ -204,11 +217,20 @@ async function send(action, data, id) {
     const current = orders.findIndex(o=>o.id===reply.id);
     if (current>=0) $("orders").children[current].open = true;
   } catch (error) {
-    info(error.message + " Refresh the order book to check the outcome.",true);
+    if (!pending) {
+      info("Saved. Refresh to see the updated order book.",true);
+    } else if (error.rejected) {
+      pending = null;
+      info(error.message,true);
+    } else {
+      info("No confirmation yet. Retry here to check or finish this request without duplicating it.",true);
+      $("retry").hidden = false;
+      $("retry").focus();
+    }
   } finally {
     busy = false;
-    $("builder").inert = false;
-    $("place").disabled = !preview;
+    $("builder").inert = $("orders").inert = Boolean(pending);
+    $("place").disabled = Boolean(pending) || !preview;
   }
 }
 
@@ -238,7 +260,8 @@ async function start() {
     $("products").append(pick);
   }
   $("filter").onchange = render;
-  $("refresh").onclick = () => { info(""); refresh().catch(e=>info(e.message,true)); };
+  $("retry").onclick = submitPending;
+  $("refresh").onclick = () => { if (!pending) info(""); refresh().catch(e=>info(e.message,true)); };
   fill([]);
   try {
     gpu = await gpuExecutor({savings:catalogue.shader},{limit:catalogue.max_items,width:catalogue.width});

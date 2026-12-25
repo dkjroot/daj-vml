@@ -1,0 +1,34 @@
+base = "desk.toml"
+types = "book.daj"
+
+[review]
+Limit = { decision = "candidate", reason = "Same checked arithmetic failure as the document counter." }
+successor = { decision = "candidate", reason = "Reuse the document service counter for order versions.", parts = "Import the existing declaration and implementation unchanged." }
+Conflict = { decision = "candidate", reason = "A reused key with different data also conflicts in a job queue." }
+RevisionError = { decision = "candidate", reason = "Missing or exhausted versions apply to other versioned stores." }
+OrderRow = { decision = "private", reason = "Projection of a shop order." }
+Book = { decision = "private", reason = "Only this shop may stage order changes." }
+same_words = { decision = "candidate", reason = "Compare encoded records or binary protocol frames exactly.", parts = "One universal test over paired words." }
+replay = { decision = "candidate", reason = "Duplicate job submissions also need exact replay.", parts = "Reuse same_words once for an existing token." }
+revise = { decision = "candidate", reason = "Version zero denotes absence in many create and update protocols.", parts = "Check the revision then reuse successor." }
+record = { decision = "private", reason = "The shop projects a single locked order.", parts = "Reuse revise and stage the approved fields together." }
+
+[[component]]
+spec = "../documents/successor.spec.daj"
+body = "../documents/successor.daj"
+
+[[component]]
+spec = "same_words.spec.daj"
+body = "same_words.daj"
+
+[[component]]
+spec = "replay.spec.daj"
+body = "replay.daj"
+
+[[component]]
+spec = "revise.spec.daj"
+body = "revise.daj"
+
+[[component]]
+spec = "record.spec.daj"
+body = "record.daj"

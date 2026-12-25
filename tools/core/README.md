@@ -1337,7 +1337,10 @@ input limit and a ten million instruction fuel budget in Wasmtime.
 Values, pointers and unsigned products occupy 64 bits. A nonzero error
 tag invalidates the whole result. The host discards the entire arena
 after reading the result or on a trap. A resource fault is a host failure.
-The native host checks the postconditions. The [browser loader](one_loader.js)
+The native host also checks postconditions. Its separate budget of two
+million interpreter steps can run out on nested quantifiers even when
+the Wasm finishes within budget. The input limit is a size ceiling.
+The [browser loader](one_loader.js)
 reads the emitted type layout and calls the compiled validators. A module
 without the complete browser interface is refused. Load only trusted builds.
 
@@ -1431,8 +1434,9 @@ Use `--port 8097` to choose another port or `--db PATH` for a separate
 SQLite file. The default is `tools/core/.runs/orders.sqlite`. Keep it
 private. This single-user local example has no accounts, payment processing
 or remote access controls. Use sample data. Drafts live only in the tab.
-After losing a reply, refresh the order book before making a fresh request.
-An unchanged draft retries with the same request ID until edited or reloaded.
+If a reply goes missing, use **Retry the same request**. Keep the tab open
+until you get an answer. After a reload, check the order book before
+starting again. A new draft gets a new request ID.
 
 The preview calls DAJ Wasm. The server uses the verified first-match
 search to retrieve prices for up to 32 lines, then checks the whole
@@ -1445,9 +1449,9 @@ supplies the CPU chart if the GPU is unavailable or a comparison fails.
 Each horizontal bar follows one line in order.
 
 The [workflow](examples/desk/advance.daj) drives both available buttons
-and allowed server transitions. The host checks the order version and
-commits the change and request receipt together. Python owns HTTP, SQLite,
-worker supervision and request replay. JavaScript owns the DOM, input
+and allowed server transitions. DAJ checks the version and decides
+whether to replay a saved reply. Python owns HTTP, SQLite and
+worker supervision. JavaScript owns the DOM, input
 adapters and drawing. Those hosts and the Wasm and GPU translations are
 tested parts of the trusted base. This example uses real SQLite transactions
 for variable-length orders. The DAJ transactional table model still has
@@ -1499,7 +1503,7 @@ the browser and worker, reject a stale implementation and catch a wrong
 rounding bias. Run `python tools/run_checks.py --with-gpu` with the GPU
 test dependencies to include the whole shop and the browser chart.
 
-The milestone 17 catalogue now has thirteen mixed functions. A change
+The milestone 17 catalogue has thirteen mixed functions. A change
 to the discount implementation rechecks seven including `confirm`
 and reuses the other six proofs.
 
@@ -1529,3 +1533,91 @@ The original writer repeated `[n]` when calling a sized function. The
 extra example shows that `copy(xs)` infers its length while `sum[n]`
 keeps it. This was one development run per condition on the same local
 alias of unknown revision. It does not establish a general success rate.
+
+### Verified order book
+
+Try opening the shop in two tabs. Place an order and refresh both tabs.
+Pack it in the first tab, then try to cancel the old version in the
+second. The second tab asks you to refresh. You'll see the packed order
+and its original total. You can then make a fresh decision.
+
+The [order book](examples/desk/book.toml) adds five operations to the
+shop catalogue, including the document example's existing checked
+[successor](examples/documents/successor.daj). A discount-only edit
+now rechecks seven mixed functions and reuses eleven proofs.
+
+1. [Replay](examples/desk/replay.daj) checks the canonical command,
+   including the operation, against the one saved for this token.
+   An exact match returns the original order ID even if the workflow
+   or catalogue has since changed. Different data with that token fails.
+2. [Revise](examples/desk/revise.daj) requires zero for a new row and
+   the current positive version for a change. It refuses to wrap a
+   full counter. [Record](examples/desk/record.daj) applies this check
+   to a private copy of the order's stage, version and total. It creates
+   the row at version one or advances it once while preserving the price.
+3. The [SQLite adapter](order_store.py) writes the order, original
+   command and reply, and an audit event. It reads all three back and
+   calls [same_words](examples/desk/same_words.daj) before committing.
+   It keeps older orders and successful request tokens. The new
+   `order_events` table starts with the first new write. Old decisions
+   don't acquire invented audit history.
+
+Only committed successes bind a token. This is the local shop's policy.
+The separate document example uses `@idempotent(request)` with a wider
+protocol covering pending and failed requests. The shop trusts SQLite,
+row selection, encoding and the host's wiring of DAJ results to writes.
+See the [boundary and assumptions](../../vision/platform.md#the-order-desk-boundary).
+
+With the Wasm environment activated on Windows or Linux, run the
+following from the repository root. Tests use temporary databases.
+
+~~~text
+python -m unittest discover -s tools/core -p test_book.py -v
+~~~
+
+The checks include separate writers, abrupt process exit before and
+after commit, bad staged data and deliberately broken DAJ bodies.
+The GPU suite also drops a real HTTP reply after placement and packing,
+then checks that the browser repeats the exact command and token.
+
+### Order book authoring trial
+
+With a local chat model on port 8011, supply a fresh run name. The
+second command checks the saved attempts offline.
+
+~~~text
+python tools/core/desk_lab.py my-book --book
+python tools/core/desk_lab.py my-book --book --replay
+python tools/core/desk_lab.py my-reading --read-book
+python tools/core/desk_lab.py my-reading --read-book --replay
+~~~
+
+Each independent prompt includes the [reference card](book_card.md),
+types, a helper interface and the approved contract. The writer sees
+no solution or test cases. Each attempt has a 4,096 output token limit
+at temperature zero. One repair may see the failed reply and diagnostic.
+The [checks](book_lab.py) require the named library import, rebuild
+proofs and compare compiled results and staged state with a separate
+Python calculation.
+
+| Task | Attempts | Output tokens | Cases passed |
+|---|---|---|---|
+| Replay a matching command | 1 | 337 | 12 |
+| Check and advance a version | 1 | 868 | 50 |
+| Stage the atomic write | 2 | 1,348 + 952 | 200 |
+
+The first atomic attempt returned a plain u32. The diagnostic showed
+how to wrap success in `ok(value)`. The repair passed. These are three
+development tasks on the local `local-chat` alias of unknown revision.
+Each task starts from the approved library. All three generated bodies
+also passed together in a temporary shop through placement, packing,
+restart, replay, changed data under a used key and a stale update.
+The normal shop uses the reviewed implementations. The generated
+candidates stay in the ignored run folder.
+
+The last two commands run and replay nine blind readings of proposed
+outcomes. Each fresh request sees the relevant declarations, rules,
+inputs and candidate answer. All nine judgements agreed with the
+compiled functions, including a stale update with a correct error and
+an incorrect final stage. The reader used the same alias as the writer,
+with a 1,024 token limit. A second model family remains untested.

@@ -1,0 +1,6 @@
+fn replay[n](seen: bool, saved: [n]u32, request: [n]u32) -> r: bool ! Conflict
+  post r is err(conflict) == (seen and (any i < n: saved[i] != request[i]))
+  post r is ok(hit) => hit == seen
+{
+  if seen and not same_words(saved, request) { err(conflict) } else { ok(seen) }
+}

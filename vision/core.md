@@ -721,6 +721,35 @@ typed revisions still requires a separate migration.
   field. An unconfirmed counterexample stays open. In-place unkeyed
   idempotence is future work.
 
+### A projected order transaction
+
+The [order book catalogue](../tools/core/examples/desk/book.toml)
+extends the quotation and workflow catalogue. The exclusive capability
+covers one selected row. Its [atomic entry](../tools/core/examples/desk/record.spec.daj)
+declares changes to stage, version, total and the provider audit.
+The following obligations apply to every admitted projection.
+
+| Condition | Visible result |
+|-|-|
+| Version differs from expected, or create/update disagrees with presence | `stale` and the entry row unchanged |
+| Matching update at the largest u32 | `overflow` and the entry row unchanged |
+| Create at zero | Version one, initial stage and approved total |
+| Update at a matching positive version below the limit | Exactly one increment, supplied stage and original total |
+
+The guard reuses the existing checked [successor](../tools/core/examples/documents/successor.daj).
+The runtime discards the staged copy on checked failure. The host keeps
+the SQLite transaction private until the three [readbacks](platform.md#the-order-desk-boundary)
+pass. This projection leaves the correspondence between the selected
+row, worker inputs and durable SQL effects in the trusted adapter.
+
+The shop has an application-level replay contract. A single local
+caller shares a token namespace across both operations. A successful
+command binds its token to the complete canonical command and original
+reply. Replay precedes version, workflow and pricing checks. A failed
+transaction leaves no binding. The [decision](../tools/core/examples/desk/replay.spec.daj)
+compares complete word vectors. The separate keyed annotation below
+also covers pending attempts and terminal application failures.
+
 ### Attempts and logical requests
 
 `@idempotent(request)` uses a nominal `u64` parameter. Scope its value

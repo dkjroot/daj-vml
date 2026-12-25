@@ -40,7 +40,9 @@ the shop rules from the authority to perform I/O.
 | Do all three views of the order agree? | DAJ `confirm` checks the server price, preview and worker quotes in order. A discrepancy on one line blocks the receipt even if the sums agree. |
 | What totals can be shown or persisted? | DAJ `summarise` computes units, gross, net and savings. A valid totals record reconciles gross with net plus savings. |
 | May this order be packed, dispatched or cancelled? | DAJ `advance` determines the available actions and checks the requested transition. |
-| Who can publish a change? | The local Python host checks the version and request ID, issues statements and commits the order and action receipt in SQLite. |
+| Has this request succeeded before? | The host looks up the token. DAJ `replay` compares the saved and incoming commands and returns fresh, replay or conflict. |
+| Which version can be written? | DAJ `revise` checks creation, missing rows, stale versions and overflow. The atomic `record` stages the stage, version and total. |
+| Who can publish a change? | The SQLite adapter writes the order, action receipt and audit event in a single transaction. DAJ `same_words` checks the three readbacks. |
 
 The browser loads the type layout and validators emitted with each supported
 module. It handles DOM input, presentation and device access. The server
@@ -49,6 +51,32 @@ jobs, maps checked failures and decides when to invoke the database.
 The database, adapters, compiler, solver and runtimes remain trusted.
 A passing proof for a DAJ function cannot establish that its host called
 it with the correct data or published only its approved result.
+
+The [order adapter](../tools/core/order_store.py) takes a SQLite write
+reservation before looking up a token. Each fresh command selects one
+order. Version zero represents an absent row. A present row must have
+a positive u32 version. An update also names the expected version in
+the SQL predicate and must affect exactly one row. A transaction must
+account for three row changes on its fresh connection. A second writer
+uses a separate connection and observes the committed decision.
+
+The adapter projects the selected row into the [Book model](../tools/core/examples/desk/book.daj).
+The approval supplies the amount on creation. The workflow supplies
+the target stage on update. Variable-length lines, keys and timestamps
+are outside the projection. Before commit, the adapter reads back the
+order ID, stage, version and full receipt, the token, command and reply,
+and the token and audit event. The creation timestamp belongs to SQLite.
+The comparison uses length-prefixed UTF-8 packed into little-endian u32
+words with zero padding. The length distinguishes trailing zero bytes.
+This is exact comparison under the trusted encoder and row selection.
+
+The browser keeps the outstanding command and token in memory until a
+reply arrives. It offers an explicit retry after a transport failure.
+Closing or reloading the tab loses that pending command. The server
+retains successful decisions in the local database. Process termination
+tests cover the two sides of commit with SQLite synchronous mode FULL.
+Power failure, faulty storage and hostile changes to the database are
+outside those tests.
 
 ## 2. The designer–LLM workflow
 

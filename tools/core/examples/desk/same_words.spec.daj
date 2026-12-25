@@ -1,0 +1,2 @@
+fn same_words[n](a: [n]u32, b: [n]u32) -> r: bool
+  post r == (all j < n: a[j] == b[j])

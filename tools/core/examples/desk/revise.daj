@@ -1,0 +1,11 @@
+fn revise(placing: bool, current: u32, expected: u32) -> r: u32 ! RevisionError
+  post r is err(stale) == (current != expected or placing != (current == 0))
+  post r is err(overflow) == (not placing and current == expected and current == 4294967295)
+  post r is ok(v) => v == current + 1
+{
+  if current != expected or placing != (current == 0) {
+    err(stale)
+  } else {
+    ok(try successor(current))
+  }
+}
