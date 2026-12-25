@@ -1365,3 +1365,30 @@ events and joins. Each job gets a fresh instance. Checked jobs can observe
 interruption on entry and after computation, before handing off the reply.
 Guaranteed work already running finishes. The host treats a trap as a
 scope failure. Resource bounds and thread scheduling remain host obligations.
+
+### Browser WebGPU
+
+Use the GPU environment on Windows or Linux with a hardware adapter
+available to both native WebGPU and bundled Chromium. Run
+`python tools/core/webgpu_lab.py` from the repository root. Windows
+uses D3D11 for headless Chromium. Linux needs a working hardware graphics
+stack and permissions for the render device. A software adapter fails
+this measurement.
+
+The [thumbnail](examples/kernels/luma.daj) converts three byte planes
+to rounded greyscale. The [reduction](examples/kernels/light.daj)
+requests an exact binary32 sum of byte values divided by 256. In this
+specialised declaration the slash specifies an exact rational scale.
+The compiler accepts only normal power-of-two scales and proves the
+partial-sum bounds before emitting a single workgroup tree. Each lane
+owns one residue class, then uniform barriers separate disjoint pair
+merges. Each scaled subtotal fits 24 significant bits. This assumes
+conforming binary32 conversion, multiplication and addition. General
+floating-point expressions and approximate sums remain outside this rule.
+
+In one local RTX 3090 run, the browser medians over ten warm 64 by 64
+images were 0.6 ms for the map and 0.4 ms for the reduction. The two
+dispatches moved 81,924 bytes altogether including expanded byte cells
+and readback. Measurements include buffer creation, upload, queueing,
+execution and readback. They exclude initial compilation, input validation
+and the CPU cross-check. There is no claim of a speedup at this size.

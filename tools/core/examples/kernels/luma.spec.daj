@@ -1,0 +1,3 @@
+kernel luma[n](red: [n]u8, green: [n]u8, blue: [n]u8) -> out: [n]u32
+  each i in 0..n
+  post all j < n: out[j] == (77 * u32(red[j]) + 150 * u32(green[j]) + 29 * u32(blue[j]) + 128) / 256

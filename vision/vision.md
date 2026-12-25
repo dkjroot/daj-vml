@@ -408,9 +408,10 @@ settled Rust-style syntax before freezing the grammar or training on it.
     Compiled transitions receive private snapshots. The host retains
     publication and scheduling authority. Recovery, isolation and job
     accounting tests cover interrupted rename and busy-shop shutdown.
-15. **Practical GPU computing.** Add browser WebGPU and measure a useful
-    workload such as image processing, including transfer costs. Require
-    proofs for rearranged reductions and explicit floating-point contracts.
+15. **[Practical GPU computing](../tools/core/README.md#browser-webgpu).**
+    Browser WebGPU runs a verified thumbnail conversion and an exact
+    binary32 reduction with a proof of partial-sum bounds. Measurements
+    include transfers. General floating-point tolerances remain open.
 16. **A complete DAJ application.** Build the order-management application
     across UI, server, durable state, workers and GPU visualisation.
     Evaluate the whole development process, including the cost of changing
