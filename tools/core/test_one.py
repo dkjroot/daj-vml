@@ -154,3 +154,15 @@ class OneCore(unittest.TestCase):
             validate(replace(fn, body=None), self.shop.types, {})
         with self.assertRaisesRegex(Diagnostic, "CORE"):
             validate(replace(fn, post=(bad,)), self.shop.types, {"quote": self.shop.functions["quote"]})
+
+    def test_loop_guard_cannot_hide_calls(self):
+        fn = self.shop.functions["max_gross"]
+        guard = build("", ("fn check(b: bool) -> r: bool\n post r == b", "b")).functions["check"]
+        def change(step):
+            if step.op != "while":
+                return step
+            call = Expr("call", "bool", step.at, "check", (step.args[0],))
+            return replace(step, args=(call, *step.args[1:]))
+        body = replace(fn.body, args=tuple(map(change, fn.body.args)))
+        with self.assertRaisesRegex(Diagnostic, "pure loop guard"):
+            validate(replace(fn, body=body), self.shop.types, {"check": guard, "quote": self.shop.functions["quote"]})

@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants
+from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants, walk
 from tree import Diagnostic
 
 
@@ -510,9 +510,3 @@ class Checker:
             result = f"[{self.size}]{element(fn.kind)}" if fn.kind.startswith("[") else fn.kind
             return make("call", result, name, actual)
         raise Diagnostic("UNSUPPORTED", node.at, f"outside domain Core: {tag} {name}")
-
-
-def walk(expr):
-    yield expr
-    for child in expr.args:
-        yield from walk(child)

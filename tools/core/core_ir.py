@@ -70,3 +70,9 @@ def variants(types, kind):
 
 def element(kind):
     return kind.partition("]")[2]
+
+
+def walk(expr):
+    yield expr
+    for child in expr.args:
+        yield from walk(child)

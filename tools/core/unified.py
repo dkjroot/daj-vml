@@ -125,6 +125,7 @@ def discover(lib, spec):
             row["replacement"] = lib.records[row["name"]]["replacement"]
         return rows
     for_check = []
+    pure_matches = None
     for k, fn in lib.functions.items():
         if shape(wanted) != shape(fn):
             continue
@@ -138,6 +139,15 @@ def discover(lib, spec):
             elif match.get("gap") == "precondition":
                 match["requires"] = index(lib)[k]["spec"]
         else:
+            if pure_matches is None:
+                try:
+                    pure_matches = {r["name"]: r for r in lib.pure.find(declaration(spec))}
+                except Diagnostic:
+                    # Some mixed declarations have no pure representation.
+                    pure_matches = {}
+            if k in pure_matches:
+                for_check.append(dict(pure_matches[k], replacement=row["replacement"]))
+                continue
             match = dict(status="open", reason="requires the pure proof profile")
         for_check.append(dict(name=k, revision=row["revision"], replacement=row["replacement"], **match))
     return sorted(for_check, key=lambda r: (bool(r["replacement"]), r["status"] != "compatible", r["name"]))

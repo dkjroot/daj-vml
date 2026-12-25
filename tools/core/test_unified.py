@@ -41,6 +41,14 @@ class Linked(unittest.TestCase):
         with self.assertRaises(Diagnostic):
             check(self.base, "body", json.dumps(edits))
 
+    def test_pure_candidates_for_mixed_queries(self):
+        for query, names in (
+            ("fn ordered_copy[n](xs: [n]i32) -> r: [n]i32\n post sorted(r)", {"sort"}),
+            ("fn pick[n](xs: [n]i32) -> r: i32\n pre n > 0\n post contains(xs, r)", {"minimum", "maximum"}),
+        ):
+            matches = discover(self.lib, query)
+            self.assertLessEqual(names, {r["name"] for r in matches if r["status"] == "compatible"}, matches)
+
     def test_upgrade(self):
         weak = "fn inc(x: u32) -> r: u32\n pre x < 100\n post r > x"
         better = "fn next_value(x: u32) -> r: u32\n pre x < 101\n post r == x + 1"

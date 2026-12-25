@@ -2,11 +2,14 @@
 
 from contextlib import redirect_stdout, redirect_stderr
 from copy import deepcopy
+from dataclasses import replace
 from io import StringIO
 import json
 import unittest
 
 from daj import main
+from core_check import validate
+from core_ir import Expr
 from domain_core import Checker
 from domain_lab import documents, baseline
 from domain_library import Catalogue, function
@@ -62,6 +65,22 @@ class State(unittest.TestCase):
         for arg in ("&read", "&read read"):
             target = read if arg == "&read read" else read.replace("&read ", "&")
             build(TYPES, (target, "b.rows[0].a"), (check, f"get({arg}) == 0"))
+
+    def test_loan_rules_survive_bypassing_the_front_end(self):
+        caller = "fn save(s: &Box) -> r: u32\n changes s.rows[0].a\n post r == 0"
+        lib = build(TYPES, (PUT, SET), (caller, "put(&s, 0, 0)"))
+        fn = lib.functions["save"]
+        call, = fn.body.args
+        loan, index, value = call.args
+        cell, = fn.changes
+        write = Expr("write", "u32", fn.at, "a", (cell, value))
+        for bad in (cell, Expr("block", "u32", fn.at, args=(write, value))):
+            damaged = replace(call, args=(loan, index, bad))
+            with self.assertRaisesRegex(Diagnostic, "overlapping loan"):
+                validate(replace(fn, body=replace(fn.body, args=(damaged,))), lib.types, {"put": lib.functions["put"]})
+        computed = replace(cell, args=(Expr("+", "u32", fn.at, args=(index, index)),))
+        with self.assertRaisesRegex(Diagnostic, "row index"):
+            validate(replace(fn, changes=(computed,)), lib.types, {"put": lib.functions["put"]})
 
     def test_json_admission(self):
         for value in (None, {}, {"docs": []}, {"docs": [0, 1, 2]}, {"docs": [0]*4}):

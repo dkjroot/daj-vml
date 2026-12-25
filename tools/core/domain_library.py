@@ -197,9 +197,10 @@ class Catalogue:
                 register(target)
             for root in (*fn.pre, *fn.post, fn.body):
                 for expr in walk(root):
-                    if expr.op in {"var", "let", "ok", "when_ok"} and expr.value in checker.calls:
+                    if (expr.op in {"var", "let", "mut", "ok", "when_ok", "when_some", "all", "any", "gen", "sum"}
+                            and expr.value in checker.calls):
                         raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
-            if checker.calls.intersection({*dict(fn.params), fn.result}):
+            if checker.calls.intersection({*dict(fn.params), fn.result, fn.size}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
             validate(fn, self.types, {k: headers[k] for k in checker.calls}, legacy=array)
             links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}

@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import LANE_OPS, RANGES, Expr, Function, element, type_name, variants
+from core_ir import LANE_OPS, RANGES, Expr, Function, element, type_name, variants, walk
 from tree import Diagnostic
 
 
@@ -106,6 +106,8 @@ class Check:
                 need(s, self.legacy or (block is self.fn.body and self.fn.size))
                 need(s, not key and len(args) >= 4 and s.kind == "unit")
                 self.expr(args[0], env, False, "bool")
+                need(s, self.legacy or not any(x.op in {"call", "try", "gen"} for x in walk(args[0])),
+                     "use a pure loop guard")
                 for inv in args[1:-2]:
                     self.expr(inv, env, True, "bool")
                 need(s, self.expr(args[-2], env, True) in {*RANGES, "Z"})
@@ -181,6 +183,11 @@ class Check:
             model = self.types[type_name(self.fn.loan[1])]
             need(e, dict(self.types[model.fields[0][1]].fields).get(v) == k)
             self.expr(a[0], env, True, "u32")
+            index = a[0]
+            while index.op == "cast":
+                index = index.args[0]
+            need(e, a[0].op == "int" or (index.op == "var" and index.value in dict(self.fn.params)),
+                 "row index must be constant or an entry parameter")
         elif op == "zeros":
             need(e, self.legacy and not logic and len(a) == 1 and a[0].op == "var"
                  and a[0].value == self.fn.size and k.startswith(f"[{self.fn.size}]") and element(k) in RANGES)
@@ -199,6 +206,11 @@ class Check:
                          and (loan[1] == t or t.startswith("&read ")))
                 else:
                     read(arg, actual(t))
+                    if target.loan:
+                        for part in walk(arg):
+                            if part.op in {"cell", "loan", "write"}:
+                                need(part, target.loan[1].startswith("&read ") and (part.op == "cell" or
+                                     (part.op == "loan" and part.kind.startswith("&read "))), "overlapping loan")
         elif op == "get":
             need(e, len(a) == 1 and (t := self.types.get(read(a[0]))) and dict(t.fields).get(v) == k)
         elif op == "construct":
