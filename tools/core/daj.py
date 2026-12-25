@@ -79,6 +79,11 @@ def main(argv=None):
     domain.add_argument("--inputs", type=Path)
     domain.add_argument("--body", type=Path)
     domain.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
+    mixed = sub.add_parser("one-wasm", help="compile a verified mixed entry with a bounded arena")
+    mixed.add_argument("path", type=Path)
+    mixed.add_argument("name")
+    mixed.add_argument("--out", type=Path)
+    mixed.add_argument("--inputs", type=Path)
     domain.add_argument("--previous", type=Path, help="check upgrade against a prior One Core manifest")
     mode.add_argument("--index", action="store_true", help="list local interfaces without bodies")
     lint = sub.add_parser("lint", help="check local source or a consumer manifest for verified upgrades")
@@ -158,6 +163,9 @@ def main(argv=None):
                 return 2
         if args.command in {"domain", "one"}:
             from domain_library import command
+            return command(args)
+        if args.command == "one-wasm":
+            from one_wasm import command
             return command(args)
         if args.command == "lint":
             from upgrade import lint

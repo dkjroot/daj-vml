@@ -250,7 +250,9 @@ class Catalogue:
         admit(self, previous)
         self._evidence = MappingProxyType(evidence)
         self.code_snapshot = digest({k: r["revision"] for k, r in self.records.items()})
-        self.snapshot = digest({k: [r["revision"], r["review"], r.get("replacement")] for k, r in self.records.items()})
+        # Retain the v1 store identity when there are no retired names.
+        self.snapshot = digest({k: [r["revision"], r["review"]] + ([r["replacement"]] if r.get("replacement") else [])
+                                for k, r in self.records.items()})
 
     @staticmethod
     def sources(path, *, base=False):

@@ -400,10 +400,10 @@ settled Rust-style syntax before freezing the grammar or training on it.
     effects and error sets. A local model discovered the search and pricing
     helpers in a two-file change after feedback in both edit formats.
     Automatic composition and mixed-source patch generation remain open.
-13. **Wasm for real programs.** Compile the complete quotation, including
-    records, checked returns and wide arithmetic. Replace the fixed slot
-    scheme with bounded allocation and compare the interpreter, server
-    and browser on identical orders.
+13. **[Wasm for real programs](../tools/core/README.md#compile-an-order).**
+    The quotation uses records, checked returns, wide arithmetic and
+    a bounded per-call arena. Core, Wasmtime and Chromium share 259
+    differential cases. The older pure backend retains fixed slots.
 14. **Verified effects on Wasm.** Specify the host grant and failure
     boundaries. Run the interrupted rename and busy-shop shutdown through
     compiled code. Repeat the recovery, isolation and accounting tests.

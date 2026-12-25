@@ -55,6 +55,8 @@ def main() -> int:
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     if options.with_wasm or options.with_gpu:
+        checks.append(("One Core Wasm", [sys.executable, "-m", "unittest", "-q", "test_one_wasm"],
+                       TOOLS / "core"))
         checks.append(("Wasm compiler and hosts", [sys.executable, "-m", "unittest", "-q", "test_wasm"],
                        TOOLS / "core"))
         checks.append(("integer kernel verifier", [sys.executable, "-m", "unittest", "-q", "test_kernel"],

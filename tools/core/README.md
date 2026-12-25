@@ -1316,3 +1316,27 @@ missed reuse. Both final submissions used lower and quote and kept both
 functions private. A separate uncalibrated reading correctly distinguished
 an insertion point from an exact hit. One paired task on one local alias
 of unknown revision cannot establish a winning edit format.
+
+### Compile an order
+
+With the Wasm environment active, run from the repository root on
+Windows or Linux. Pick a fresh output filename.
+
+~~~text
+python tools/core/daj.py one-wasm tools/core/examples/orders/orders.toml quote_lines --inputs tools/core/examples/orders/order.json --out order.wasm
+~~~
+
+One Core compiles the reachable bodies including subtotal and discount.
+The host supplies validated values. The module has no imports. Each call
+gets a fresh arena of one to sixteen 64 KiB pages, with a 4,096 item
+input limit and a ten million instruction fuel budget in Wasmtime.
+Values, pointers and unsigned products occupy 64 bits. A nonzero error
+tag invalidates the whole result. The host discards the entire arena
+after reading the result or on a trap. A resource fault is a host failure.
+The native host checks the postconditions. The browser adapter is
+specific to this quotation and its field order. Load only trusted builds.
+
+This compiler supports the checked record and generator subset. It rejects
+unsupported constructs such as options, arbitrary mathematical validation
+arithmetic and explicit loops. The older pure compiler remains available
+for sorting and other array algorithms with its original slot layout.

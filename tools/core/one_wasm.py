@@ -1,0 +1,125 @@
+"""Typed Wasmtime host for verified One Core images. Never load external binaries."""
+
+from hashlib import sha256
+import json
+import struct
+
+import wasmtime
+
+from core_ir import RANGES, element, type_name, variants
+from domain_core import require
+from domain_library import Catalogue
+from domain_run import Machine
+from library_io import distinct, read
+from one_emit import Emitter, MAX_ITEMS
+from tree import Diagnostic
+
+
+class Image:
+    def __init__(self, library, name):
+        self.library = library
+        self.fn = library.functions[name]
+        emitter = Emitter(library, name)
+        self.tags = emitter.tags
+        self.binary = bytes(wasmtime.wat2wasm(emitter.module()))
+        self.digest = sha256(self.binary).hexdigest()
+        config = wasmtime.Config()
+        config.consume_fuel = True
+        self.engine = wasmtime.Engine(config)
+        self.module = wasmtime.Module(self.engine, self.binary)
+        require(self.fn, not self.module.imports, "unexpected host import", "WASM")
+
+    def invoke(self, inputs):
+        fn = self.fn
+        if isinstance(inputs, dict):
+            for k, kind in fn.params:
+                if kind.startswith("[") and isinstance(inputs.get(k), list):
+                    require(fn, len(inputs[k]) <= MAX_ITEMS, "Wasm input exceeds 4096 items", "LIMIT")
+        guard = Machine(self.library.types, {}, fuel=2_000_000)
+        guard.enter(fn, inputs)
+        try:
+            memory = Arena(self)
+            args = [memory.put(t, inputs[k]) for k, t in fn.params]
+            if fn.size:
+                memory.length = guard.length
+                args.append(guard.length)
+            raw = memory.exports["run"](memory.store, *args)
+            tag = memory.exports["error"].value(memory.store)
+            if tag:
+                require(fn, 0 < tag < len(self.tags) and self.tags[tag] in variants(self.library.types, fn.kind),
+                        "unknown Wasm error tag", "WASM")
+                result = {"err": self.tags[tag]}
+            else:
+                result = memory.get(fn.kind.split("!")[0], raw)
+                if "!" in fn.kind:
+                    result = {"ok": result}
+            guard.finish(fn, inputs, result)
+            return result, guard.state
+        except (wasmtime.Trap, wasmtime.WasmtimeError, IndexError, struct.error) as exc:
+            raise Diagnostic("WASM", fn.at, "Wasm execution or arena failed. No result published.") from exc
+
+    def run(self, inputs):
+        return self.invoke(inputs)[0]
+
+
+class Arena:
+    def __init__(self, image):
+        self.types = image.library.types
+        self.store = wasmtime.Store(image.engine)
+        self.store.set_fuel(10_000_000)
+        self.exports = wasmtime.Instance(self.store, image.module, []).exports(self.store)
+        self.memory = self.exports["memory"]
+        self.length = 0
+
+    def words(self, values):
+        pointer = self.exports["alloc"](self.store, len(values))
+        if values:
+            self.memory.write(self.store, struct.pack(f"<{len(values)}q", *values), pointer)
+        return pointer
+
+    def load(self, pointer, count):
+        if pointer < 8 or pointer % 8 or pointer + count * 8 > self.memory.data_len(self.store):
+            raise IndexError("bad arena reference")
+        return struct.unpack(f"<{count}q", self.memory.read(self.store, pointer, pointer + count * 8))
+
+    def put(self, t, value):
+        if t.startswith("["):
+            return self.words([self.put(element(t), x) for x in value])
+        if t == "bool":
+            return int(value)
+        if t in RANGES:
+            return value if value < 2**63 else value - 2**64
+        domain = self.types[t]
+        if domain.base:
+            return self.put(domain.base, value)
+        return self.words([self.put(kind, value[k]) for k, kind in domain.fields])
+
+    def get(self, t, raw):
+        if t.startswith("["):
+            return [self.get(element(t), x) for x in self.load(raw, self.length)]
+        if t == "bool":
+            if raw not in (0, 1):
+                raise IndexError("bad Boolean")
+            return bool(raw)
+        if t in RANGES:
+            return raw % 2**64 if t == "u64" else raw
+        domain = self.types[t]
+        if domain.base:
+            return self.get(domain.base, raw)
+        values = self.load(raw, len(domain.fields))
+        return {k: self.get(kind, x) for (k, kind), x in zip(domain.fields, values, strict=True)}
+
+
+def command(args):
+    lib = Catalogue.load(args.path)
+    image = Image(lib, args.name)
+    report = dict(sha256=image.digest, tags=image.tags, bytes=len(image.binary))
+    if args.inputs:
+        data = json.loads(read(args.inputs), object_pairs_hook=distinct)
+        report["result"] = image.run(data)
+        require(image.fn, report["result"] == lib.run(args.name, data), "Core and Wasm disagree", "WASM")
+    if args.out:
+        with args.out.open("xb") as stream:
+            stream.write(image.binary)
+    print(json.dumps(report, indent=2))
+    return 0
