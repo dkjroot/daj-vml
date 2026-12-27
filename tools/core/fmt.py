@@ -712,6 +712,27 @@ def _parse_reduce_lines(source: str, closing: dict[int, int]):
     return em.lines, (name, n, xs, r, limit, divisor)
 
 
+def _parse_migrate_lines(source: str, closing: dict[int, int]):
+    p = Parser(source, "rust", domain=True)
+    start = p.token.at.line
+    p.need("migrate")
+    old_cap = p.typename()
+    p.need(".")
+    old_rows = p.name()
+    p.need("->")
+    new_cap = p.typename()
+    p.need(".")
+    new_rows = p.name()
+    p.need("via")
+    via_fn = p.name()
+    end_l = p.token.at.line
+    p.need(";")
+    p.end()
+    em = _Emitter(closing)
+    em.add(0, f"migrate {old_cap}.{old_rows} -> {new_cap}.{new_rows} via {via_fn};", start, end_l)
+    return em.lines, (old_cap, old_rows, new_cap, new_rows, via_fn)
+
+
 def detect_kind(source: str, fragment: str = "auto"):
     tokens = lex(source, domain=True)
     first = tokens[0].text
@@ -719,6 +740,8 @@ def detect_kind(source: str, fragment: str = "auto"):
         return fragment, tokens
     if first == "persist":
         return "persist", tokens
+    if first == "migrate":
+        return "migrate", tokens
     if first == "scope":
         return "scope", tokens
     if first == "reduce":
@@ -755,6 +778,14 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
         _, check_snap = _parse_persist_lines(out, _brace_map(lex(out, domain=True)))
         if check_snap != snap:
             raise Diagnostic("FORMAT", At(1, 1), "formatter altered persist declaration")
+        return out
+
+    if kind == "migrate":
+        lines, snap = _parse_migrate_lines(source, closing)
+        out = _merge_comments(lines, comments)
+        _, check_snap = _parse_migrate_lines(out, _brace_map(lex(out, domain=True)))
+        if check_snap != snap:
+            raise Diagnostic("FORMAT", At(1, 1), "formatter altered migrate declaration")
         return out
 
     if kind == "scope":

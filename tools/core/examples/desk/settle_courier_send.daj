@@ -1,0 +1,39 @@
+fn settle_courier_send(ledger: &DispatchLedger, reply: CourierReply, tracking: u32) -> r: CourierState ! DispatchError
+  pre ledger.rows[0].sent_count < 4294967295
+  pre u8(reply) == 0 => tracking > 0
+  changes ledger.rows[0].courier, ledger.rows[0].sent_count, ledger.rows[0].tracking
+  post r is err(awaiting_reconcile) == (u8(old(ledger.rows[0].courier)) == 1)
+  post not (r is err(awaiting_reconcile)) => (r is err(already_booked) == (u8(old(ledger.rows[0].courier)) == 2))
+  post not (r is err(awaiting_reconcile)) and not (r is err(already_booked)) => (r is err(not_ready) == (u8(old(ledger.rows[0].stage)) != 1))
+  post r is err(awaiting_reconcile) or r is err(already_booked) or r is err(not_ready) => ledger.rows[0].sent_count == old(ledger.rows[0].sent_count) and u8(ledger.rows[0].courier) == u8(old(ledger.rows[0].courier)) and ledger.rows[0].tracking == old(ledger.rows[0].tracking)
+  post u8(old(ledger.rows[0].courier)) == 0 and u8(old(ledger.rows[0].stage)) == 1 and u8(reply) == 1 => r is err(courier_rejected) and ledger.rows[0].sent_count == old(ledger.rows[0].sent_count) + 1 and u8(ledger.rows[0].courier) == 0
+  post u8(old(ledger.rows[0].courier)) == 0 and u8(old(ledger.rows[0].stage)) == 1 and u8(reply) == 0 => r is ok(s) => u8(s) == 2 and u8(ledger.rows[0].courier) == 2 and ledger.rows[0].tracking == tracking and ledger.rows[0].sent_count == old(ledger.rows[0].sent_count) + 1
+  post u8(old(ledger.rows[0].courier)) == 0 and u8(old(ledger.rows[0].stage)) == 1 and u8(reply) == 2 => r is ok(s) => u8(s) == 1 and u8(ledger.rows[0].courier) == 1 and ledger.rows[0].sent_count == old(ledger.rows[0].sent_count) + 1
+  post not (u8(old(ledger.rows[0].courier)) == 0 and u8(old(ledger.rows[0].stage)) == 1 and u8(reply) == 1) => not (r is err(courier_rejected))
+{
+  if u8(ledger.rows[0].courier) == 1 {
+    err(awaiting_reconcile)
+  } else {
+    if u8(ledger.rows[0].courier) == 2 {
+      err(already_booked)
+    } else {
+      if u8(ledger.rows[0].stage) != 1 {
+        err(not_ready)
+      } else {
+        ledger.rows[0].sent_count = ledger.rows[0].sent_count + 1;
+        if u8(reply) == 0 {
+          ledger.rows[0].tracking = tracking;
+          ledger.rows[0].courier = CourierState(2);
+          ok(CourierState(2))
+        } else {
+          if u8(reply) == 1 {
+            err(courier_rejected)
+          } else {
+            ledger.rows[0].courier = CourierState(1);
+            ok(CourierState(1))
+          }
+        }
+      }
+    }
+  }
+}

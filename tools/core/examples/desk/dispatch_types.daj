@@ -1,0 +1,10 @@
+type CourierState = u8 valid it <= 2
+type CourierReply = u8 valid it <= 2
+type ReconcileReply = u8 valid it <= 2
+type DispatchError = not_ready | already_booked | awaiting_reconcile | courier_rejected
+type DispatchRow = {stage: Stage, courier: CourierState, sent_count: u32, tracking: u32} valid (u8(courier) == 2 => tracking > 0 and sent_count >= 1) and (u8(courier) == 1 => sent_count >= 1)
+cap DispatchLedger model rows: [1]DispatchRow
+type OldOrderRow = {stage: Stage, version: u32, total: u64} valid true
+type MigratedOrderRow = {stage: Stage, version: u32, total: u64, courier: CourierState, tracking: u32} valid u8(courier) == 2 => tracking > 0
+cap MigratedBook model rows: [1]MigratedOrderRow
+@transactional spec MigratedBook

@@ -1,0 +1,6 @@
+@guaranteed
+fn upgrade_order_row(old_row: OldOrderRow) -> r: MigratedOrderRow
+  post u8(r.stage) == u8(old_row.stage)
+  post r.version == old_row.version
+  post r.total == old_row.total
+  post u8(r.courier) == 0 and r.tracking == 0

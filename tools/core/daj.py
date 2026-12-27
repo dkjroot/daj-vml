@@ -50,7 +50,7 @@ def main(argv=None):
     fmt = sub.add_parser("fmt", help="format Rust-style DAJ source and verify tree preservation")
     fmt.add_argument("path", type=Path)
     fmt.add_argument("--fragment", choices=("auto", "module", "types", "tests", "block", "proof", "spec",
-                                            "persist", "scope", "reduce"), default="auto")
+                                            "persist", "migrate", "scope", "reduce"), default="auto")
     fmt_mode = fmt.add_mutually_exclusive_group()
     fmt_mode.add_argument("--check", action="store_true", help="exit 1 if the file is not in canonical form")
     fmt_mode.add_argument("--write", action="store_true", help="rewrite the file in canonical form")
@@ -123,6 +123,16 @@ def main(argv=None):
     guard_cmd.add_argument("--run", metavar="NAME")
     guard_cmd.add_argument("--inputs", type=Path)
     guard_cmd.add_argument("--wasm", action="store_true")
+    mig_cmd = sub.add_parser("migrate", help="prove and optionally apply a schema migration between persistence plans")
+    mig_cmd.add_argument("path", type=Path)
+    mig_cmd.add_argument("--old-catalogue", type=Path, required=True)
+    mig_cmd.add_argument("--old-storage", type=Path, required=True)
+    mig_cmd.add_argument("--new-catalogue", type=Path, required=True)
+    mig_cmd.add_argument("--new-storage", type=Path, required=True)
+    mig_cmd.add_argument("--library", type=Path)
+    mig_cmd.add_argument("--db", type=Path, help="SQLite database to migrate atomically in place")
+    mig_cmd.add_argument("--legacy", type=Path, help="optional legacy layout allowlist JSON")
+    mig_cmd.add_argument("--no-wasm", action="store_true")
     mixed = sub.add_parser("one-wasm", help="compile a verified One Core entry with a bounded arena")
     mixed.add_argument("path", type=Path)
     mixed.add_argument("name")
@@ -253,6 +263,9 @@ def main(argv=None):
             return command(args)
         if args.command == "guard":
             from guarded import command
+            return command(args)
+        if args.command == "migrate":
+            from migration import command
             return command(args)
         if args.command == "one-wasm":
             from one_wasm import command

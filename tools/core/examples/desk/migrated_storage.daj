@@ -1,0 +1,10 @@
+persist MigratedBook.rows via record_migrated(placing, expected) {
+  table orders key id stamp created;
+  column stage = stage;
+  version version = version;
+  column courier = courier;
+  column tracking = tracking;
+  frozen total = receipt.total from amount;
+  requests actions;
+  audit order_events;
+}

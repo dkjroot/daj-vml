@@ -1,0 +1,9 @@
+fn reconcile_courier(ledger: &DispatchLedger, probe: ReconcileReply, tracking: u32) -> r: CourierState ! DispatchError
+  pre u8(probe) == 0 => tracking > 0
+  changes ledger.rows[0].courier, ledger.rows[0].tracking
+  post r is err(not_ready) == (u8(old(ledger.rows[0].courier)) != 1)
+  post not (r is err(already_booked)) and not (r is err(awaiting_reconcile)) and not (r is err(courier_rejected))
+  post ledger.rows[0].sent_count == old(ledger.rows[0].sent_count)
+  post u8(old(ledger.rows[0].courier)) == 1 and u8(probe) == 0 => r is ok(s) => u8(s) == 2 and u8(ledger.rows[0].courier) == 2 and ledger.rows[0].tracking == tracking
+  post u8(old(ledger.rows[0].courier)) == 1 and u8(probe) == 1 => r is ok(s) => u8(s) == 0 and u8(ledger.rows[0].courier) == 0 and ledger.rows[0].tracking == 0
+  post u8(old(ledger.rows[0].courier)) == 1 and u8(probe) == 2 => r is ok(s) => u8(s) == 1 and u8(ledger.rows[0].courier) == 1 and ledger.rows[0].tracking == old(ledger.rows[0].tracking)

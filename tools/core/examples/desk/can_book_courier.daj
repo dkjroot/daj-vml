@@ -1,0 +1,9 @@
+@guaranteed
+fn can_book_courier(stage: Stage, courier: CourierState) -> r: bool
+  post r == (u8(stage) == 1 and u8(courier) == 0)
+  example can_book_courier(Stage(1), CourierState(0)) == true
+  example can_book_courier(Stage(1), CourierState(1)) == false
+  example can_book_courier(Stage(0), CourierState(0)) == false
+{
+  u8(stage) == 1 and u8(courier) == 0
+}

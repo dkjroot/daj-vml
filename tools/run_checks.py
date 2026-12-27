@@ -67,6 +67,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_domain_review"], TOOLS / "core"))
         checks.append(("guarded data, once decisions and revocation",
                        [sys.executable, "-m", "unittest", "-q", "test_guarded"], TOOLS / "core"))
+        checks.append(("schema migrations and outcome-unknown recovery",
+                       [sys.executable, "-m", "unittest", "-q", "test_migration_and_recovery"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

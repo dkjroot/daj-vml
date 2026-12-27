@@ -1,0 +1,1 @@
+migrate Book.rows -> MigratedBook.rows via upgrade_order_row;

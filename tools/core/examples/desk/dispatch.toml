@@ -1,0 +1,38 @@
+base = "book.toml"
+types = "dispatch_types.daj"
+
+[review]
+CourierState = { decision = "private", reason = "Courier booking state for an order: 0 unbooked, 1 outcome_unknown, 2 booked." }
+CourierReply = { decision = "private", reason = "Outcome of non-idempotent courier booking call: 0 accepted, 1 rejected, 2 dropped reply." }
+ReconcileReply = { decision = "private", reason = "Read-only shipment lookup outcome: 0 found booked, 1 confirmed absent, 2 still unknown." }
+DispatchError = { decision = "private", reason = "Guards against sending duplicate courier requests while outcome is unknown." }
+DispatchRow = { decision = "private", reason = "Tracks courier booking state, sent count and tracking reference." }
+DispatchLedger = { decision = "private", reason = "Single-order courier booking trace and recovery projection." }
+OldOrderRow = { decision = "private", reason = "Source schema projection for verified migration from Book.rows." }
+MigratedOrderRow = { decision = "private", reason = "Extended order row carrying courier booking state and tracking ID." }
+MigratedBook = { decision = "private", reason = "Target capability for verified schema migration." }
+can_book_courier = { decision = "private", reason = "Only packed, unbooked orders may transmit a courier booking request.", parts = "Conjoin packed stage with unbooked courier state." }
+settle_courier_send = { decision = "private", reason = "Records outcome_unknown on a dropped reply and forbids automatic resends.", parts = "Reject unknown or booked state before incrementing sent_count." }
+reconcile_courier = { decision = "private", reason = "Resolves outcome_unknown from courier query without incrementing sent_count.", parts = "Keep sent_count outside changes and branch on query outcome." }
+upgrade_order_row = { decision = "private", reason = "Total schema migration preserving stage, version and frozen total.", parts = "Copy old fields and initialise unbooked courier state." }
+record_migrated = { decision = "private", reason = "Atomic order persistence on the migrated courier-aware schema.", parts = "Reuse revise and update stage, version, total, courier and tracking together." }
+
+[[component]]
+spec = "can_book_courier.spec.daj"
+body = "can_book_courier.daj"
+
+[[component]]
+spec = "settle_courier_send.spec.daj"
+body = "settle_courier_send.daj"
+
+[[component]]
+spec = "reconcile_courier.spec.daj"
+body = "reconcile_courier.daj"
+
+[[component]]
+spec = "upgrade_order_row.spec.daj"
+body = "upgrade_order_row.daj"
+
+[[component]]
+spec = "record_migrated.spec.daj"
+body = "record_migrated.daj"

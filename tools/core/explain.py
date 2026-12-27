@@ -502,6 +502,14 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
         kind, _ = detect_kind(source)
         if kind == "persist":
             return _persist_summary(source, catalogue=catalogue)
+        if kind == "migrate":
+            p = Parser(source, "rust", domain=True)
+            p.need("migrate")
+            oc = p.typename(); p.need("."); orows = p.name()
+            p.need("->")
+            nc = p.typename(); p.need("."); nrows = p.name()
+            p.need("via"); via = p.name(); p.need(";"); p.end()
+            return dict(kind="migrate", source_model=f"{oc}.{orows}", target_model=f"{nc}.{nrows}", via=via)
         if kind == "scope":
             return _scope_summary(source, catalogue=catalogue)
         if kind == "reduce":
@@ -562,6 +570,9 @@ def render_english(report: dict) -> str:
         for d in report["declarations"]:
             lines.append(f"  - {d['summary']}")
         return "\n".join(lines)
+    if kind == "migrate":
+        return (f"Verified schema migration from {report['source_model']} to "
+                f"{report['target_model']} via {report['via']}.")
     if kind == "tests":
         lines = [f"Simulated-capability test suite ({len(report['tests'])} test block(s)):"]
         for t in report["tests"]:
