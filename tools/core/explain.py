@@ -202,6 +202,7 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
     changes_node = next((p for p in parts if p.tag == "changes"), None)
     pres = [p.children[0] for p in parts if p.tag == "pre"]
     posts = [p.children[0] for p in parts if p.tag == "post"]
+    examples = [_format_expr(p.children[0], single_line=True) for p in parts if p.tag == "example"]
 
     sig_size = f"[{size}]" if size else ""
     sig_params = ", ".join(f"{k}: {_format_base(t)}" for k, t in params)
@@ -276,6 +277,7 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
         frame=dict(mutable_loans=mut_loans, readonly_loans=ro_loans, changes=changes_list, summary=frame),
         preconditions=pre_items,
         postconditions=post_items,
+        examples=examples,
     )
     if each_node is not None:
         lo = _format_expr(each_node.children[0], single_line=True)
@@ -480,6 +482,15 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
         if kind == "types":
             ast = parse(source, "rust", fragment="types", domain=True)
             return dict(kind="types", declarations=[_type_node_summary(c) for c in ast.children])
+        if kind == "tests":
+            ast = parse(source, "rust", fragment="tests", domain=True)
+            return dict(
+                kind="tests",
+                types=[_type_node_summary(c) for c in ast.children if c.tag in ("type", "cap", "provider")],
+                functions=[_function_summary(c, [], catalogue=catalogue) for c in ast.children if c.tag in ("fn", "kernel")],
+                tests=[dict(name=c.value, assertions=sum(1 for s in c.children[0].children if s.tag == "assert"))
+                       for c in ast.children if c.tag == "test"],
+            )
 
     try:
         ast = parse(source, style, fragment="module", domain=False)
@@ -523,6 +534,11 @@ def render_english(report: dict) -> str:
         lines = ["Type and capability declarations:"]
         for d in report["declarations"]:
             lines.append(f"  - {d['summary']}")
+        return "\n".join(lines)
+    if kind == "tests":
+        lines = [f"Simulated-capability test suite ({len(report['tests'])} test block(s)):"]
+        for t in report["tests"]:
+            lines.append(f"  - \"{t['name']}\" ({t['assertions']} top-level assertion(s))")
         return "\n".join(lines)
     if kind == "persist":
         lines = [
@@ -599,6 +615,10 @@ def render_english(report: dict) -> str:
             lines.append(f"    - {post['english']}")
     else:
         lines.append("  Guarantees: only type validity of the return value.")
+    if report.get("examples"):
+        lines.append("  Examples:")
+        for ex in report["examples"]:
+            lines.append(f"    - {ex}")
     if "review" in report and report["review"].get("status") not in (None, "skipped"):
         from spec_report import render as render_review
         lines.append("  Review probes:")

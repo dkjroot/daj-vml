@@ -4,13 +4,13 @@ import re
 
 from tree import At, Diagnostic, Node
 
-TOKEN = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|:=|->|=>|==|!=|<=|>=|\.\.|"
+TOKEN = re.compile(r'"[^"\r\n]*"|[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|:=|->|=>|==|!=|<=|>=|\.\.|'
                    r"@par\b|[!&?\\.,:;{}\[\]()+*/%=<>|-]|[ \t]+|#.*")
 NAME = re.compile("[a-z][a-z0-9_]*")
 TYPE = re.compile("[A-Z][a-zA-Z0-9_]*")
 KEYWORDS = set("""fn let mut var match case ret return while if else inv measure each
                    all any in and or not is true false try none type valid pre post
-                   kernel unsafe""".split())
+                   example test assert kernel unsafe""".split())
 COMPARE = {"==", "!=", "<", ">", "<=", ">="}
 PRECEDENCE = {"=>": 1, "or": 2, "and": 3, "is": 6, **dict.fromkeys(COMPARE, 5),
               "+": 7, "-": 7, "*": 8, "/": 8, "%": 8}
@@ -210,7 +210,7 @@ class Parser:
             lower = self.expr()
             self.need("..")
             parts.append(Node("each", start, index, (lower, self.expr())))
-        for clause in ("pre", "post"):
+        for clause in ("pre", "post", "example"):
             if self.domain and clause == "post" and self.text == "changes":
                 self.newline()
                 start = self.take()
@@ -281,6 +281,9 @@ class Parser:
                 item = Node("while", pos, "", (guard, *clauses, self.block()))
             elif self.accept("return" if self.rust else "ret"):
                 item = Node("return", pos, "", (self.expr(),))
+                self.finish()
+            elif self.rust and self.accept("assert"):
+                item = Node("assert", pos, "", (self.expr(),))
                 self.finish()
             elif (self.text == ("let" if self.rust else "var") or
                   (not self.rust and NAME.fullmatch(self.text) and
@@ -412,6 +415,15 @@ class Parser:
             arg = self.expr()
             self.need(")")
             return Node("validate", start.at, kind, (arg,))
+        if self.domain and self.text == "sim" and self.tokens[self.i + 1].text == "[":
+            self.take()
+            self.need("[")
+            kind = self.typename()
+            self.need("]")
+            self.need("(")
+            arg = self.expr()
+            self.need(")")
+            return Node("sim", start.at, kind, (arg,))
         if self.accept("("):
             value = self.expr()
             self.need(")")
@@ -450,6 +462,17 @@ class Parser:
         return Node("name", start.at, name)
 
 
+    def test_case(self):
+        start = self.take()
+        if self.text.startswith('"') and len(self.text) >= 2:
+            label = self.take().text[1:-1]
+            if not label.strip():
+                self.error("test label cannot be empty")
+        else:
+            label = self.name()
+        return Node("test", start.at, label, (self.block(),))
+
+
 def parse(source, style="rust", *, fragment="module", domain=False):
     """No guesses about which spelling or which fragment was requested."""
     if domain and style != "rust":
@@ -468,6 +491,22 @@ def parse(source, style="rust", *, fragment="module", domain=False):
                 else:
                     declarations.append(p.capability() if p.text == "cap" else p.declaration())
             root = Node("types", p.token.at, "", tuple(declarations))
+        elif fragment == "tests" and domain:
+            items = []
+            while p.text in {"type", "cap", "@transactional"}:
+                if p.text == "@transactional":
+                    marker = p.take()
+                    p.need("spec")
+                    items.append(Node("provider", marker.at, p.typename()))
+                else:
+                    items.append(p.capability() if p.text == "cap" else p.declaration())
+            while p.text in {"fn", "@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking"}:
+                items.append(p.function())
+            while p.text == "test":
+                items.append(p.test_case())
+            if not any(n.tag == "test" for n in items):
+                p.error("expected at least one test block")
+            root = Node("tests", p.token.at, "", tuple(items))
         elif fragment == "block":
             root = p.block()
         elif fragment == "proof":

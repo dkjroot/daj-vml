@@ -1,0 +1,33 @@
+test "placing, packing and dispatching on a simulated Book"
+{
+  let mut book = sim[Book]([{stage: Stage(0), version: 0, total: 0}]);
+  let created = record(&book, true, 0, Stage(0), 2981);
+  assert created == ok(1);
+  assert book.rows[0].version == 1;
+  assert u8(book.rows[0].stage) == 0;
+  assert book.rows[0].total == 2981;
+  let packed = record(&book, false, 1, Stage(1), 0);
+  assert packed == ok(2);
+  assert book.rows[0].version == 2;
+  assert u8(book.rows[0].stage) == 1;
+  assert book.rows[0].total == 2981;
+}
+test "stale update rolls back atomically on simulated Book"
+{
+  let mut book = sim[Book]([{stage: Stage(1), version: 2, total: 1295}]);
+  let stale_try = record(&book, false, 1, Stage(2), 9999);
+  assert stale_try is err(stale);
+  assert book.rows[0].version == 2;
+  assert u8(book.rows[0].stage) == 1;
+  assert book.rows[0].total == 1295;
+}
+test "quotation and workflow transitions compose deterministically"
+{
+  let lines = [{quantity: 2, unit: 1295, discount: Percent(10)}, {quantity: 1, unit: 650, discount: Percent(0)}];
+  let quoted = quote_lines(lines);
+  assert quoted is ok(qs) => u32(qs[0].total) == 2331 and u32(qs[1].total) == 650;
+  let step1 = advance(Stage(0), false);
+  assert step1 == ok(Stage(1));
+  let closed_cancel = advance(Stage(2), true);
+  assert closed_cancel is err(closed);
+}

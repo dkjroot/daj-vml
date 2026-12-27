@@ -394,15 +394,14 @@ class ToolServer:
                 })()
                 image = Image(shim, fn.name, grant=args.get("grant"))
                 return dict(engine="one_wasm", name=fn.name, result=image.run(inputs))
-            from library import declaration
             from lower_contract import lower as lower_contract
-            from wasm_build import build_module, Image as PureImage
+            from wasm_build import build_module
             mod = parse(source)
             fn_node = mod.children[-1]
             header = replace(fn_node, children=fn_node.children[:-1])
             spec = lower_contract(replace(mod, children=(header,)))
-            binary, report = build_module(mod, spec, library=self._load_pure(args.get("library")))
-            return dict(engine="wasm", name=spec.name, result=PureImage(binary, spec).run(inputs), wasm=report)
+            img = build_module(mod, spec, library=self._load_pure(args.get("library")))
+            return dict(engine="wasm", name=spec.name, result=img.run(inputs), wasm=img.report())
 
         from core_import import execute
         from lower_program import lower as lower_program

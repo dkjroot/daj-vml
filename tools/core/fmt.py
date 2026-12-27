@@ -12,7 +12,14 @@ from tree import At, Diagnostic, Node
 def _extract_comments(source: str):
     comments = []
     for lineno, raw in enumerate(source.replace("\r\n", "\n").split("\n"), 1):
-        idx = raw.find("#")
+        idx = -1
+        in_str = False
+        for pos, ch in enumerate(raw):
+            if ch == '"':
+                in_str = not in_str
+            elif ch == "#" and not in_str:
+                idx = pos
+                break
         if idx < 0:
             continue
         body = raw[idx:].rstrip()
@@ -111,6 +118,8 @@ def _format_inline_block(block: Node) -> str:
             parts.append(f"{kw} {item.value}{ann} = {init};")
         elif item.tag == "return":
             parts.append(f"return {_format_expr(item.children[0], single_line=True)};")
+        elif item.tag == "assert":
+            parts.append(f"assert {_format_expr(item.children[0], single_line=True)};")
         elif item.tag == "set":
             parts.append(f"{_format_expr(item.children[0], single_line=True)} = "
                          f"{_format_expr(item.children[1], single_line=True)};")
@@ -145,6 +154,8 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
         return "{" + val + " with " + ", ".join(pairs) + "}"
     if tag == "validate":
         return f"valid[{val}]({_format_expr(ch[0], single_line=single_line)})"
+    if tag == "sim":
+        return f"sim[{val}]({_format_expr(ch[0], single_line=single_line)})"
     if tag in ("gen", "sum"):
         return f"{tag}[{_format_expr(ch[0], single_line=single_line)}]({_format_expr(ch[1], single_line=single_line)})"
     if tag == "call":
@@ -321,11 +332,17 @@ class _Emitter:
             elif p.tag == "changes":
                 targets = ", ".join(_format_expr(t, single_line=True) for t in p.children)
                 self.add(indent + 1, f"changes {targets}", p.at.line, _max_line(p, self.closing))
-            elif p.tag in ("pre", "post"):
+            elif p.tag in ("pre", "post", "example"):
                 self.add(indent + 1, f"{p.tag} {_format_expr(p.children[0], single_line=True)}",
                          p.at.line, _max_line(p, self.closing))
         if block is not None:
             self.emit_block(block, indent, standalone_open=True)
+
+    def emit_test(self, node: Node, indent: int = 0):
+        block = node.children[0]
+        label = f'"{node.value}"' if not node.value.isidentifier() or " " in node.value else f'"{node.value}"'
+        self.add(indent, f"test {label}", node.at.line, node.at.line)
+        self.emit_block(block, indent, standalone_open=True)
 
     def emit_block(self, block: Node, indent: int, *, standalone_open: bool, prefix: str = "", suffix: str = ""):
         close_line = self.closing.get(block.at.line, _max_line(block, self.closing))
@@ -434,6 +451,10 @@ class _Emitter:
             else:
                 self.add(indent, f"return {_format_expr(expr, single_line=True)};",
                          item.at.line, _max_line(item, self.closing))
+            return
+        if tag == "assert":
+            self.add(indent, f"assert {_format_expr(item.children[0], single_line=True)};",
+                     item.at.line, _max_line(item, self.closing))
             return
         if tag == "while":
             guard = _format_expr(item.children[0], single_line=True)
@@ -702,6 +723,8 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "proof", tokens
     if first == "post":
         return "spec", tokens
+    if first == "test" or any(tok.text == "test" for tok in tokens):
+        return "tests", tokens
     if first in {"", "cap", "@transactional"}:
         return "types", tokens
     if first == "type":
@@ -745,7 +768,9 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
         return out
 
     domain = True
-    if kind in {"module", "block", "proof", "spec"}:
+    if kind == "tests":
+        ast = parse(source, "rust", fragment="tests", domain=True)
+    elif kind in {"module", "block", "proof", "spec"}:
         try:
             ast = parse(source, "rust", fragment=kind, domain=False)
             domain = False
@@ -755,7 +780,15 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
         ast = parse(source, "rust", fragment="types", domain=True)
 
     em = _Emitter(closing)
-    if kind == "module":
+    if kind == "tests":
+        for child in ast.children:
+            if child.tag in {"type", "cap", "provider"}:
+                em.emit_type_decl(child)
+            elif child.tag == "test":
+                em.emit_test(child)
+            else:
+                em.emit_function(child)
+    elif kind == "module":
         for child in ast.children:
             if child.tag == "type":
                 em.emit_type_decl(child)

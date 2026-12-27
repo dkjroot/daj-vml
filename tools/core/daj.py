@@ -49,11 +49,26 @@ def main(argv=None):
     commands(sub)
     fmt = sub.add_parser("fmt", help="format Rust-style DAJ source and verify tree preservation")
     fmt.add_argument("path", type=Path)
-    fmt.add_argument("--fragment", choices=("auto", "module", "types", "block", "proof", "spec",
+    fmt.add_argument("--fragment", choices=("auto", "module", "types", "tests", "block", "proof", "spec",
                                             "persist", "scope", "reduce"), default="auto")
     fmt_mode = fmt.add_mutually_exclusive_group()
     fmt_mode.add_argument("--check", action="store_true", help="exit 1 if the file is not in canonical form")
     fmt_mode.add_argument("--write", action="store_true", help="rewrite the file in canonical form")
+    test_cmd = sub.add_parser("test", help="check example clauses or run simulated-capability test blocks")
+    test_cmd.add_argument("path", type=Path)
+    test_cmd.add_argument("--catalogue", type=Path, help="verified One Core catalogue manifest")
+    test_cmd.add_argument("--library", type=Path, help="verified pure .dajlib or .toml library")
+    test_cmd.add_argument("--wasm", action="store_true", help="also cross-check examples and calls in Wasmtime")
+    test_cmd.add_argument("--json", action="store_true")
+    approve_cmd = sub.add_parser("approve", help="record a content-addressed designer approval for a standalone spec")
+    approve_cmd.add_argument("path", type=Path)
+    approve_cmd.add_argument("--out", type=Path, help="fresh destination for the approval JSON record")
+    approve_cmd.add_argument("--catalogue", type=Path, help="resolve nominal types against a One Core catalogue")
+    approve_cmd.add_argument("--library", type=Path, help="link a verified pure .dajlib or .toml library")
+    approve_cmd.add_argument("--note", default="", help="optional designer approval note")
+    approve_cmd.add_argument("--extract-interface", action="store_true",
+                             help="strip an implementation body and approve only the declaration")
+    approve_cmd.add_argument("--timeout-ms", type=int, default=5000)
     explain = sub.add_parser("explain", help="render a mechanical plain-English summary of a declaration")
     explain.add_argument("path", nargs="?", type=Path)
     explain.add_argument("--catalogue", type=Path, help="resolve nominal types or explain a catalogue entry")
@@ -132,7 +147,10 @@ def main(argv=None):
             p.add_argument("--fuel", type=int, default=10000)
         if command == "verify":
             p.add_argument("--library", type=Path, help="resolve calls from a verified snapshot")
-            p.add_argument("--against", type=Path, required=True, help="standalone approved declaration")
+            p.add_argument("--catalogue", type=Path, help="resolve One Core calls and types when using --approved")
+            v_target = p.add_mutually_exclusive_group(required=True)
+            v_target.add_argument("--against", type=Path, help="standalone approved declaration")
+            v_target.add_argument("--approved", type=Path, help="content-addressed daj approve JSON record")
             p.add_argument("--spec-style", choices=("rust", "original"), default="rust")
             p.add_argument("--timeout-ms", type=int, default=15000)
             p.add_argument("--json", action="store_true")
@@ -165,6 +183,27 @@ def main(argv=None):
         if args.command == "fmt":
             from fmt import command
             return command(args)
+        if args.command == "test":
+            from testing import command
+            return command(args)
+        if args.command == "approve":
+            from approval import command
+            return command(args)
+        if args.command == "verify" and args.approved:
+            from approval import verify_against_approval
+            from domain_library import Catalogue
+            from explain import load_pure_library
+            pure = load_pure_library(args.library) if args.library else None
+            cat = Catalogue.load(args.catalogue, pure=pure) if args.catalogue else None
+            record = json.loads(source(args.approved), object_pairs_hook=distinct)
+            report = verify_against_approval(source(args.path), record, catalogue=cat, library=pure,
+                                             timeout_ms=args.timeout_ms)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"{report['status'].upper()} {report['name']} against approved revision "
+                      f"{record['spec_revision'][:12]} ({report.get('examples_replayed', 0)} example(s) replayed).")
+            return {"verified": 0, "rejected": 1, "failed": 1, "open": 2}[report["status"]]
         if args.command == "explain":
             from explain import command
             return command(args)

@@ -61,6 +61,8 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("formatter, explainer and tool server",
                        [sys.executable, "-m", "unittest", "-q", "test_tooling"], TOOLS / "core"))
+        checks.append(("examples, simulated tests and approvals",
+                       [sys.executable, "-m", "unittest", "-q", "test_examples_and_tests"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

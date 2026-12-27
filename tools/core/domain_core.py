@@ -168,6 +168,8 @@ class Checker:
                 self.in_post = True
                 post.append(self.expr(p.children[0], {**env, result: self.output}, "bool", logic=True))
                 self.in_post = False
+            elif p.tag == "example":
+                self.check_example(fn, p, params, self.output)
             elif p.tag == "block":
                 if atomic:
                     require(p, len(p.children) == 1 and p.children[0].tag == "tail"
@@ -192,6 +194,40 @@ class Checker:
                 "task properties currently require pure value parameters throughout", "ISOLATION")
         return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
                         body, changes, atomic, key, self.size)
+
+    def check_example(self, fn, node, params, output):
+        require(node, not self.loan, "stateful capability operations use test blocks rather than example clauses", "EXAMPLE")
+        expr = node.children[0]
+        require(node, expr.tag == "compare" and expr.value == "==" and len(expr.children) == 2
+                and expr.children[0].tag == "call" and expr.children[0].value == fn.value,
+                f"example must have the form {fn.value}(args) == expected", "EXAMPLE")
+        call, expected = expr.children
+        require(call, len(call.children) == len(params), f"wrong argument count in example for {fn.value}")
+        inferred_n = None
+        saved_output = self.output
+        try:
+            self.output = output
+            for arg, (_, kind) in zip(call.children, params):
+                if kind.startswith("["):
+                    require(arg, arg.tag == "array", "example array argument must be an array literal", "EXAMPLE")
+                    if inferred_n is not None:
+                        require(arg, len(arg.children) == inferred_n, "example arrays disagree on length")
+                    inferred_n = len(arg.children)
+                    elem = element(kind)
+                    for item in arg.children:
+                        self.expr(item, {}, elem, logic=False)
+                else:
+                    self.expr(arg, {}, kind, logic=False)
+            if output.startswith("["):
+                require(expected, expected.tag == "array" and len(expected.children) == inferred_n,
+                        "example expected array must match input length", "EXAMPLE")
+                elem = element(output)
+                for item in expected.children:
+                    self.expr(item, {}, elem, logic=False)
+            else:
+                self.expr(expected, {}, output, logic=False)
+        finally:
+            self.output = saved_output
 
     @staticmethod
     def protocol_target(node, store, key):

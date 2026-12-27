@@ -137,6 +137,8 @@ class Checker:
                 with self.scope():
                     self.scopes[-1][result.value] = Binding(self.result, result)
                     self.clause(child)
+            elif child.tag == "example":
+                self.check_example(function, child)
             elif child.tag == "block":
                 self.block(child, self.result)
             elif child.tag not in {"size", "param", "result"}:
@@ -148,6 +150,46 @@ class Checker:
                        for p in function.children):
                 self.unsupported(function, f"size {size} needs an input array")
         return self.types
+
+    def check_example(self, function: Node, node: Node):
+        expr = node.children[0]
+        if (expr.tag != "compare" or expr.value != "==" or len(expr.children) != 2
+                or expr.children[0].tag != "call" or expr.children[0].value != function.value):
+            self.fail(node, f"example must have the form {function.value}(args) == expected", "EXAMPLE")
+        call, expected = expr.children
+        params = [p for p in function.children if p.tag == "param"]
+        if len(call.children) != len(params):
+            self.fail(call, f"expected {len(params)} argument(s) in example for {function.value}", "TYPE")
+        inferred_n = None
+        for arg, param in zip(call.children, params):
+            raw_type = param.children[0].value
+            if match := ARRAY.fullmatch(raw_type):
+                length, elem = match.groups()
+                if arg.tag != "array":
+                    self.fail(arg, "example array argument must be an array literal", "EXAMPLE")
+                actual_len = len(arg.children)
+                if length.isdigit() and actual_len != int(length):
+                    self.fail(arg, f"expected array of length {length}, got {actual_len}", "TYPE")
+                if not length.isdigit():
+                    if inferred_n is not None and inferred_n != actual_len:
+                        self.fail(arg, f"array arguments disagree on length ({inferred_n} vs {actual_len})", "TYPE")
+                    inferred_n = actual_len
+                concrete_t = f"[{actual_len}]{elem}"
+            else:
+                concrete_t = raw_type
+            with self.scope():
+                self.scopes.insert(1, {})
+                try:
+                    self.expr(arg, concrete_t, logic=False)
+                finally:
+                    self.scopes.pop(1)
+        res_t = self.result
+        if match := ARRAY.fullmatch(res_t):
+            length, elem = match.groups()
+            if not length.isdigit() and inferred_n is not None:
+                res_t = f"[{inferred_n}]{elem}"
+        with self.scope():
+            self.expr(expected, res_t, logic=False)
 
     def clause(self, node):
         # Check before contextual inference can treat a call on the left
