@@ -77,6 +77,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar2_types_and_proofs"], TOOLS / "core"))
         checks.append(("SSA VIR, Perceus reuse, host grants and C99 backend",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar3_vir_and_backends"], TOOLS / "core"))
+        checks.append(("parallel combinators, workgroup barrier proofs, floats and SIMD",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar4_gpu_and_simd"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
