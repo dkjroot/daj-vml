@@ -21,8 +21,9 @@ def fixture():
 
 def prompt(lib, mode):
     items = index(lib)
+    # Keep the frozen Milestone 12 discovery prompt identical for offline replay.
     specs = "\n".join(v["spec"] for k, v in sorted(items.items())
-                      if v["mixed_callable"] and not v["replacement"])
+                      if k != "sort" and v["mixed_callable"] and not v["replacement"])
     rules = read(HERE / "order_card.md").split("- A block", 1)[1]
     form = ("full function source including declaration" if mode == "text"
             else "braced body only, without the declaration")

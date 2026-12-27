@@ -1,4 +1,6 @@
 // Trusted, local compiler output only. No application field names or rules.
+const DAJ_TRAPS = ["WASM", "PRECONDITION", "BOUNDS", "DIV_ZERO", "OVERFLOW", "FUEL"];
+
 async function loadOne(bytes, name, snapshot) {
   const module = await WebAssembly.compile(bytes);
   const sections = WebAssembly.Module.customSections(module, "daj.one");
@@ -50,6 +52,12 @@ async function loadOne(bytes, name, snapshot) {
         const item = kind.split("]")[1];
         return store(Array.from(x, value => put(item, value)));
       }
+      if (kind.startsWith("?")) {
+        if (x === null) return 0n;
+        if (!x || typeof x !== "object" || Array.isArray(x) ||
+            Object.keys(x).length !== 1 || !Object.hasOwn(x, "some")) throw Error("INPUT");
+        return store([put(kind.slice(1), x.some)]);
+      }
       const type = abi.types[kind];
       if (!type) return scalar(kind,x);
       if (type.base) return check(type,scalar(type.base,x));
@@ -57,10 +65,19 @@ async function loadOne(bytes, name, snapshot) {
       return check(type,store(type.fields.map(([k,t]) => put(t,x[k]))));
     }
     function get(kind, word) {
-      const load = i => view().getBigInt64(Number(word)+8*i,true);
+      const load = i => {
+        const mem = view();
+        const addr = Number(word) + 8 * i;
+        if (Number(word) < 8 || Number(word) % 8 || addr + 8 > mem.byteLength) throw Error("OUTPUT");
+        return mem.getBigInt64(addr, true);
+      };
       if (kind.startsWith("[")) {
         const item = kind.split("]")[1];
         return Array.from({length:n}, (_,i) => get(item,load(i)));
+      }
+      if (kind.startsWith("?")) {
+        if (word === 0n) return null;
+        return {some: get(kind.slice(1), load(0))};
       }
       const type = abi.types[kind];
       if (type) {
@@ -78,7 +95,16 @@ async function loadOne(bytes, name, snapshot) {
     }
     const args = abi.params.map(([key,t]) => put(t,inputs[key]));
     if (n !== null) args.push(BigInt(n));
-    const word = host.run(...args);
+    let word;
+    try {
+      word = host.run(...args);
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) {
+        const code = host.trap ? host.trap.value : 0;
+        throw Error(DAJ_TRAPS[code] || "WASM");
+      }
+      throw e;
+    }
     if (host.error.value) {
       const tag = abi.errors[host.error.value];
       if (!tag) throw Error("TAG");

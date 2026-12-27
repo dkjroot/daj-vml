@@ -50,6 +50,9 @@ For the compiler and browser tests, [install the Wasm dependencies](tools/core/R
 and use `--with-wasm`. This includes the proof checks.
 For the [hardware comparisons](tools/core/README.md#run-a-kernel), use
 `--with-gpu`. This runs the Wasm checks too and needs a physical GPU.
+In a sandbox with local sockets disabled, add `--no-browser` to skip
+Playwright's loopback browser tests while still running the proof,
+Wasmtime, Node V8 loader, SQLite and native GPU checks.
 
 It prints one line per check and a summary, and exits non-zero if anything failed.
 

@@ -55,7 +55,7 @@ function draw(net, discounts, engine) {
 
 async function chart(quotes, token) {
   const net = quotes.map(x => x.total), gross = quotes.map(x => x.gross);
-  const expected = savings.run({gross,net});
+  const expected = savings({gross,net});
   if (gpu && net.length) {
     try {
       const result = await gpu.dispatch("savings", [gross,net]);
@@ -258,12 +258,10 @@ async function submitPending() {
 async function start() {
   $("today").textContent = date.format(new Date());
   catalogue = await request("/catalogue");
-  savings = await loadDaj(await (await fetch("/savings.wasm")).arrayBuffer());
-  if (savings.name !== "savings") throw Error("Wrong chart kernel");
   const load = async name => loadOne(await (await fetch("/"+name+".wasm")).arrayBuffer(),
                                      name,catalogue.snapshot);
-  [workflow,quote,summarise,capacity] = await Promise.all(
-    ["advance","quote_lines","summarise","capacity"].map(load));
+  [savings,workflow,quote,summarise,capacity] = await Promise.all(
+    ["savings","advance","quote_lines","summarise","capacity"].map(load));
   $("builder").oninput = calculate;
   $("builder").onsubmit = e => { e.preventDefault(); send("place", preview, draftID); };
   $("add").onclick = () => { add().focus(); calculate(); };

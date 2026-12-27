@@ -29,6 +29,8 @@ def main() -> int:
     parser.add_argument("--with-proof", action="store_true", help="require Z3 and run proof tests")
     parser.add_argument("--with-wasm", action="store_true", help="include proofs, Wasmtime and bundled Chromium")
     parser.add_argument("--with-gpu", action="store_true", help="include Wasm and require a physical WebGPU adapter")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="skip Playwright loopback browser tests in socket-restricted sandboxes")
     checks = CHECKS.copy()
     options = parser.parse_args()
     if options.with_proof or options.with_wasm or options.with_gpu:
@@ -55,6 +57,8 @@ def main() -> int:
         checks.append(("symbolic checks", [sys.executable, "-m", "unittest", "-q", "test_proof"],
                        TOOLS / "core"))
     if options.with_wasm or options.with_gpu:
+        checks.append(("unified Core and V8 Wasm", [sys.executable, "-m", "unittest", "-q", "test_unified_core"],
+                       TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
@@ -63,19 +67,22 @@ def main() -> int:
                        TOOLS / "core"))
         checks.append(("verified order receipts", [sys.executable, "-m", "unittest", "-q", "test_receipt"],
                        TOOLS / "core"))
-        checks.append(("One Core Wasm", [sys.executable, "-m", "unittest", "-q", "test_one_wasm"],
-                       TOOLS / "core"))
+        if not options.no_browser:
+            checks.append(("One Core Wasm", [sys.executable, "-m", "unittest", "-q", "test_one_wasm"],
+                           TOOLS / "core"))
         checks.append(("compiled effects", [sys.executable, "-m", "unittest", "-q", "test_effect_wasm"],
                        TOOLS / "core"))
-        checks.append(("Wasm compiler and hosts", [sys.executable, "-m", "unittest", "-q", "test_wasm"],
-                       TOOLS / "core"))
+        if not options.no_browser:
+            checks.append(("Wasm compiler and hosts", [sys.executable, "-m", "unittest", "-q", "test_wasm"],
+                           TOOLS / "core"))
         checks.append(("integer kernel verifier", [sys.executable, "-m", "unittest", "-q", "test_kernel"],
                        TOOLS / "core"))
     if options.with_gpu:
-        checks.append(("order desk", [sys.executable, "-m", "unittest", "-q", "test_desk"],
-                       TOOLS / "core"))
-        checks.append(("browser WebGPU and reductions", [sys.executable, "-m", "unittest", "-q", "test_reduce"],
-                       TOOLS / "core"))
+        if not options.no_browser:
+            checks.append(("order desk", [sys.executable, "-m", "unittest", "-q", "test_desk"],
+                           TOOLS / "core"))
+            checks.append(("browser WebGPU and reductions", [sys.executable, "-m", "unittest", "-q", "test_reduce"],
+                           TOOLS / "core"))
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],
                        TOOLS / "core"))
     failed = []

@@ -26,15 +26,15 @@ def value_type(site, t, types, size=""):
     if t.startswith("["):
         need(site, size and t.startswith(f"[{size}]"), "wrong array dimension")
         t = element(t)
-    t = t.removeprefix("?")
+    while t.startswith("?"):
+        t = t[1:]
     need(site, t in RANGES or t == "bool" or
          (t in types and not types[t].errors and not types[t].size), f"unknown value type {t}")
 
 
 class Check:
-    def __init__(self, types, imports, fn, *, legacy=False):
+    def __init__(self, types, imports, fn):
         self.types, self.imports, self.fn = types, imports, fn
-        self.legacy = legacy
         self.post = False
 
     def function(self):
@@ -75,11 +75,11 @@ class Check:
             self.expr(clause, {**env, fn.result: fn.kind}, True, "bool")
         self.post = False
         if fn.body is not None:
-            need(fn, fn.body.op == "block" and (fn.post or self.legacy))
+            need(fn, fn.body.op == "block" and fn.post)
             self.block(fn.body, env, {})
-            need(fn, fn.body.kind == fn.kind or (self.legacy and fn.body.kind == "never"))
+            need(fn, fn.body.kind in {fn.kind, "never"})
 
-    def block(self, block, env, mutable, *, loop=False):
+    def block(self, block, env, mutable):
         need(block, block.op == "block" and not block.value)
         mutable = mutable.copy()
         result = "unit"
@@ -91,10 +91,9 @@ class Check:
                 self.expr(args[0], env, False, s.kind)
                 env = extend(s, env, key, s.kind)
                 if op == "mut":
-                    need(s, self.legacy or (block is self.fn.body and self.fn.size))
                     mutable[key] = s.kind
             elif op in {"store", "set"}:
-                need(s, (loop or self.legacy) and key in mutable and s.kind == "unit")
+                need(s, key in mutable and s.kind == "unit")
                 t = mutable[key]
                 need(s, len(args) == (2 if op == "store" else 1))
                 if op == "store":
@@ -103,41 +102,37 @@ class Check:
                     t = element(t)
                 self.expr(args[-1], env, False, t)
             elif op == "while":
-                need(s, self.legacy or (block is self.fn.body and self.fn.size))
                 need(s, not key and len(args) >= 4 and s.kind == "unit")
                 self.expr(args[0], env, False, "bool")
-                need(s, self.legacy or not any(x.op in {"call", "try", "gen"} for x in walk(args[0])),
+                need(s, not any(x.op in {"call", "try", "gen"} for x in walk(args[0])),
                      "use a pure loop guard")
                 for inv in args[1:-2]:
                     self.expr(inv, env, True, "bool")
                 need(s, self.expr(args[-2], env, True) in {*RANGES, "Z"})
-                self.block(args[-1], env, mutable, loop=True)
-                need(s, args[-1].kind == "unit" or (self.legacy and args[-1].kind == "never"))
+                self.block(args[-1], env, mutable)
+                need(s, args[-1].kind in {"unit", "never"})
             elif op == "write":
                 need(s, self.fn.loan and not self.fn.loan[1].startswith("&read ") and len(args) == 2)
                 need(s, args[0].op == "cell" and key == args[0].value)
                 self.expr(args[0], env, False, s.kind)
                 self.expr(args[1], env, False, s.kind)
-            elif self.legacy and op == "return":
+            elif op == "return":
                 need(s, len(args) == 1 and s.kind == "never")
                 self.expr(args[0], env, False, self.fn.kind)
                 result = "never"
             else:
-                need(s, self.legacy or not loop)
                 result = self.expr(s, env, False, mutable=mutable)
         need(block, result == block.kind, f"block yields {result}, labelled {block.kind}")
 
     def expr(self, e, env, logic, want=None, mutable=None):
         op, k, v, a = e.op, e.kind, e.value, e.args
         need(e, type(e) is Expr and (want is None or k == want), f"expected {want}, got {k}")
-        if op in {"chain", "neg"}:
-            need(e, self.legacy, f"{op} is outside the mixed proof profile")
         if op not in {"int", "bool", "var", "call", "all", "any", "gen", "sum", "construct", "get", "cell",
                       "old", "when_ok", "when_some", "is_err", "err", "chain"}:
             need(e, not v, f"unexpected name on {op}")
         if logic:
             need(e, op not in {"call", "block", "if", "try", "match", "ok", "err", "construct", "gen",
-                               "some", "none"}, "code in logic")
+                               "some", "none", "zeros"}, "code in logic")
         else:
             need(e, op not in {"=>", "when_ok", "when_some", "is_err", "old",
                                "sorted", "contains", "count", "hits", "ordered", "same"}, "logic in code")
@@ -149,7 +144,7 @@ class Check:
             need(e, not a and env.get(v) == k and k and not k.startswith("&"), f"bad reference {v}")
         elif op == "int":
             need(e, not a and re.fullmatch(r"0|-?[1-9][0-9]*", v))
-            need(e, (logic and (k in RANGES or (self.legacy and k == "Z"))) or
+            need(e, (logic and k in {*RANGES, "Z"}) or
                  (k in RANGES and RANGES[k][0] <= int(v) <= RANGES[k][1]))
         elif op == "bool":
             need(e, not a and k == "bool" and v in {"true", "false"})
@@ -160,21 +155,23 @@ class Check:
             read(a[0], "bool")
             for branch in a[1:]:
                 self.block(branch, env, mutable or {})
-                need(e, branch.kind == k or (self.legacy and branch.kind == "never"))
+            left, right = a[1].kind, a[2].kind
+            joined = right if left == "never" else left if right in {left, "never"} else None
+            need(e, joined == k)
         elif op == "sum":
-            need(e, self.fn and self.fn.size and not self.legacy and k == "u64" and len(a) == 1)
+            need(e, self.fn and self.fn.size and k == "u64" and len(a) == 1)
             self.expr(a[0], extend(e, env, v, "u32"), logic, "u32")
             lane(a[0])
         elif op in {"all", "any", "gen"}:
             if op == "gen":
-                need(e, self.fn.size and k.startswith("[") and len(a) == 1)
+                need(e, self.fn and self.fn.size and k.startswith("[") and len(a) == 1)
                 value_type(e, k, self.types, self.fn.size)
             else:
                 need(e, k == "bool" and len(a) == 3)
                 read(a[0], "u32")
                 read(a[1], "u32")
                 if not logic:
-                    need(e, self.fn and self.fn.size and not self.legacy and a[0].op == "int" and a[0].value == "0"
+                    need(e, self.fn and self.fn.size and a[0].op == "int" and a[0].value == "0"
                          and a[1].op == "var" and a[1].value == self.fn.size)
                     lane(a[-1])
             self.expr(a[-1], extend(e, env, v, "u32"), logic, element(k) if op == "gen" else "bool")
@@ -189,7 +186,7 @@ class Check:
             need(e, a[0].op == "int" or (index.op == "var" and index.value in dict(self.fn.params)),
                  "row index must be constant or an entry parameter")
         elif op == "zeros":
-            need(e, self.legacy and not logic and len(a) == 1 and a[0].op == "var"
+            need(e, self.fn and self.fn.size and not logic and len(a) == 1 and a[0].op == "var"
                  and a[0].value == self.fn.size and k.startswith(f"[{self.fn.size}]") and element(k) in RANGES)
             read(a[0], "u32")
         elif op == "call":
@@ -197,6 +194,7 @@ class Check:
             need(e, target and not target.atomic and len(a) == len(target.params))
             def actual(t):
                 return f"[{self.fn.size}]{element(t)}" if t.startswith("[") else t
+            need(e, not target.size or (self.fn and self.fn.size))
             need(e, k == actual(target.kind))
             for arg, (_, t) in zip(a, target.params, strict=True):
                 if t.startswith("&"):
@@ -255,13 +253,18 @@ class Check:
                 need(e, len(a) == 1 and k == payload and errors <= set(variants(self.types, self.fn.kind)))
             else:
                 missing = {None, *errors}
+                non_never = False
                 for arm in a[1:]:
                     success = arm.op == "ok"
                     tag = None if success else arm.value
-                    need(arm, arm.op in {"ok", "err"} and tag in missing and len(arm.args) == 1 and arm.kind == k)
+                    need(arm, arm.op in {"ok", "err"} and tag in missing and len(arm.args) == 1)
                     missing.remove(tag)
-                    self.expr(arm.args[0], extend(arm, env, arm.value, payload) if success else env, False, k)
-                need(e, not missing)
+                    arm_env = extend(arm, env, arm.value, payload) if success else env
+                    arm_kind = self.expr(arm.args[0], arm_env, False, mutable=mutable)
+                    need(arm, arm.kind == arm_kind and arm_kind in {k, "never"})
+                    if arm_kind != "never":
+                        non_never = True
+                need(e, not missing and (non_never or k == "never"))
         else:
             self.primitive(e, tuple(read(child) for child in a), logic)
         return k
@@ -269,7 +272,7 @@ class Check:
     def primitive(self, e, ts, logic):
         op, k = e.op, e.kind
         x = ts[0] if ts else ""
-        numeric = x in RANGES or (logic and self.legacy and x == "Z")
+        numeric = x in RANGES or (logic and x == "Z")
         if op in {"+", "-", "*", "/", "%", "neg"}:
             valid = numeric and ts == (k,) * (1 if op == "neg" else 2)
         elif op in {"==", "!=", "<", "<=", ">", ">=", "chain"}:
@@ -292,8 +295,8 @@ class Check:
             valid = x.startswith("[") and "!" not in x and (
                 (op == "index" and ts[1:] == ("u32",) and k == element(x)) or
                 (op == "len" and len(ts) == 1 and k == "u32"))
-        elif x.startswith("[") and element(x) in RANGES and (op in {"sorted", "contains"}
-                or self.legacy and op in {"count", "hits", "ordered", "same"}):
+        elif logic and x.startswith("[") and element(x) in RANGES and op in {
+                "sorted", "contains", "count", "hits", "ordered", "same"}:
             tail = {"sorted": (), "contains": (element(x),), "count": (element(x),),
                     "hits": (element(x), "u32"), "ordered": ("u32",), "same": (x,)}
             valid = ts[1:] == tail[op] and k == ("u32" if op in {"count", "hits"} else "bool")
@@ -302,9 +305,9 @@ class Check:
         need(e, valid, f"invalid {op} on {ts} labelled {k}")
 
 
-def validate(fn, types, imports, *, legacy=False, declaration=False):
+def validate(fn, types, imports, *, declaration=False):
     need(fn, (fn.body is None) == declaration, "expected a declaration" if declaration else "missing body")
-    Check(types, imports, fn, legacy=legacy).function()
+    Check(types, imports, fn).function()
 
 
 def validate_rule(t, types):

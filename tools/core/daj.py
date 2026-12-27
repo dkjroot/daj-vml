@@ -84,9 +84,10 @@ def main(argv=None):
     storage = sub.add_parser("persist", help="prove a versioned mapping and inspect generated SQLite access")
     storage.add_argument("path", type=Path)
     storage.add_argument("--catalogue", type=Path, required=True)
-    mixed = sub.add_parser("one-wasm", help="compile a verified mixed entry with a bounded arena")
+    mixed = sub.add_parser("one-wasm", help="compile a verified One Core entry with a bounded arena")
     mixed.add_argument("path", type=Path)
     mixed.add_argument("name")
+    mixed.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
     mixed.add_argument("--out", type=Path)
     mixed.add_argument("--inputs", type=Path)
     domain.add_argument("--previous", type=Path, action="append", default=[],

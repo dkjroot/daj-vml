@@ -489,6 +489,22 @@ decision under a database lock. Recovery and independent writer tests
 exercise the real provider. General transactions over arbitrary sets
 of capabilities remain future work.
 
+### Milestone 21 — Unified Core and one Wasm ABI
+
+[One Core](core.md#one-core) now checks, proves and compiles pure array
+algorithms alongside validated records, options and checked results
+without a legacy checker mode. Both sorts, binary search, lower-bound
+lookup and membership verify directly in a One Core catalogue, including
+nested loops, early returns and occurrence counts.
+
+The [arena Wasm backend](../tools/core/one_emit.py) and its [JS loader](../tools/core/one_loader.js)
+now handle options, loops, early returns, record updates, runtime record
+validation, entry preconditions and in-module fuel and arithmetic traps.
+The [order desk](../tools/core/desk.py) runs its server product lookup,
+browser pricing, workflow and chart fallback on that single `daj.one`
+ABI. The earlier pure interpreter and fixed-slot Wasm compiler stay in
+place as differential test references.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

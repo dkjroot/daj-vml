@@ -287,7 +287,11 @@ class Machine:
         if op == "match":
             for arm in args[1:]:
                 if arm.op == "ok" and "ok" in a:
-                    return self.eval(arm.args[0], {**env, arm.value: a["ok"]})
+                    scope = {**env, arm.value: a["ok"]}
+                    answer = self.eval(arm.args[0], scope, logic)
+                    for key in env:
+                        env[key] = scope[key]
+                    return answer
                 if arm.op == "err" and a.get("err") == arm.value:
                     return read(arm.args[0])
             raise Diagnostic("CORE", e.at, "incomplete match")

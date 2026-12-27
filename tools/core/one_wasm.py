@@ -11,7 +11,7 @@ from domain_core import require
 from domain_library import Catalogue
 from domain_run import Machine
 from library_io import distinct, read
-from one_emit import Emitter, MAX_ITEMS
+from one_emit import Emitter, MAX_ITEMS, TRAPS
 from tree import Diagnostic
 
 
@@ -25,6 +25,7 @@ class Image:
                 "Wasm loans require a matching transactional grant", "CAPABILITY")
         emitter = Emitter(library, name)
         self.tags = emitter.tags
+        self.pre_lowered = emitter.pre_lowered
         self.binary = bytes(wasmtime.wat2wasm(emitter.module()))
         self.digest = sha256(self.binary).hexdigest()
         config = wasmtime.Config()
@@ -41,6 +42,7 @@ class Image:
                     require(fn, len(inputs[k]) <= MAX_ITEMS, "Wasm input exceeds 4096 items", "LIMIT")
         guard = Machine(self.library.types, {}, fuel=2_000_000)
         guard.enter(fn, inputs)
+        memory = None
         try:
             memory = Arena(self)
             args = [memory.put(t, inputs[k]) for k, t in fn.params]
@@ -63,18 +65,30 @@ class Image:
             # valid writes made before a later failing try.
             guard.finish(fn, inputs, result)
             return result, guard.state
-        except (wasmtime.Trap, wasmtime.WasmtimeError, IndexError, struct.error) as exc:
+        except wasmtime.Trap as exc:
+            trap = memory.exports["trap"].value(memory.store) if memory is not None else 0
+            code = TRAPS[trap] if 0 < trap < len(TRAPS) else "WASM"
+            raise Diagnostic(code, fn.at, f"Wasm execution trapped ({code}). No result published.") from exc
+        except (wasmtime.WasmtimeError, IndexError, struct.error) as exc:
             raise Diagnostic("WASM", fn.at, "Wasm execution or arena failed. No result published.") from exc
 
     def run(self, inputs):
         return self.invoke(inputs)[0]
+
+    @classmethod
+    def from_kernel(cls, kernel, snapshot=""):
+        from types import SimpleNamespace
+        from core_import import migrate
+        fn = migrate(kernel.image.program)
+        view = SimpleNamespace(types={}, functions={fn.name: fn}, records={fn.name: {}}, snapshot=snapshot)
+        return cls(view, fn.name)
 
 
 class Arena:
     def __init__(self, image):
         self.types = image.library.types
         self.store = wasmtime.Store(image.engine)
-        self.store.set_fuel(10_000_000)
+        self.store.set_fuel(50_000_000)
         self.exports = wasmtime.Instance(self.store, image.module, []).exports(self.store)
         self.memory = self.exports["memory"]
         self.length = 0
@@ -96,6 +110,8 @@ class Arena:
             return self.words([self.put(row, item) for item in value[table]])
         if t.startswith("["):
             return self.words([self.put(element(t), x) for x in value])
+        if t.startswith("?"):
+            return 0 if value is None else self.words([self.put(t[1:], value["some"])])
         if t == "bool":
             return int(value)
         if t in RANGES:
@@ -112,6 +128,11 @@ class Arena:
             return {table: [self.get(row, item) for item in self.load(raw, domain.size)]}
         if t.startswith("["):
             return [self.get(element(t), x) for x in self.load(raw, self.length)]
+        if t.startswith("?"):
+            if raw == 0:
+                return None
+            item, = self.load(raw, 1)
+            return {"some": self.get(t[1:], item)}
         if t == "bool":
             if raw not in (0, 1):
                 raise IndexError("bad Boolean")
@@ -126,7 +147,9 @@ class Arena:
 
 
 def command(args):
-    lib = Catalogue.load(args.path)
+    from library_io import load
+    pure = load(args.library) if getattr(args, "library", None) else None
+    lib = Catalogue.load(args.path, pure=pure)
     image = Image(lib, args.name)
     report = dict(sha256=image.digest, tags=image.tags, bytes=len(image.binary))
     if args.inputs:

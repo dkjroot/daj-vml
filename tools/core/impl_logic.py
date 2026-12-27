@@ -75,6 +75,10 @@ def _count(xs, key, end, visit):
     return z3.If(raw < 0, 0, z3.If(raw > end, end, raw))
 
 
+def raw_array(value):
+    return getattr(value, "columns", value)
+
+
 def permutation(clause, env, n):
     """Consequence of equal multiplicities over all keys of one full array.
 
@@ -85,13 +89,13 @@ def permutation(clause, env, n):
     if clause.op == "same":
         a, b = clause.args
         if a.op == b.op == "var":
-            return env[a.value], env[b.value]
+            return raw_array(env[a.value]), raw_array(env[b.value])
         return
     if clause.op != "all":
         return
     start, stop, predicate = clause.args
     full = stop.op == "len" or (stop.op == "var" and z3.eq(env[stop.value], n))
-    if start.op != "integer" or start.value != "0" or not full or predicate.op != "==":
+    if start.op not in {"integer", "int"} or start.value != "0" or not full or predicate.op != "==":
         return
     left, right = predicate.args
     if left.op != "count" or right.op != "count":
@@ -103,7 +107,7 @@ def permutation(clause, env, n):
     base, index = key.args
     if base not in (a, b) or index.op != "var" or index.value != clause.value:
         return
-    return env[a.value], env[b.value]
+    return raw_array(env[a.value]), raw_array(env[b.value])
 
 
 def membership_facts(clause, env, n):

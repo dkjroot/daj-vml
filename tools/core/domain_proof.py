@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 import z3
 
-from core_ir import RANGES, element, type_name, variants
+from core_ir import RANGES, element, type_name, variants, walk
 from domain_run import Machine
-from impl_logic import ordered
+from impl_logic import membership_facts, occurrences, ordered
 from spec_logic import Budget, Inconclusive, OPS, Option, bounded as fit, concrete, division, fixed
 from tree import Diagnostic
 
@@ -42,6 +42,8 @@ class Vector:
 
 
 def choose(cond, yes, no):
+    if yes is no:
+        return yes
     if isinstance(yes, Vector):
         return Vector(choose(cond, yes.columns, no.columns))
     if isinstance(yes, Option):
@@ -64,6 +66,11 @@ def equal_value(left, right):
     return left == right
 
 
+def uses_contains(fn):
+    roots = (*fn.pre, *fn.post, *((fn.body,) if fn.body is not None else ()))
+    return any(node.op == "contains" for root in roots for node in walk(root))
+
+
 class Proof:
     def __init__(self, types, timeout_ms):
         self.types = types
@@ -72,12 +79,15 @@ class Proof:
         self.budget = Budget(timeout_ms)
         self.path = z3.BoolVal(True)
         self.inputs = {}
+        self.imports = {}
         self.checks = 0
         self.state = self.entry = None
         self.frame = ()
         self.lanes = ()
-        self.mutable = {}
         self.sigma = None
+        self.assuming = False
+        self.membership = False
+        self.returns = []
 
     def symbol(self, sort):
         # A helper may return a different permitted value on every lane.
@@ -196,10 +206,23 @@ class Proof:
         if self.budget.query(domain, rule) is None:
             raise Diagnostic("EMPTY", t.rule.at, f"{t.name} has no valid values")
 
-    def clauses(self, terms, env, active):
+    def clause(self, term, env, active, *, assuming=False):
+        prior = self.assuming
+        self.assuming = assuming
+        try:
+            claim = self.expr(term, env, active, True)
+        finally:
+            self.assuming = prior
+        if assuming and self.membership and hasattr(self, "n"):
+            extra = tuple(membership_facts(term, env, self.n))
+            if extra:
+                claim = z3.And(claim, *extra)
+        return claim
+
+    def clauses(self, terms, env, active, *, assuming=False):
         holds = z3.BoolVal(True)
         for term in terms:
-            holds = z3.And(holds, self.expr(term, env, z3.And(active, holds), True))
+            holds = z3.And(holds, self.clause(term, env, z3.And(active, holds), assuming=assuming))
         return holds
 
     def index(self, cell, env, guard):
@@ -255,6 +278,7 @@ class Proof:
 
     def start(self, fn):
         self.fn = fn
+        self.membership = uses_contains(fn) or any(uses_contains(g) for g in self.imports.values())
         if fn.size:
             self.n = z3.FreshInt()
             self.path = fit(self.n, "u32")
@@ -267,8 +291,15 @@ class Proof:
             self.model = self.types[type_name(kind)]
             self.entry = self.state = self.inputs[key]
         env = self.scope(fn, self.inputs)
-        self.path = z3.And(self.path, self.clauses(fn.pre, env, True))
-        model = self.budget.query(self.path)
+        self.path = z3.And(self.path, self.clauses(fn.pre, env, True, assuming=True))
+        model = None
+        if self.membership and fn.size and self.budget.remaining() > 600:
+            try:
+                model = Budget(400).query(self.path, self.n <= 1)
+            except Inconclusive:
+                pass
+        if model is None:
+            model = self.budget.query(self.path)
         if model is None:
             raise Diagnostic("VACUOUS", fn.at, "no admitted inputs")
         if fn.size and self.decode(model, self.n) > 128:
@@ -282,7 +313,7 @@ class Proof:
         self.frame = self.targets(fn, self.inputs, True)
         staged, valid = self.outcomes(self.frame, domain)
         self.state = self.visible(fn, proposed, staged)
-        self.clauses(fn.post, {**env, fn.result: proposed}, z3.And(domain, valid))
+        self.clauses(fn.post, {**env, fn.result: proposed}, z3.And(domain, valid), assuming=False)
         self.state = self.entry
 
     def finish(self, guard, result):
@@ -290,26 +321,40 @@ class Proof:
         self.state = self.visible(self.fn, result, staged)
         env = self.scope(self.fn, {**self.inputs, self.fn.result: result})
         for term in self.fn.post:
-            claim = self.expr(term, env, guard, True)
+            claim = self.clause(term, env, guard, assuming=False)
             self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
         self.state = staged
+
+    def eval_pure(self, fn, arg_value):
+        saved_returns = self.returns
+        self.returns = []
+        try:
+            env = {fn.params[0][0]: arg_value}
+            answer = self.block(fn.body, env, z3.BoolVal(True))
+            for ret_guard, ret_val in reversed(self.returns):
+                answer = ret_val if answer is None else choose(ret_guard, ret_val, answer)
+            return answer
+        finally:
+            self.returns = saved_returns
 
     def repeat(self, first):
         """Unkeyed, pure idempotence also requires closure under the precondition."""
         fn = self.fn
         again = {fn.params[0][0]: first}
-        self.prove(fn, True, self.clauses(fn.pre, again, True), "IDEMPOTENT",
+        self.prove(fn, True, self.clauses(fn.pre, again, True, assuming=False), "IDEMPOTENT",
                    "the first result must be admitted as a second input")
-        second = self.expr(fn.body, again, True)
+        second = self.eval_pure(fn, first)
         self.prove(fn, True, equal_value(first, second), "IDEMPOTENT",
                    "applying this operation twice may change the result")
 
     def call(self, site, fn, arguments, guard):
+        if uses_contains(fn):
+            self.membership = True
         env = {name: a for (name, _), a in zip(fn.params, arguments, strict=True)}
         env = self.scope(fn, env)
         outer, before = self.entry, self.state
         self.entry = before
-        pre = self.clauses(fn.pre, env, guard)
+        pre = self.clauses(fn.pre, env, guard, assuming=False)
         self.prove(site, guard, pre, "CALL_PRE", f"establish the preconditions of {fn.name}")
         targets = self.targets(fn, env, guard)
         for i, field in targets:
@@ -319,48 +364,167 @@ class Proof:
         env[fn.result] = answer
         staged, valid = self.outcomes(targets, guard)
         self.state = self.visible(fn, answer, staged)
-        post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre))
+        post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
         self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
         if targets:
             self.state = choose(guard, self.state, before)
         self.entry = outer
         return answer
 
-    def loop(self, loop, env):
+    def loop(self, loop, env, guard, mutable):
         condition, *invariants, measure, body = loop.args
+        saved_path = self.path
 
-        def annotations(scope, phase):
+        for term in invariants:
+            claim = self.clause(term, env, guard, assuming=False)
+            self.prove(term, guard, claim, "ENTRY", "establish the loop invariant")
+        initial_bound = self.expr(measure, env, guard, True)
+        self.prove(measure, guard, initial_bound >= 0, "MEASURE", "measure must be nonnegative")
+
+        # Forget every outer mutable binding written anywhere inside the loop.
+        written = sorted({s.value for s in walk(body) if s.op in {"set", "store"}} & env.keys())
+        head_env = env.copy()
+        head_facts = []
+        for name in written:
+            head_env[name], domain = self.fresh(mutable[name])
+            head_facts.append(domain)
+        self.path = z3.And(saved_path, guard, *head_facts)
+        for term in invariants:
+            assumed = self.clause(term, head_env, True, assuming=True)
+            head_facts.append(assumed)
+            self.path = z3.And(self.path, assumed)
+        before = self.expr(measure, head_env, True, True)
+        head_facts.append(before >= 0)
+        self.path = z3.And(self.path, before >= 0)
+        head_path = self.path
+
+        test = self.expr(condition, head_env, True)
+        self.path = z3.And(head_path, test)
+        iter_env = head_env.copy()
+        saved_returns = self.returns
+        self.returns = []
+        try:
+            self.block(body, iter_env, z3.BoolVal(True), mutable)
+        finally:
+            self.returns = saved_returns
+        if body.kind != "never":
             for term in invariants:
-                claim = self.expr(term, scope, True, True)
-                if phase:
-                    self.prove(term, True, claim, phase, "establish the loop invariant")
+                claim = self.clause(term, iter_env, True, assuming=False)
+                self.prove(term, True, claim, "PRESERVATION", "establish the loop invariant")
                 self.path = z3.And(self.path, claim)
-            bound = self.expr(measure, scope, True, True)
-            if phase:
-                self.prove(measure, True, bound >= 0, "MEASURE", "measure must be nonnegative")
-            self.path = z3.And(self.path, bound >= 0)
-            return bound
+            after = self.expr(measure, iter_env, True, True)
+            self.prove(measure, True, after >= 0, "MEASURE", "measure must be nonnegative")
+            self.prove(measure, True, after < before, "DESCENT", "measure must decrease")
 
-        annotations(env, "ENTRY")
-        # Forget every changed binding. Keep facts about the old values.
-        for name in sorted({s.value for s in body.args if s.op in {"set", "store"}}):
-            env[name], domain = self.fresh(self.mutable[name])
-            self.path = z3.And(self.path, domain)
-        before = annotations(env, None)
-        test = self.expr(condition, env, True)
-        exit_path = z3.And(self.path, z3.Not(test))
-        self.path = z3.And(self.path, test)
-        tail = env.copy()
-        for step in body.args:
-            item = self.expr(step.args[-1], tail, True)
-            if step.op == "store":
-                index = self.expr(step.args[0], tail, True)
-                self.prove(step, True, z3.And(index >= 0, index < self.n), "BOUNDS", "store out of bounds")
-                item = tail[step.value].store(index, item)
-            tail[step.value] = item
-        after = annotations(tail, "PRESERVATION")
-        self.prove(measure, True, after < before, "DESCENT", "measure must decrease")
-        self.path = exit_path
+        self.path = z3.And(saved_path, z3.Implies(guard, z3.And(*head_facts, z3.Not(test))))
+        for name in written:
+            env[name] = choose(guard, head_env[name], env[name])
+
+    def branch(self, e, env, guard, mutable):
+        cond_expr, yes_block, no_block = e.args
+        cond = self.expr(cond_expr, env, guard)
+        before_state = self.state
+        yes_env = env.copy()
+        yes_val = self.block(yes_block, yes_env, z3.And(guard, cond), mutable)
+        yes_state = self.state
+
+        self.state = before_state
+        no_env = env.copy()
+        no_val = self.block(no_block, no_env, z3.And(guard, z3.Not(cond)), mutable)
+        no_state = self.state
+
+        if yes_block.kind == "never" and no_block.kind == "never":
+            return None
+        if yes_block.kind == "never":
+            env.update(no_env)
+            self.state = no_state
+            return no_val
+        if no_block.kind == "never":
+            env.update(yes_env)
+            self.state = yes_state
+            return yes_val
+        for k in env:
+            if yes_env[k] is not no_env[k]:
+                env[k] = choose(cond, yes_env[k], no_env[k])
+        if before_state is not None:
+            self.state = choose(cond, yes_state, no_state)
+        return None if e.kind == "unit" else choose(cond, yes_val, no_val)
+
+    def selection(self, e, env, guard, mutable):
+        a = self.expr(e.args[0], env, guard)
+        before_state = self.state
+        base_env = env.copy()
+        merged_val = merged_env = merged_state = None
+        for arm in e.args[1:]:
+            success = arm.op == "ok"
+            tag_cond = a.tag == (0 if success else self.tags[arm.value])
+            arm_guard = z3.And(guard, tag_cond)
+            self.state = before_state
+            arm_env = {**base_env, arm.value: a.payload} if success else base_env.copy()
+            branch = arm.args[0]
+            if branch.op == "block":
+                val = self.block(branch, arm_env, arm_guard, mutable)
+            else:
+                val = self.expr(branch, arm_env, arm_guard)
+            if arm.kind == "never":
+                continue
+            if merged_env is None:
+                merged_val = val
+                merged_env = {k: arm_env[k] for k in base_env}
+                merged_state = self.state
+            else:
+                if e.kind != "unit":
+                    merged_val = choose(tag_cond, val, merged_val)
+                merged_env = {k: choose(tag_cond, arm_env[k], merged_env[k])
+                              if arm_env[k] is not merged_env[k] else merged_env[k] for k in base_env}
+                if before_state is not None:
+                    merged_state = choose(tag_cond, self.state, merged_state)
+        if merged_env is not None:
+            env.update(merged_env)
+            self.state = merged_state
+        return merged_val
+
+    def block(self, block, env, guard, mutable=None):
+        mutable = {} if mutable is None else mutable.copy()
+        local = env.copy()
+        result = None
+        for step in block.args:
+            op = step.op
+            if op in {"let", "mut"}:
+                if op == "mut":
+                    mutable[step.value] = step.kind
+                local[step.value] = self.expr(step.args[0], local, guard)
+            elif op == "set":
+                local[step.value] = self.expr(step.args[0], local, guard)
+            elif op == "store":
+                val = self.expr(step.args[1], local, guard)
+                idx = self.expr(step.args[0], local, guard)
+                self.prove(step, guard, z3.And(idx >= 0, idx < self.n), "BOUNDS", "store out of bounds")
+                local[step.value] = local[step.value].store(idx, val)
+            elif op == "write":
+                self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
+            elif op == "while":
+                self.loop(step, local, guard, mutable)
+            elif op == "return":
+                val = self.expr(step.args[0], local, guard)
+                self.finish(guard, val)
+                self.returns.append((z3.And(self.path, guard), val))
+                self.path = z3.And(self.path, z3.Not(guard))
+                result = None
+                break
+            elif op == "if":
+                result = self.branch(step, local, guard, mutable)
+                if step.kind == "never":
+                    break
+            elif op == "match":
+                result = self.selection(step, local, guard, mutable)
+                if step.kind == "never":
+                    break
+            else:
+                result = self.expr(step, local, guard)
+        for k in env:
+            env[k] = local[k]
+        return result
 
     def summation(self, e, env, guard, logic):
         """A conservative model of finite sums, shared by code and contracts."""
@@ -404,6 +568,10 @@ class Proof:
             return env[value]
         if op == "none":
             return Option(z3.BoolVal(False), self.fresh(e.kind[1:])[0])
+        if op == "zeros":
+            zero_item = leaves(self.fresh(element(e.kind))[0], lambda _: z3.IntVal(0))
+            i = z3.FreshInt()
+            return Vector(leaves(zero_item, lambda x: z3.Lambda(i, x)))
         if op == "gen":
             i = z3.FreshInt()
             active = z3.And(guard, i >= 0, i < self.n)
@@ -443,17 +611,11 @@ class Proof:
         if op == "call":
             return self.call(e, self.imports[value], [read(a) for a in args], guard)
         if op == "block":
-            local = env.copy()
-            for step in args[:-1]:
-                if step.op == "while":
-                    self.loop(step, local)
-                elif step.op == "write":
-                    self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
-                else:
-                    if step.op == "mut":
-                        self.mutable[step.value] = step.kind
-                    local[step.value] = self.expr(step.args[0], local, guard)
-            return self.expr(args[-1], local, guard)
+            return self.block(e, env.copy(), guard)
+        if op == "if":
+            return self.branch(e, env.copy(), guard, {})
+        if op == "match":
+            return self.selection(e, env.copy(), guard, {})
         if op == "err":
             payload, _ = self.fresh(e.kind.split("!")[0])
             return Result(z3.IntVal(self.tags[value]), payload)
@@ -475,6 +637,13 @@ class Proof:
             return raw
 
         a = read(args[0])
+        if op == "chain":
+            holds = z3.BoolVal(True)
+            for cmp, child in zip(value.split(), args[1:], strict=True):
+                b = read(child, z3.And(guard, holds))
+                holds = z3.And(holds, OPS[cmp](a, b))
+                a = b
+            return holds
         if op == "index":
             i = read(args[1])
             self.prove(e, guard, z3.And(i >= 0, i < self.n), "BOUNDS", "prove the index is in bounds")
@@ -482,7 +651,23 @@ class Proof:
         if op == "len":
             return self.n
         if op == "sorted":
-            return ordered(a.columns, self.n, pairs=True)
+            return ordered(a.columns, self.n, pairs=self.assuming)
+        if op == "ordered":
+            end = read(args[1])
+            self.prove(e, guard, z3.And(0 <= end, end <= self.n), "BOUNDS", "invalid ordered prefix")
+            return ordered(a.columns, end, pairs=self.assuming)
+        if op in {"count", "hits"}:
+            key = read(args[1])
+            end = self.n
+            if op == "hits":
+                end = read(args[2])
+                self.prove(e, guard, z3.And(0 <= end, end <= self.n), "BOUNDS", "invalid count prefix")
+            return occurrences(a.columns, key, end)
+        if op == "same":
+            other = read(args[1])
+            i = z3.FreshInt()
+            equal = occurrences(a.columns, a.at(i), self.n) == occurrences(other.columns, a.at(i), self.n)
+            return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < self.n), equal))
         if op == "contains":
             i = z3.FreshInt()
             return z3.Exists(i, z3.And(i >= 0, i < self.n, a.at(i) == read(args[1])))
@@ -510,17 +695,6 @@ class Proof:
         if op == "when_ok":
             claim = self.expr(args[1], {**env, value: a.payload}, z3.And(guard, a.tag == 0), True)
             return z3.Implies(a.tag == 0, claim)
-        if op == "match":
-            result = None
-            for arm in args[1:]:
-                success = arm.op == "ok"
-                active = a.tag == (0 if success else self.tags[arm.value])
-                local = {**env, arm.value: a.payload} if success else env
-                branch = self.expr(arm.args[0], local, z3.And(guard, active))
-                result = branch if result is None else choose(active, branch, result)
-            return result
-        if op == "if":
-            return choose(a, read(args[1], z3.And(guard, a)), read(args[2], z3.And(guard, z3.Not(a))))
         if op == "not":
             return z3.Not(a)
         if op in {"and", "or", "=>"}:
@@ -528,6 +702,8 @@ class Proof:
             return {"and": z3.And, "or": z3.Or, "=>": z3.Implies}[op](a, b)
         if op == "cast":
             answer = a
+        elif op == "neg":
+            answer = -a
         else:
             b = read(args[1])
             if op in {"/", "%"}:
@@ -546,10 +722,14 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
     runtime = Machine(types, implementations)
     try:
         proof.start(fn)
-        answer = proof.expr(fn.body, proof.scope(fn, proof.inputs), True)
-        proof.finish(True, answer)
+        answer = proof.block(fn.body, proof.scope(fn, proof.inputs), z3.BoolVal(True))
+        if fn.body.kind != "never":
+            proof.finish(z3.BoolVal(True), answer)
         if fn.idempotent == "":
-            proof.repeat(answer)
+            total = answer
+            for ret_guard, ret_val in reversed(proof.returns):
+                total = ret_val if total is None else choose(ret_guard, ret_val, total)
+            proof.repeat(total)
     except Diagnostic as issue:
         if hasattr(issue, "witness"):
             # Models involving arbitrary imported results need not correspond

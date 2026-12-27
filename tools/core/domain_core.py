@@ -5,6 +5,8 @@ import re
 from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants, walk
 from tree import Diagnostic
 
+LOGIC_ARRAY_CALLS = {"sorted", "contains", "count", "hits", "ordered", "same"}
+
 
 def integer_literal(node):
     return node.tag == "number" or (node.tag == "unary" and node.value == "-"
@@ -21,7 +23,7 @@ def check_kind(node, kind, types, *, result=False, size=""):
     if base.startswith("["):
         require(node, size and base.startswith(f"[{size}]"), "array needs the declared size")
         base = element(base)
-    if base.startswith("?"):
+    while base.startswith("?"):
         base = base[1:]
     require(node, base in RANGES or base == "bool" or
             (base in types and not types[base].errors and not types[base].size),
@@ -102,7 +104,8 @@ class Checker:
 
     def function(self, fn):
         require(fn, fn.tag == "fn", "expected a domain function")
-        require(fn, fn.value not in BUILTINS, "reserved function name", "NAME")
+        require(fn, fn.value not in BUILTINS and fn.value not in LOGIC_ARRAY_CALLS,
+                "reserved function name", "NAME")
         env = {fn.value: None}
         params, pre, post = [], [], []
         changes = ()
@@ -175,7 +178,7 @@ class Checker:
                     # its isolated body available to the transition verifier.
                     p = p.children[0].children[0].children[0]
                 self.root = p
-                body = self.expr(p, env, self.output)
+                body = self.block(p, env, {}, self.output)
             elif p.tag not in annotations:
                 raise Diagnostic("UNSUPPORTED", p.at, f"{p.tag} outside the domain subset")
         require(fn, post, "missing postcondition")
@@ -200,6 +203,15 @@ class Checker:
         return (field.tag == "get" and field.value == ("audit" if node.tag == "get" else "receipts")
                 and field.children[0].tag == "name" and field.children[0].value == store)
 
+    def check_expected(self, node, kind, expected):
+        if expected and kind != expected:
+            message = f"expected {expected}, got {kind}"
+            if "!" in expected and expected.split("!")[0] == kind:
+                message += ". Wrap a successful result in ok(value)"
+            if expected in self.types and self.types[expected].base == kind:
+                message += f". Construct {expected}(value) and prove its rule, or handle valid[{expected}](value)"
+            raise Diagnostic("TYPE", node.at, message)
+
     def loop(self, node, env, mutable):
         test, *invs, measure, block = node.children
         condition = self.expr(test, env, "bool")
@@ -208,29 +220,149 @@ class Checker:
         clauses = [self.expr(inv.children[0], env, "bool", logic=True) for inv in invs]
         descent = self.expr(measure.children[0], env, logic=True)
         require(measure, descent.kind in RANGES, "expected an integer measure")
-        local, steps = env.copy(), []
-        for item in block.children:
-            if item.tag == "let":
-                kind = item.children[0].value if len(item.children) == 2 else None
-                value = self.expr(item.children[-1], local, kind)
-                require(item, "!" not in value.kind, "handle checked results immediately", "ERROR")
+        body = self.block(block, env, mutable, "unit")
+        return Expr("while", "unit", node.at, args=(condition, *clauses, descent, body))
+
+    def branch(self, node, env, mutable, expected=None, *, operand=False):
+        args = node.children
+        condition = self.expr(args[0], env, "bool")
+        if len(args) == 2:
+            require(node, not operand and expected in (None, "unit"), "if needs both results")
+            yes = self.block(args[1], env, mutable, "unit")
+            no = Expr("block", "unit", node.at)
+            return Expr("if", "unit", node.at, args=(condition, yes, no))
+        try:
+            left = self.block(args[1], env, mutable, expected, operand=operand)
+        except Diagnostic as first:
+            if expected is not None or "context" not in first.message:
+                raise
+            right = self.block(args[2], env, mutable, None, operand=operand)
+            target = None if right.kind == "never" else right.kind
+            left = self.block(args[1], env, mutable, target, operand=operand)
+            kind = right.kind if left.kind == "never" else left.kind
+            return Expr("if", kind, node.at, args=(condition, left, right))
+        target = expected if expected is not None else (None if left.kind == "never" else left.kind)
+        right = self.block(args[2], env, mutable, target, operand=operand)
+        kind = right.kind if left.kind == "never" else left.kind
+        if expected and kind != "never":
+            self.check_expected(node, kind, expected)
+        require(node, not operand or kind not in {"unit", "never"}, "operand branch needs a value")
+        return Expr("if", kind, node.at, args=(condition, left, right))
+
+    def selection(self, node, env, mutable, expected=None, *, operand=False):
+        args = node.children
+        subject = self.expr(args[0], env)
+        errors = variants(self.types, subject.kind)
+        require(node, errors, "match needs a checked result")
+        remaining = {None, *errors}
+        arms, kind = [], expected
+        for arm in args[1:]:
+            pattern, value = arm.children
+            require(pattern, pattern.value in {"ok", "err"}, "use ok and err patterns")
+            key = pattern.children[0].value
+            variant = None if pattern.value == "ok" else key
+            require(arm, variant in remaining, "unknown or repeated match arm", "ERROR")
+            remaining.remove(variant)
+            local = env.copy()
+            if variant is None:
+                bind(local, pattern, key, subject.kind.split("!")[0])
+            if value.tag == "block":
+                branch = self.block(value, local, mutable, kind, operand=operand)
+            else:
+                branch = self.expr(value, local, kind)
+            if branch.kind != "never":
+                kind = branch.kind
+            arms.append(Expr(pattern.value, branch.kind, arm.at, key, (branch,)))
+        require(node, not remaining, "match must handle success and every error", "ERROR")
+        result_kind = kind if kind is not None else "never"
+        require(node, not operand or result_kind not in {"unit", "never"}, "operand match needs a value")
+        if expected and result_kind != "never":
+            self.check_expected(node, result_kind, expected)
+        return Expr("match", result_kind, node.at, args=(subject, *arms))
+
+    def block(self, node, env, mutable, expected=None, *, operand=False):
+        local = env.copy()
+        writable = mutable.copy()
+        steps, declared = [], []
+        kind = "unit"
+        for item in node.children:
+            require(item, kind == "unit", "unreachable code after return", "UNREACHABLE")
+            if item.tag in {"let", "var"}:
+                var = item.tag == "var"
+                require(item, not (var and operand), "use immutable bindings inside an operand")
+                ann = None
+                if len(item.children) == 2:
+                    ann = item.children[0].value
+                    check_kind(item.children[0], ann, self.types, size=self.size)
+                value = self.expr(item.children[-1], local, ann)
+                require(item, "!" not in value.kind,
+                        "handle checked results immediately with try or match", "ERROR")
+                require(item, value.kind not in {"unit", "never"}, "binding needs a value")
                 bind(local, item, item.value, value.kind)
-                steps.append(Expr("let", value.kind, item.at, item.value, (value,)))
-                continue
-            require(item, item.tag == "set", "loop bodies support let and assignment")
-            target, rhs = item.children
-            base = target.children[0] if target.tag == "index" else target
-            require(base, base.tag == "name" and base.value in mutable, "assign only to let mut bindings")
-            dest = self.expr(target, local)
-            value = self.expr(rhs, local, dest.kind)
-            store = target.tag == "index"
-            steps.append(Expr("store" if store else "set", "unit", item.at, base.value,
-                              (dest.args[1], value) if store else (value,)))
-        used = {e.value for step in steps for e in walk(step) if e.op == "var"}
-        for step in steps:
-            require(step, step.op != "let" or step.value in used, f"unused local {step.value}", "UNUSED")
-        return Expr("while", "unit", node.at, args=(condition, *clauses, descent,
-                                                    Expr("block", "unit", block.at, args=tuple(steps))))
+                if var:
+                    writable[item.value] = value.kind
+                step = Expr("mut" if var else "let", value.kind, item.at, item.value, (value,))
+                steps.append(step)
+                declared.append(step)
+            elif item.tag == "set":
+                require(item, not operand, "assignment cannot appear inside an operand")
+                target, rhs = item.children
+                if target.tag == "get":
+                    cell = self.cell(target, local, writing=True)
+                    value = self.expr(rhs, local, cell.kind)
+                    steps.append(Expr("write", cell.kind, item.at, cell.value, (cell, value)))
+                else:
+                    base = target.children[0] if target.tag == "index" else target
+                    require(base, base.tag == "name" and base.value in writable,
+                            "assign only to let mut bindings")
+                    dest_kind = writable[base.value]
+                    if target.tag == "index":
+                        require(target, dest_kind.startswith("["), "expected an array")
+                        idx = self.expr(target.children[1], local, "u32")
+                        value = self.expr(rhs, local, element(dest_kind))
+                        steps.append(Expr("store", "unit", item.at, base.value, (idx, value)))
+                    else:
+                        value = self.expr(rhs, local, dest_kind)
+                        steps.append(Expr("set", "unit", item.at, base.value, (value,)))
+            elif item.tag == "while":
+                require(item, not operand, "loop cannot appear inside an operand")
+                steps.append(self.loop(item, local, writable))
+            elif item.tag == "return":
+                require(item, not operand, "return cannot appear inside an operand")
+                value = self.expr(item.children[0], local, self.output)
+                steps.append(Expr("return", "never", item.at, args=(value,)))
+                kind = "never"
+            elif item.tag == "do":
+                require(item, not operand, "statement cannot appear inside an operand")
+                child = item.children[0]
+                if child.tag == "if":
+                    step = self.branch(child, local, writable, "unit")
+                elif child.tag == "match":
+                    step = self.selection(child, local, writable, "unit")
+                else:
+                    raise Diagnostic("UNSUPPORTED", child.at, f"unsupported statement {child.tag}")
+                steps.append(step)
+                kind = step.kind
+            elif item.tag == "tail":
+                child = item.children[0]
+                if child.tag == "if":
+                    tail = self.branch(child, local, writable, expected, operand=operand)
+                elif child.tag == "match":
+                    tail = self.selection(child, local, writable, expected, operand=operand)
+                else:
+                    tail = self.expr(child, local, expected)
+                steps.append(tail)
+                kind = tail.kind
+            else:
+                raise Diagnostic("UNSUPPORTED", item.at, f"unsupported block item {item.tag}")
+        used = {v.value for step in steps for v in walk(step) if v.op == "var"}
+        for step in declared:
+            require(step, step.value in used, f"unused local {step.value}", "UNUSED")
+        require(node, not operand or kind not in {"unit", "never"},
+                "use a final expression as the block result")
+        if expected and kind != "never":
+            self.check_expected(node, kind, expected)
+        return Expr("block", kind, node.at, args=tuple(steps))
 
     def expr(self, node, env, expected=None, *, logic=False):
         tag, name, args = node.tag, node.value, node.children
@@ -240,13 +372,7 @@ class Checker:
             return self.expr(n, env, want, logic=logic)
 
         def make(op, kind, value="", children=()):
-            if expected and kind != expected:
-                message = f"expected {expected}, got {kind}"
-                if "!" in expected and expected.split("!")[0] == kind:
-                    message += ". Wrap a successful result in ok(value)"
-                if expected in self.types and self.types[expected].base == kind:
-                    message += f". Construct {expected}(value) and prove its rule, or handle valid[{expected}](value)"
-                raise Diagnostic("TYPE", node.at, message)
+            self.check_expected(node, kind, expected)
             return Expr(op, kind, node.at, value, tuple(children))
 
         if tag == "name":
@@ -265,16 +391,28 @@ class Checker:
             base = read(args[0])
             require(node, base.kind.startswith("[") and "!" not in base.kind, "expected an array")
             return make("index", element(base.kind), children=[base, read(args[1], "u32")])
-        if tag == "call" and name in {"len", "sorted", "contains"}:
-            require(node, len(args) == (2 if name == "contains" else 1), f"wrong arguments for {name}")
+        if tag == "call" and (name == "len" or (name in LOGIC_ARRAY_CALLS and name not in env)):
+            arities = {"len": 1, "sorted": 1, "contains": 2, "count": 2, "ordered": 2, "same": 2, "hits": 3}
+            require(node, len(args) == arities[name], f"wrong arguments for {name}")
             base = read(args[0])
             require(node, base.kind.startswith("[") and "!" not in base.kind, f"{name} needs an array")
             if name == "len":
                 return make("len", "u32", children=[base])
-            require(node, logic and element(base.kind) in RANGES, f"{name} needs an integer array in a clause")
-            return make(name, "bool", children=[base, *(read(arg, element(base.kind)) for arg in args[1:])])
+            elem = element(base.kind)
+            require(node, logic and elem in RANGES, f"{name} needs an integer array in a clause")
+            if name == "sorted":
+                rest = []
+            elif name == "ordered":
+                rest = [read(args[1], "u32")]
+            elif name == "same":
+                rest = [read(args[1], base.kind)]
+            elif name == "hits":
+                rest = [read(args[1], elem), read(args[2], "u32")]
+            else:
+                rest = [read(args[1], elem)]
+            return make(name, "u32" if name in {"count", "hits"} else "bool", children=[base, *rest])
         if tag in {"all", "any"}:
-            require(node, self.size, "bounded quantifiers need a sized function")
+            require(node, logic or self.size, "executable quantifiers need a sized function")
             local = env.copy()
             bind(local, node, name, "u32")
             lo, hi = read(args[0], "u32"), read(args[1], "u32")
@@ -316,7 +454,7 @@ class Checker:
         if tag == "call" and name == "some":
             require(node, not logic and len(args) == 1, "some takes one value")
             item = read(args[0], expected[1:] if expected and expected.startswith("?") else None)
-            check_kind(node, "?" + item.kind, self.types)
+            check_kind(node, "?" + item.kind, self.types, size=self.size)
             return make("some", "?" + item.kind, children=[item])
         if tag == "get" and args[0].tag == "index" and self.loan:
             cell = self.cell(node, env)
@@ -332,11 +470,18 @@ class Checker:
             return make("get", dict(domain.fields)[name], name, [base])
         if tag == "unary" and name == "not":
             return make("not", "bool", children=[read(args[0], "bool")])
+        if tag == "unary" and name == "-":
+            operand = read(args[0], expected)
+            require(node, operand.kind == "i32" or (logic and operand.kind in RANGES),
+                    "negation requires i32 in code or an integer in a clause")
+            return make("neg", operand.kind, children=[operand])
         if tag == "is":
             subject, pattern = args
             value = read(subject)
             if value.kind.startswith("?") and "!" not in value.kind:
                 require(node, pattern.value in {"none", "some"}, "expected an option pattern")
+                if pattern.children:
+                    bind(env.copy(), pattern.children[0], pattern.children[0].value, value.kind[1:])
                 return make("is_" + pattern.value, "bool", children=[value])
             require(node, logic and "!" in value.kind and pattern.value == "err",
                     "use match in code or 'r is ok(v) => ...' in a postcondition")
@@ -357,9 +502,15 @@ class Checker:
                 return make("when_" + pattern.value, "bool", key,
                             [value, self.expr(right, local, "bool", logic=True)])
             return make(name, "bool", children=[read(a, "bool") for a in args])
+        if tag == "compare" and len(args) > 2:
+            anchor = next((read(a) for a in args if not integer_literal(a)), None)
+            require(node, anchor is not None, "an integer literal needs a primitive numeric context")
+            ops = name.split()
+            require(node, anchor.kind in RANGES or (anchor.kind == "bool" and set(ops) <= {"==", "!="}),
+                    f"project {anchor.kind} explicitly before arithmetic or comparison")
+            return make("chain", "bool", name, [read(a, anchor.kind) for a in args])
         if tag in {"compare", "binary"}:
             compare = tag == "compare"
-            require(node, not compare or len(args) == 2, "use and between comparisons")
             require(node, compare or name in {"+", "-", "*", "/", "%"}, "unsupported operator")
             # Infer from a typed operand even when the first operand is a literal.
             want = None if compare else expected
@@ -388,37 +539,9 @@ class Checker:
             return make("cast", name, children=[operand])
         require(node, not logic, f"{tag} {name} is not a contract operation")
         if tag == "block":
-            local, steps, used = env.copy(), [], set()
-            mutable = set()
-            require(node, args and args[-1].tag == "tail", "use a final expression as the block result")
-            for item in args[:-1]:
-                if item.tag == "while" and node is self.root and self.size:
-                    steps.append(self.loop(item, local, mutable))
-                    continue
-                if item.tag == "set":
-                    target = self.cell(item.children[0], local, writing=True)
-                    value = self.expr(item.children[1], local, target.kind)
-                    steps.append(Expr("write", target.kind, item.at, target.value, (target, value)))
-                    continue
-                var = item.tag == "var" and node is self.root and self.size
-                require(item, item.tag == "let" or var, "use immutable bindings and a final expression")
-                kind = item.children[0].value if len(item.children) == 2 else None
-                value = self.expr(item.children[-1], local, kind)
-                require(item, "!" not in value.kind, "handle checked results immediately with try or match", "ERROR")
-                bind(local, item, item.value, value.kind)
-                if var:
-                    mutable.add(item.value)
-                steps.append(Expr("mut" if var else "let", value.kind, item.at, item.value, (value,)))
-            tail = self.expr(args[-1].children[0], local, expected)
-            for step in (*steps, tail):
-                used.update(v.value for v in walk(step) if v.op == "var")
-            for step in steps:
-                require(step, step.op not in {"let", "mut"} or step.value in used, f"unused local {step.value}", "UNUSED")
-            return make("block", tail.kind, children=[*steps, tail])
+            return self.block(node, env, {}, expected, operand=True)
         if tag == "if":
-            require(node, len(args) == 3, "if needs both results")
-            left = read(args[1], expected)
-            return make("if", left.kind, children=[read(args[0], "bool"), left, read(args[2], left.kind)])
+            return self.branch(node, env, {}, expected, operand=True)
         if tag == "unary" and name == "try":
             operand = read(args[0])
             errors = variants(self.types, operand.kind)
@@ -426,26 +549,7 @@ class Checker:
                     "try needs a caller declaring all propagated errors", "ERROR")
             return make("try", operand.kind.split("!")[0], children=[operand])
         if tag == "match":
-            subject = read(args[0])
-            errors = variants(self.types, subject.kind)
-            require(node, errors, "match needs a checked result")
-            remaining = {None, *errors}
-            arms, kind = [], expected
-            for arm in args[1:]:
-                pattern, value = arm.children
-                require(pattern, pattern.value in {"ok", "err"}, "use ok and err patterns")
-                key = pattern.children[0].value
-                variant = None if pattern.value == "ok" else key
-                require(arm, variant in remaining, "unknown or repeated match arm", "ERROR")
-                remaining.remove(variant)
-                local = env.copy()
-                if variant is None:
-                    bind(local, pattern, key, subject.kind.split("!")[0])
-                branch = self.expr(value, local, kind)
-                kind = branch.kind
-                arms.append(Expr(pattern.value, kind, arm.at, key, (branch,)))
-            require(node, not remaining, "match must handle success and every error", "ERROR")
-            return make("match", kind, children=[subject, *arms])
+            return self.selection(node, env, {}, expected, operand=True)
         if tag == "call" and name in {"ok", "err"}:
             require(node, expected and "!" in expected and len(args) == 1, f"unexpected {name}", "ERROR")
             if name == "ok":

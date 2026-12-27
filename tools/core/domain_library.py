@@ -202,7 +202,7 @@ class Catalogue:
                         raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
             if checker.calls.intersection({*dict(fn.params), fn.result, fn.size}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
-            validate(fn, self.types, {k: headers[k] for k in checker.calls}, legacy=array)
+            validate(fn, self.types, {k: headers[k] for k in checker.calls})
             links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}
             uses = {fn.kind, *(k for _, k in fn.params)}
             for root in (*fn.pre, *fn.post, fn.body):

@@ -1292,13 +1292,11 @@ python tools/core/daj.py one tools/core/examples/orders/linked.toml --library sh
 python tools/core/daj.py one tools/core/examples/orders/linked.toml --library shop.dajlib --run first_price --inputs tools/core/examples/orders/prices.json
 ~~~
 
-The bundle is reverified on load. A mixed caller can use a pure contract
-only when both front ends agree on its meaning. For instance the mixed
-profile currently lacks the counting predicate used by sort. The index
-marks that entry unavailable for mixed calls. Query either profile by
-contract. A failed precondition gives a counterexample. A timeout leaves
-the comparison open. Discovery checks individual operations. The author
-still chooses how to compose them.
+The bundle is reverified on load. Pure entries, including `sort` and its
+occurrence-counting contract, are available directly to One Core callers
+and discovery queries. A failed precondition gives a counterexample. A
+timeout leaves the comparison open. Discovery checks individual
+operations. The author still chooses how to compose them.
 
 Use `--previous OLD.toml` for an upgrade. Keep the old entries in the
 new manifest. The checker pins nominal definitions and replays samples
@@ -1344,10 +1342,12 @@ The [browser loader](one_loader.js)
 reads the emitted type layout and calls the compiled validators. A module
 without the complete browser interface is refused. Load only trusted builds.
 
-This compiler supports the checked record and generator subset. It rejects
-unsupported constructs such as options, arbitrary mathematical validation
-arithmetic and explicit loops. The older pure compiler remains available
-for sorting and other array algorithms with its original slot layout.
+This compiler handles records, updates, runtime validation, options,
+arrays, generators, sums, loops, early returns and exact entry
+preconditions in one arena layout. It rejects arbitrary mathematical
+validation arithmetic that doesn't fit 64-bit checks. The order desk uses
+this single `daj.one` interface on both server and browser, while the
+earlier fixed-slot pure compiler stays around as an independent reference.
 
 ### Compiled transactions and workers
 

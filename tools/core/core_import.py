@@ -27,7 +27,7 @@ def signature(spec, body=None):
 def migrate(program):
     validate_program(program)
     fn = signature(program.contract, expression(program.body))
-    validate(fn, {}, {s.name: signature(s) for s in program.imports}, legacy=True)
+    validate(fn, {}, {s.name: signature(s) for s in program.imports})
     return fn
 
 

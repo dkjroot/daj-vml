@@ -1,4 +1,4 @@
 # Packages for tokcost.py. Only `fetch` touches the network.
-tokenizers>=0.20
+tokenizers>=0.20,<1.0
 huggingface_hub>=0.25
 tiktoken>=0.7

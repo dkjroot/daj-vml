@@ -17,7 +17,6 @@ from order_store import OrderStore, Rejected, expect, integer
 from persistence import compile_storage
 from task_scope import compile_scope
 from tree import Diagnostic
-from wasm_build import build
 from webgpu_lab import program
 from wgsl_emit import WIDTH
 
@@ -37,8 +36,7 @@ class Programs:
             pure = Library(manifest(EXAMPLES / "library.toml"))
             library = Catalogue.load(STOCK if stock else BOOK, pure=pure)
         self.library = library
-        lookup = library.pure._sources["first"]
-        self.lookup = build(lookup.body, lookup.spec, library=library.pure)
+        self.lookup = Image(self.library, "first")
         self.quote = Image(self.library, "quote_lines")
         self.summary = Image(self.library, "summarise")
         self.capacity = Image(self.library, "capacity")
@@ -60,6 +58,7 @@ class Programs:
         self.plan = compile_scope(read(SOURCE / "workers.daj"), self.library, wasm=True)
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
         self.chart = program("savings")
+        self.savings = Image.from_kernel(self.chart, self.library.snapshot)
         self.catalogue = dict(products=PRODUCTS, max_items=MAX_ITEMS,
                               snapshot=self.library.snapshot, width=WIDTH, shader=self.chart.shader)
 
@@ -141,11 +140,10 @@ class Desk:
 def server(desk, port=0):
     assets = {"/": ("text/html; charset=utf-8", (HERE / "desk.html").read_bytes()),
               "/desk.css": ("text/css", (HERE / "desk.css").read_bytes()),
-              "/savings.wasm": ("application/wasm", desk.code.chart.image.binary),
               "/catalogue": ("application/json", json.dumps(desk.code.catalogue).encode())}
-    for image in (desk.code.quote, desk.code.summary, desk.code.capacity, desk.code.workflow):
+    for image in (desk.code.savings, desk.code.quote, desk.code.summary, desk.code.capacity, desk.code.workflow):
         assets[f"/{image.fn.name}.wasm"] = ("application/wasm", image.binary)
-    for file in ("desk.js", "gpu_web.js", "one_loader.js", "wasm_loader.js"):
+    for file in ("desk.js", "gpu_web.js", "one_loader.js"):
         assets["/" + file] = ("text/javascript", (HERE / file).read_bytes())
 
     class Handler(BaseHTTPRequestHandler):

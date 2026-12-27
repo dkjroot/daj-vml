@@ -1165,13 +1165,11 @@ compared separately. A well-typed mistranslation may pass both checks.
 
 Both lowering paths feed this representation. The [pure importer](../tools/core/core_import.py)
 first checks the earlier program format. It preserves early returns,
-loop annotations, immutable snapshots and short-circuiting. Pure programs
-retain the specialised array prover and Wasm backend. The source
-catalogue uses the mixed proof rules below. Both use the same integer
-ranges and signed division semantics. The [interpreter](../tools/core/domain_run.py)
-executes both forms. Keep the earlier interpreter as a differential oracle.
-The two solver translations have different coverage. Neither is a
-fallback that turns a failed proof into acceptance.
+loop annotations, immutable snapshots and short-circuiting. One
+independent checker and symbolic verifier now cover both pure array
+algorithms and domain programs, including occurrence counts, nested
+loops and early returns. Keep the earlier interpreter, array prover and
+fixed-slot Wasm compiler as differential oracles.
 
 ### Mixed programs
 
@@ -1190,14 +1188,14 @@ fallback that turns a failed proof into acceptance.
   The body must deliver a value for one cell. A failed `try` leaves
   the whole function immediately. No expression runs for an empty
   generator. No nested generators or capability loans in sized code.
-- At the function's outer level `let mut` introduces writable locals.
-  A mixed `while` has a pure guard, invariants, a measure and a body of
-  immutable bindings and assignments. The verifier forgets changed
-  locals at the head, proves invariant entry, preservation, nonnegative
-  descent, and checks the continuing exit under the false guard. A
-  propagated error must meet the caller's contract at the point of exit.
-  General nested control flow remains in the pure profile. Sized work
-  is excluded from scheduled handlers until a safe work bound is available.
+- `let mut` introduces block-scoped writable locals. A `while` has a
+  pure guard, invariants, a measure and a body that may contain nested
+  loops, conditional updates, checked propagation and early `return`s.
+  The verifier forgets outer locals written anywhere in the loop at the
+  head, proves invariant entry, preservation and nonnegative descent on
+  continuing paths, proves the function contract on early returns and
+  errors, and continues under the false guard. Sized work is excluded
+  from scheduled handlers until a safe work bound is available.
 
 ### Proof and reuse
 
@@ -1259,26 +1257,27 @@ separately defines failure priority and successful totals.
 
 ### Linked execution and trust boundaries
 
-One Core can link a reverified pure snapshot. A mixed proof may use a
-pure function only when its migrated declaration and the mixed checker's
-interpretation agree exactly. Other entries remain visible for pure
-clients. In-process reuse keys include the checked body, proof profile,
+One Core can link a reverified pure snapshot or verify pure array
+components directly in the same manifest, including contracts that count
+occurrences. In-process reuse keys include the checked body, proof profile,
 transitive type identities and dependency revisions. Recheck semantic
 compatibility before admitting upgrades. A new policy that removes a
 previously guaranteed success needs an explicit new contract.
 
-The [mixed emitter](../tools/core/one_emit.py) uses an isolated arena,
-64-bit words and a checked error tag. Verified executable arithmetic
-uses its proved range. Unsupported executable predicates fail at build
-time. For supported loan-free entries the compiler emits a `daj.one`
-custom section with parameter and result layouts, typed error tags,
-the catalogue snapshot and references to compiled validation functions.
-The browser loader checks the entry and snapshot, enforces exact fields
-and lengths and transports u64 as BigInt. It checks nominal rules on
-both sides of the call. An unsupported boundary predicate omits the
-entire browser interface. Native hosts can still use their mathematical
-validator. The metadata identifies a build and does not authenticate it.
-Only trusted build output may be loaded.
+The [arena emitter](../tools/core/one_emit.py) uses an isolated arena,
+64-bit words, arena-boxed options (`0` for `none`), copied array bindings,
+in-module fuel and range traps, and a checked error tag. Entry
+preconditions execute inside the root Wasm export when lowerable, and
+proven internal helper preconditions are omitted. For supported loan-free
+entries the compiler emits a `daj.one` custom section with parameter and
+result layouts, typed error tags, the catalogue snapshot and references
+to compiled validation functions. The browser loader checks the entry
+and snapshot, enforces exact fields, options and lengths, maps trap
+codes and transports u64 as BigInt. It checks nominal and record rules
+on both sides of the call. An unlowerable boundary predicate or
+precondition omits the entire browser interface while native hosts still
+check the mathematical contract. The metadata identifies a build and does
+not authenticate it. Only trusted build output may be loaded.
 
 A host authenticates a transaction grant and copies only its model
 into the instance. SQLite owns commit, rollback and recovery. Workers

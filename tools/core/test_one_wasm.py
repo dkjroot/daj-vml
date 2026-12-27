@@ -71,10 +71,19 @@ class MixedWasm(unittest.TestCase):
             self.assertEqual(image.run(dict(quantity=q, unit=u, discount=d)), oracle(q, u, d))
         lib = build("", ("fn half(x: u64) -> r: u64\n post r == x / 2", "x / 2"))
         self.assertEqual(Image(lib, "half").run(dict(x=2**64-1)), 2**63-1)
-        with self.assertRaisesRegex(Diagnostic, "UNSUPPORTED"):
-            Image(self.lib, "max_gross")
-        with self.assertRaisesRegex(Diagnostic, "option layout"):
-            Image(self.lib, "first_quote")
+        gross_image = Image(self.lib, "max_gross")
+        first_image = Image(self.lib, "first_quote")
+        good = dict(quantity=3, unit=199, discount=15)
+        overflow = dict(quantity=2, unit=2**31, discount=100)
+        batches = [[], [good], [good, overflow], [overflow, good]]
+        for name, image in (("max_gross", gross_image), ("first_quote", first_image)):
+            want = [self.lib.run(name, dict(lines=b)) for b in batches]
+            self.assertEqual([image.run(dict(lines=b)) for b in batches], want)
+            actual = self.page.evaluate("""async ([bytes, name, snapshot, cases]) => {
+              const run = await loadOne(new Uint8Array(bytes), name, snapshot);
+              return cases.map(lines => run({lines}));
+            }""", [list(image.binary), name, self.lib.snapshot, batches])
+            self.assertEqual(actual, want)
 
     def test_generated_abi_checks_revision_shape_and_mathematical_validation(self):
         types = "type Split = {a: u64, b: u64, c: u64} valid a + b == c"

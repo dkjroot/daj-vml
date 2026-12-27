@@ -20,7 +20,7 @@ class Linked(unittest.TestCase):
     def test_discovery(self):
         lib = self.lib
         interfaces = index(lib)
-        self.assertFalse(interfaces["sort"]["mixed_callable"])
+        self.assertTrue(interfaces["sort"]["mixed_callable"])
         self.assertEqual(interfaces["search"]["replacement"], "first")
         with self.assertRaisesRegex(Diagnostic, "DEPRECATED"):
             lib.run("search", {"xs": [], "key": 3})
