@@ -132,6 +132,20 @@ def main(argv=None):
     c_cmd.add_argument("path", type=Path)
     c_cmd.add_argument("--out", type=Path)
     c_cmd.add_argument("--inputs", type=Path)
+    cert_cmd = sub.add_parser("certify", help="generate or solver-free verify a .dajcert proof certificate")
+    cert_cmd.add_argument("path", type=Path)
+    cert_cmd.add_argument("--against", type=Path, help="optional standalone approved declaration")
+    cert_cmd.add_argument("--types", type=Path, help="optional nominal types file")
+    cert_cmd.add_argument("--out", type=Path, help="fresh destination for generated .dajcert")
+    cert_cmd.add_argument("--check-cert", type=Path, help="verify an existing .dajcert with zero Z3 dependency")
+    cert_cmd.add_argument("--json", action="store_true")
+    prop_cmd = sub.add_parser("proptest", help="run spec-derived property tests, shrinking, or differential fuzzing")
+    prop_cmd.add_argument("path", nargs="?", type=Path)
+    prop_cmd.add_argument("--types", type=Path)
+    prop_cmd.add_argument("--count", type=int, default=16)
+    prop_cmd.add_argument("--fuzz", type=int, default=0, help="run differential fuzzer on N generated programs")
+    prop_cmd.add_argument("--seed", type=int, default=2026)
+    prop_cmd.add_argument("--json", action="store_true")
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -303,6 +317,12 @@ def main(argv=None):
             return command(args)
         if args.command == "c-emit":
             from c_emit import command
+            return command(args)
+        if args.command == "certify":
+            from certificates import command
+            return command(args)
+        if args.command == "proptest":
+            from proptest import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command

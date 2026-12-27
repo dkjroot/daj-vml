@@ -81,6 +81,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar4_gpu_and_simd"], TOOLS / "core"))
         checks.append(("task pipelines, multi-store sagas, migration chains and UI architecture",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar5_concurrency_and_platform"], TOOLS / "core"))
+        checks.append(("proof certificates, small-step semantics, proof cache and fuzzer",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar6_hardening"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
