@@ -205,7 +205,10 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
     cat_types = catalogue.types if catalogue else None
     parts = [p for p in node.children if p.tag != "block"]
     has_body = bool(node.children and node.children[-1].tag == "block")
-    annotations = [p for p in parts if p.tag in {"guaranteed", "atomic", "idempotent", "concurrent", "nonblocking"}]
+    annotations = [p for p in parts if p.tag in {
+        "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking",
+        "host", "device", "shared", "notrap", "ghost",
+    }]
     size = next((p.value for p in parts if p.tag == "size"), None)
     params = [(p.value, p.children[0].value) for p in parts if p.tag == "param"]
     res_node = next(p for p in parts if p.tag == "result")

@@ -3,7 +3,7 @@
 import re
 
 from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants, walk
-from tree import Diagnostic
+from tree import Diagnostic, walk as walk_ast
 
 LOGIC_ARRAY_CALLS = {"sorted", "contains", "count", "hits", "ordered", "same"}
 
@@ -110,8 +110,13 @@ class Checker:
         params, pre, post = [], [], []
         changes = ()
         result = body = None
-        properties = {"atomic", "idempotent", "guaranteed", "concurrent", "nonblocking"}
+        properties = {
+            "atomic", "idempotent", "guaranteed", "concurrent", "nonblocking",
+            "host", "device", "shared", "notrap", "ghost",
+        }
         annotations = {p.tag: p.value for p in fn.children if p.tag in properties}
+        plane_anns = {"host", "device", "shared"} & annotations.keys()
+        require(fn, len(plane_anns) <= 1, "at most one plane annotation (@host, @device, @shared) is allowed", "PLANE")
         atomic = ""
         key = annotations.get("idempotent")
         effects = set()
@@ -259,6 +264,68 @@ class Checker:
         body = self.block(block, env, mutable, "unit")
         return Expr("while", "unit", node.at, args=(condition, *clauses, descent, body))
 
+    def for_loop(self, node, local, writable, declared):
+        from dataclasses import replace as _replace
+        from tree import Node as _Node
+        idx_name = node.value
+        require(node, idx_name not in local and idx_name not in BUILTINS,
+                f"duplicate or shadowed name {idx_name}", "NAME")
+        lo_node, hi_node, *invs, body_node = node.children
+        taken = set(local) | set(self.functions) | {idx_name}
+        for sub in walk_ast(node):
+            if sub.value:
+                taken.add(sub.value)
+        n_id = 0
+        while f"forlo{n_id}" in taken or f"forhi{n_id}" in taken or f"forcur{n_id}" in taken:
+            n_id += 1
+        lo_name, hi_name, cur_name = f"forlo{n_id}", f"forhi{n_id}", f"forcur{n_id}"
+        at = node.at
+
+        def subst_idx(ast_node):
+            if ast_node.tag == "name" and ast_node.value == idx_name:
+                return _replace(ast_node, value=cur_name)
+            return _replace(ast_node, children=tuple(subst_idx(c) for c in ast_node.children))
+
+        u32_base = _Node("base", at, "u32")
+        lo_ref = _Node("name", at, lo_name)
+        hi_ref = _Node("name", at, hi_name)
+        cur_ref = _Node("name", at, cur_name)
+        auto_inv = _Node(
+            "inv", at, "",
+            (_Node("binary", at, "and",
+                   (_Node("compare", at, "<=", (lo_ref, cur_ref)),
+                    _Node("compare", at, "<=", (cur_ref, hi_ref)))),),
+        )
+        mapped_invs = [_Node("inv", inv.at, "", (subst_idx(inv.children[0]),)) for inv in invs]
+        auto_measure = _Node("measure", at, "", (_Node("binary", at, "-", (hi_ref, cur_ref)),))
+        body_uses_idx = any(sub.tag == "name" and sub.value == idx_name for sub in walk_ast(body_node))
+        inv_uses_idx = any(sub.tag == "name" and sub.value == idx_name
+                           for inv in invs for sub in walk_ast(inv))
+        require(node, body_uses_idx or inv_uses_idx, f"unused loop variable {idx_name}", "UNUSED")
+        body_prefix = (_Node("let", at, idx_name, (u32_base, cur_ref)),) if body_uses_idx else ()
+        inc_stmt = _Node("set", at, "", (cur_ref, _Node("binary", at, "+", (cur_ref, _Node("number", at, "1")))))
+        while_body = _Node("block", body_node.at, "", (*body_prefix, *body_node.children, inc_stmt))
+        while_stmt = _Node(
+            "while", at, "",
+            (_Node("compare", at, "<", (cur_ref, hi_ref)), auto_inv, *mapped_invs, auto_measure, while_body),
+        )
+        lo_val = self.expr(lo_node, local, "u32")
+        hi_val = self.expr(hi_node, local, "u32")
+        bind(local, node, lo_name, "u32")
+        bind(local, node, hi_name, "u32")
+        lo_step = Expr("let", "u32", at, lo_name, (lo_val,))
+        hi_step = Expr("let", "u32", at, hi_name, (hi_val,))
+        declared.extend((lo_step, hi_step))
+        if_node = _Node(
+            "if", at, "",
+            (_Node("compare", at, "<=", (lo_ref, hi_ref)),
+             _Node("block", at, "", (
+                 _Node("var", at, cur_name, (u32_base, lo_ref)),
+                 while_stmt,
+             ))),
+        )
+        return (lo_step, hi_step, self.branch(if_node, local, writable, "unit"))
+
     def branch(self, node, env, mutable, expected=None, *, operand=False):
         args = node.children
         condition = self.expr(args[0], env, "bool")
@@ -363,6 +430,9 @@ class Checker:
             elif item.tag == "while":
                 require(item, not operand, "loop cannot appear inside an operand")
                 steps.append(self.loop(item, local, writable))
+            elif item.tag == "for":
+                require(item, not operand, "loop cannot appear inside an operand")
+                steps.extend(self.for_loop(item, local, writable, declared))
             elif item.tag == "return":
                 require(item, not operand, "return cannot appear inside an operand")
                 value = self.expr(item.children[0], local, self.output)
@@ -427,6 +497,9 @@ class Checker:
             base = read(args[0])
             require(node, base.kind.startswith("[") and "!" not in base.kind, "expected an array")
             return make("index", element(base.kind), children=[base, read(args[1], "u32")])
+        from builtins_lib import CROSS_PLANE_BUILTINS, typecheck_builtin
+        if tag == "call" and name in CROSS_PLANE_BUILTINS and name not in env and name not in self.functions:
+            return typecheck_builtin(self, node, name, args, env, expected, logic=logic)
         if tag == "call" and (name == "len" or (name in LOGIC_ARRAY_CALLS and name not in env)):
             arities = {"len": 1, "sorted": 1, "contains": 2, "count": 2, "ordered": 2, "same": 2, "hits": 3}
             require(node, len(args) == arities[name], f"wrong arguments for {name}")

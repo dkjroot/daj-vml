@@ -407,6 +407,9 @@ class Emitter:
             if args[0].kind == "i32" and args[0].op in {"var", "int", "get", "index", "cast"}:
                 return f"i64.const 0 {read(0)} i64.sub"
             unsupported(e, "mathematical negation")
+        if op == "builtin":
+            from builtins_lib import wasm_builtin
+            return wasm_builtin(self, e, env, rule)
         if rule:
             unsupported(e, f"mathematical validation operator {op}")
         if op == "loan":

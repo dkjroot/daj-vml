@@ -31,8 +31,10 @@ def lex(source, *, domain=False):
         i = 0
         while i < len(line):
             if domain and line[i] == "@":
-                annotation = re.match(r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking)\b",
-                                      line[i:])
+                annotation = re.match(
+                    r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking|host|device|shared|notrap|ghost)\b",
+                    line[i:],
+                )
                 if annotation:
                     tokens.append(Token(annotation[0], At(number, i + 1)))
                     i += len(annotation[0])
@@ -195,7 +197,10 @@ class Parser:
     def function(self):
         at = self.token.at
         parts = []
-        while self.domain and self.text in {"@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking"}:
+        while self.domain and self.text in {
+            "@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking",
+            "@host", "@device", "@shared", "@notrap", "@ghost",
+        }:
             start = self.take()
             tag = start.text[1:]
             if any(p.tag == tag for p in parts):
@@ -293,6 +298,19 @@ class Parser:
                 guard = self.expr()
                 clauses = self.invariants()
                 item = Node("while", pos, "", (guard, *clauses, self.block()))
+            elif (self.rust and self.text == "for"
+                  and NAME.fullmatch(self.tokens[self.i + 1].text)
+                  and self.tokens[self.i + 2].text == "in"):
+                self.take()
+                idx_name = self.name()
+                self.need("in")
+                lo_expr = self.expr()
+                self.need("..")
+                hi_expr = self.expr()
+                invs = []
+                while self.text == "inv":
+                    invs.append(self.clause())
+                item = Node("for", pos, idx_name, (lo_expr, hi_expr, *invs, self.block()))
             elif self.accept("return" if self.rust else "ret"):
                 item = Node("return", pos, "", (self.expr(),))
                 self.finish()

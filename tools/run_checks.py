@@ -71,6 +71,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_migration_and_recovery"], TOOLS / "core"))
         checks.append(("atomic GPU histograms, fusion, grammar and corpus",
                        [sys.executable, "-m", "unittest", "-q", "test_gpu_and_corpus"], TOOLS / "core"))
+        checks.append(("planes, builtins, canonical lint, views and AST edits",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar1_frontend"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

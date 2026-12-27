@@ -237,6 +237,9 @@ class Machine:
             require(e, valid, f"construction violates {value}", "INVALID")
             return raw
 
+        if op == "builtin":
+            from builtins_lib import eval_builtin
+            return eval_builtin(e, value, e.kind, [read(arg) for arg in args], logic)
         a = read(args[0])
         if op == "zeros":
             self.fuel -= a

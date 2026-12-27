@@ -127,7 +127,7 @@ class Check:
     def expr(self, e, env, logic, want=None, mutable=None):
         op, k, v, a = e.op, e.kind, e.value, e.args
         need(e, type(e) is Expr and (want is None or k == want), f"expected {want}, got {k}")
-        if op not in {"int", "bool", "var", "call", "all", "any", "gen", "sum", "construct", "get", "cell",
+        if op not in {"int", "bool", "var", "call", "builtin", "all", "any", "gen", "sum", "construct", "get", "cell",
                       "old", "when_ok", "when_some", "is_err", "err", "chain"}:
             need(e, not v, f"unexpected name on {op}")
         if logic:
@@ -300,6 +300,9 @@ class Check:
             tail = {"sorted": (), "contains": (element(x),), "count": (element(x),),
                     "hits": (element(x), "u32"), "ordered": ("u32",), "same": (x,)}
             valid = ts[1:] == tail[op] and k == ("u32" if op in {"count", "hits"} else "bool")
+        elif op == "builtin":
+            from builtins_lib import core_check_builtin
+            valid = core_check_builtin(e.value, k, ts, logic)
         else:
             valid = False
         need(e, valid, f"invalid {op} on {ts} labelled {k}")

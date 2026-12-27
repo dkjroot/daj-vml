@@ -99,6 +99,32 @@ def main(argv=None):
     corpus_cmd = sub.add_parser("corpus", help="generate a Core-deduplicated verified training and repair corpus")
     corpus_cmd.add_argument("--out", type=Path, help="fresh destination for the .jsonl corpus")
     corpus_cmd.add_argument("--no-repairs", action="store_true")
+    planes_cmd = sub.add_parser("planes", help="infer and verify @shared, @host and @device execution planes")
+    planes_cmd.add_argument("path", nargs="?", type=Path)
+    planes_cmd.add_argument("--catalogue", type=Path)
+    planes_cmd.add_argument("--library", type=Path)
+    planes_cmd.add_argument("--json", action="store_true")
+    canon_cmd = sub.add_parser("canon", help="enforce canonical DAJ discipline and near-miss vocabulary patches")
+    canon_cmd.add_argument("path", type=Path)
+    canon_cmd.add_argument("--catalogue", type=Path)
+    canon_cmd.add_argument("--library", type=Path)
+    canon_cmd.add_argument("--fix", action="store_true", help="apply mechanical fixes")
+    canon_cmd.add_argument("--write", action="store_true", help="write mechanical fixes in place")
+    canon_cmd.add_argument("--json", action="store_true")
+    view_cmd = sub.add_parser("view", help="print body-free interface views with planes, modes and token ratios")
+    view_cmd.add_argument("path", nargs="?", type=Path)
+    view_cmd.add_argument("--interface", action="store_true", default=True)
+    view_cmd.add_argument("--catalogue", type=Path)
+    view_cmd.add_argument("--library", type=Path)
+    view_cmd.add_argument("--json", action="store_true")
+    edit_cmd = sub.add_parser("edit", help="apply a compiler-assisted structured AST edit")
+    edit_cmd.add_argument("path", nargs="?", type=Path)
+    edit_cmd.add_argument("--op", help="JSON structured edit operation")
+    edit_cmd.add_argument("--catalogue", type=Path)
+    edit_cmd.add_argument("--library", type=Path)
+    edit_cmd.add_argument("--against", type=Path)
+    edit_cmd.add_argument("--write", action="store_true")
+    edit_cmd.add_argument("--benchmark", action="store_true")
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -252,6 +278,18 @@ def main(argv=None):
             return command(args)
         if args.command == "corpus":
             from corpus import command
+            return command(args)
+        if args.command == "planes":
+            from planes import command
+            return command(args)
+        if args.command == "canon":
+            from canon_lint import command
+            return command(args)
+        if args.command == "view":
+            from interface_view import command
+            return command(args)
+        if args.command == "edit":
+            from ast_edit import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command

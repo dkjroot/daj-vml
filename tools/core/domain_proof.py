@@ -702,6 +702,10 @@ class Proof:
             return {"and": z3.And, "or": z3.Or, "=>": z3.Implies}[op](a, b)
         if op == "cast":
             answer = a
+        elif op == "builtin":
+            from builtins_lib import z3_builtin
+            vals = [a, *(read(arg) for arg in args[1:])]
+            return z3_builtin(self, e, guard, vals, logic)
         elif op == "neg":
             answer = -a
         else:

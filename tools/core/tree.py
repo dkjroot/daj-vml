@@ -26,6 +26,12 @@ class Node:
         return [self.tag, self.value, *(child.data() for child in self.children)]
 
 
+def walk(node: Node):
+    yield node
+    for child in node.children:
+        yield from walk(child)
+
+
 # Child order. The part after / is value. Types are compact strings such
 # as [n]i32, ?u32 or u32!Issue. Empty optional children are omitted.
 #

@@ -315,7 +315,10 @@ class _Emitter:
     def emit_function(self, node: Node, indent: int = 0):
         parts = list(node.children)
         block = parts.pop() if parts and parts[-1].tag == "block" else None
-        annotations = [p for p in parts if p.tag in {"guaranteed", "atomic", "idempotent", "concurrent", "nonblocking"}]
+        annotations = [p for p in parts if p.tag in {
+            "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking",
+            "host", "device", "shared", "notrap", "ghost",
+        }]
         for ann in annotations:
             arg = f"({ann.value})" if ann.value else ""
             self.add(indent, f"@{ann.tag}{arg}", ann.at.line)
@@ -466,6 +469,16 @@ class _Emitter:
             guard = _format_expr(item.children[0], single_line=True)
             self.add(indent, f"while {guard}", item.at.line, _max_line(item.children[0], self.closing))
             for clause in item.children[1:-1]:
+                self.add(indent + 1, f"{clause.tag} {_format_expr(clause.children[0], single_line=True)}",
+                         clause.at.line, _max_line(clause, self.closing))
+            self.emit_block(item.children[-1], indent, standalone_open=True)
+            return
+        if tag == "for":
+            lo = _format_expr(item.children[0], single_line=True)
+            hi = _format_expr(item.children[1], single_line=True)
+            self.add(indent, f"for {item.value} in {lo}..{hi}", item.at.line,
+                     _max_line(item.children[1], self.closing))
+            for clause in item.children[2:-1]:
                 self.add(indent + 1, f"{clause.tag} {_format_expr(clause.children[0], single_line=True)}",
                          clause.at.line, _max_line(clause, self.closing))
             self.emit_block(item.children[-1], indent, standalone_open=True)
