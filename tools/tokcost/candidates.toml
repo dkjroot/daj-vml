@@ -1,35 +1,33 @@
-# What `tokcost.py score` measures.
+# What `tokcost.py score` measures for Rust-style v0 DAJ.
 #
-# Each entry has a candidate (the name DAJ would use) and, optionally,
+# Each entry has a candidate (the name DAJ uses in v0) and, optionally,
 # alternatives. Alternatives are measured for comparison only; they're
-# mostly the words other languages use, which is also the list of near
-# misses the compiler should recognise (language.md section 5.5).
+# mostly the words other languages (or the archived Original DAJ baseline)
+# use, which is also the list of near misses the compiler should recognise
+# (language.md section 5.5).
 #
 # Every item is measured in each context of its kind, or only in the ones
 # its `contexts` list names, so a keyword is only measured where it can
 # actually appear. `{}` marks where the item goes. The cost is the number of
 # tokens overlapping the item, and the report shows the worst case over the
 # contexts measured.
-#
-# Source the candidates from vision/language.md section 5.5 and the keyword
-# list in 5.2. These are candidates for the study, not decisions.
 
 [contexts.names]
-call = "  n := {}(xs)"
-statement = "  {}(&xs, y)"
-argument = "  r := reduce(xs, 0, {})"
+call = "  let n = {}(xs);"
+statement = "  {}(&xs, y);"
+argument = "  let r = reduce(xs, 0, {});"
 import = "use std.list: sorted, {}"
 contract = "  post {}(r) == n"
 
 [contexts.keywords]
 line_start = "  {} x"
-mid_line = "  x := a {} b"
+mid_line = "  let x = a {} b;"
 after_brace = "  } {} {"
 top_level = "{} orders"   # column 0: a top-level declaration
 
 [contexts.operators]
-spaced = "  x {} y"
-after_paren = "f(a: T) {} r"
+spaced = "  let x = a {} b;"
+after_paren = "fn f(a: T) {} r"
 after_word = "  x{}y"
 
 # --- Core library names -----------------------------------------------------
@@ -151,9 +149,7 @@ concept = "trim whitespace"
 candidate = "trim"
 alternatives = ["strip"]
 
-# --- Keywords (language.md 5.2) ---------------------------------------------
-# Alternatives are other languages' words, measured only to see whether the
-# DAJ word saves anything.
+# --- Keywords (language.md 5.2, Rust-style v0) ------------------------------
 
 [[keywords]]
 candidate = "spec"
@@ -189,6 +185,10 @@ candidate = "with"
 contexts = ["mid_line"]
 
 [[keywords]]
+candidate = "refine"
+contexts = ["top_level"]
+
+[[keywords]]
 candidate = "opaque"
 alternatives = ["hidden", "secret", "abstract"]   # single-token replacements under consideration
 contexts = ["top_level"]
@@ -204,20 +204,29 @@ contexts = ["top_level"]
 
 [[keywords]]
 candidate = "model"
-contexts = ["mid_line"]
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "kernel"
 contexts = ["top_level"]
 
 [[keywords]]
-candidate = "var"
-alternatives = ["let", "mut"]
+candidate = "fn"
+alternatives = ["func", "def"]
+contexts = ["top_level", "line_start"]
+
+[[keywords]]
+candidate = "let"
+alternatives = ["var", "const"]
 contexts = ["line_start"]
 
 [[keywords]]
+candidate = "mut"
+contexts = ["mid_line"]
+
+[[keywords]]
 candidate = "if"
-contexts = ["line_start"]
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "else"
@@ -240,13 +249,13 @@ candidate = "each"
 contexts = ["line_start", "mid_line"]
 
 [[keywords]]
-candidate = "case"
-alternatives = ["match", "switch"]
-contexts = ["line_start"]
+candidate = "match"
+alternatives = ["case", "switch"]
+contexts = ["line_start", "mid_line"]
 
 [[keywords]]
-candidate = "ret"
-alternatives = ["return"]
+candidate = "return"
+alternatives = ["ret"]
 contexts = ["line_start", "mid_line"]
 
 [[keywords]]
@@ -254,8 +263,8 @@ candidate = "break"
 contexts = ["line_start"]
 
 [[keywords]]
-candidate = "next"
-alternatives = ["continue"]
+candidate = "continue"
+alternatives = ["next"]
 contexts = ["line_start"]
 
 [[keywords]]
@@ -356,7 +365,7 @@ contexts = ["line_start", "mid_line"]
 
 [[keywords]]
 candidate = "scope"
-contexts = ["line_start"]
+contexts = ["top_level", "line_start"]
 
 [[keywords]]
 candidate = "spawn"
@@ -371,11 +380,11 @@ candidate = "group"
 contexts = ["line_start", "mid_line"]
 
 # --- Operators ----------------------------------------------------------------
-# Unicode alternatives are here to show what they'd cost, not as proposals.
 
 [[operators]]
-concept = "binding"
-candidate = ":="
+concept = "assign"
+candidate = "="
+alternatives = [":="]
 
 [[operators]]
 concept = "result type"
@@ -413,7 +422,7 @@ alternatives = ["..<"]
 
 # --- Layout -------------------------------------------------------------------
 # The sample is written with one tab per indentation level; each style
-# replaces those leading tabs. It's the example from language.md section 4.
+# replaces those leading tabs. It's the Rust-style v0 example from language.md section 4.
 
 [layout.styles]
 tab = "\t"
@@ -423,29 +432,29 @@ four_spaces = "    "
 [layout]
 sample = """
 # search.daj
-use std.order: sorted, has, cmp
+use std.order: sorted, contains, cmp
 
 ## Binary search over a sorted fixed-size array.
-find[n](xs: [n]i32, key: i32) -> r: ?u32
+fn find[n](xs: [n]i32, key: i32) -> r: ?u32
 \tpre sorted(xs)
-\tpost r is some(i) => xs[i] == key
-\tpost r is none => not has(xs, key)
+\tpost r is some(i) => i < n and xs[i] == key
+\tpost r is none => not contains(xs, key)
 \texample find([1, 3, 5, 7], 5) == some(2)
 \texample find([1, 3, 5, 7], 4) == none
 {
-\tvar lo: u32 := 0
-\tvar hi: u32 := n
+\tlet mut lo: u32 = 0;
+\tlet mut hi: u32 = n;
 \twhile lo < hi
 \t\tinv lo <= hi <= n
 \t\tinv all j < lo: xs[j] < key
 \t\tinv all j in hi..n: xs[j] > key
 \t\tmeasure hi - lo
 \t{
-\t\tmid := lo + (hi - lo) / 2
-\t\tcase cmp(xs[mid], key) {
-\t\t\tlt: lo = mid + 1
-\t\t\tgt: hi = mid
-\t\t\teq: ret some(mid)
+\t\tlet mid = lo + (hi - lo) / 2;
+\t\tmatch cmp(xs[mid], key) {
+\t\t\tlt => lo = mid + 1,
+\t\t\tgt => hi = mid,
+\t\t\teq => return some(mid),
 \t\t}
 \t}
 \tnone

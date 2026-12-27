@@ -47,6 +47,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     commands(sub)
+    fmt = sub.add_parser("fmt", help="format Rust-style DAJ source and verify tree preservation")
+    fmt.add_argument("path", type=Path)
+    fmt.add_argument("--fragment", choices=("auto", "module", "types", "block", "proof", "spec",
+                                            "persist", "scope", "reduce"), default="auto")
+    fmt_mode = fmt.add_mutually_exclusive_group()
+    fmt_mode.add_argument("--check", action="store_true", help="exit 1 if the file is not in canonical form")
+    fmt_mode.add_argument("--write", action="store_true", help="rewrite the file in canonical form")
+    explain = sub.add_parser("explain", help="render a mechanical plain-English summary of a declaration")
+    explain.add_argument("path", nargs="?", type=Path)
+    explain.add_argument("--catalogue", type=Path, help="resolve nominal types or explain a catalogue entry")
+    explain.add_argument("--library", type=Path, help="link a verified pure .dajlib snapshot into --catalogue")
+    explain.add_argument("--name", help="catalogue entry name to explain (with --catalogue)")
+    explain.add_argument("--style", choices=("rust", "original"), default="rust")
+    explain.add_argument("--with-review", action="store_true", help="append declaration review probes when supported")
+    explain.add_argument("--timeout-ms", type=int, default=5000)
+    explain.add_argument("--json", action="store_true")
+    serve = sub.add_parser("serve", help="run the offline stdio JSON-RPC / MCP compiler tool server")
+    serve.add_argument("--catalogue", type=Path, help="default verified One Core manifest")
+    serve.add_argument("--library", type=Path, help="default verified pure .dajlib snapshot")
     kernel = sub.add_parser("kernel", help="verify an integer map and compare Core, Wasm and optionally WGSL")
     kernel.add_argument("path", type=Path)
     kernel.add_argument("--against", type=Path, required=True, help="approved kernel declaration")
@@ -143,6 +162,15 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "fmt":
+            from fmt import command
+            return command(args)
+        if args.command == "explain":
+            from explain import command
+            return command(args)
+        if args.command == "serve":
+            from tool_server import command
+            return command(args)
         if args.command == "kernel":
             from gpu import command
             return command(args)

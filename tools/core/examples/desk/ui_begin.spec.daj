@@ -1,0 +1,6 @@
+@guaranteed
+fn ui_begin(phase: UiPhase, retry: bool, has_payload: bool) -> r: UiBegin
+  post not retry => (r.accepted == (u8(phase) == 0 and has_payload))
+  post retry => (r.accepted == (u8(phase) == 2 and has_payload))
+  post r.accepted => u8(r.phase) == 1
+  post not r.accepted => u8(r.phase) == u8(phase)

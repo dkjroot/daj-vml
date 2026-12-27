@@ -63,8 +63,8 @@ class Tokeniser:
 
 
 WHOLE_WORD = re.compile(r"[a-z]{2,}")
-# Byte-level BPE marks a leading space with "Ġ", SentencePiece with "▁".
-SPACE_MARKED_WORD = re.compile(r"[Ġ▁]([a-z]{2,})")
+# Byte-level BPE marks a leading space with "Ġ", SentencePiece with "▁", some JSON vocabs with " ".
+SPACE_MARKED_WORD = re.compile(r"[ Ġ▁]([a-z]{2,})")
 
 
 class HFTokeniser(Tokeniser):

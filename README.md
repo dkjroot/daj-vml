@@ -21,6 +21,7 @@ and try the same file in a browser and on a server.
 - [Close a busy shop](tools/core/README.md#close-a-busy-shop) with two workers waiting to reply and four orders queued. Try stopping it, then interrupting it, and see what happened to each order.
 - [Open the Wasm workbench](tools/core/README.md#build-and-run-wasm) to compare eight compiled examples with the interpreter. Try a search with duplicates, then switch to First match.
 - [Try the first GPU kernels](tools/core/README.md#run-a-kernel). What happens when you average two numbers that are too big to add together? Check the answer on the CPU and your graphics card.
+- [Format, explain and serve DAJ tools](tools/core/README.md#format-explain-and-serve-tools): format `.daj` files canonically, render mechanical plain-English explanations of contracts and persistence rules, or talk to the offline JSON-RPC / MCP compiler server over stdio.
 - `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
 - The [Stage 0 kit](tools/stage0/README.md) has 40 tasks and blind marking by hand or by a separate model. It keeps both cards so you can [replay the original syntax comparison](tools/stage0/README.md#paired-results).
 - `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
@@ -103,6 +104,6 @@ A name's cost is the number of tokens that overlap it. If a tokeniser lumps the 
 
 ### The naming lexicon
 
-`tools/tokcost/lexicon.tsv` is a list of about 1,900 words that are one token in every tokeniser on the panel, for naming things in programs. Open it in a spreadsheet or just read it. The `everywhere` words (about 380) stay one token even straight after `(`, `.` or `[`. The `spaced` ones are only one token after a space. There's also a column saying whether the capitalised word works as a one-token type name.
+`tools/tokcost/lexicon.tsv` is a list of 642 code words that are one token in every tokeniser on the panel, for naming things in programs. Open it in a spreadsheet or just read it. The `everywhere` words (238) stay one token even straight after `(`, `.` or `[`. The `spaced` ones (404) are one token after a space. There's also a column saying whether the capitalised word works as a one-token type name (433 of them do).
 
-It's advice, not a rule. A clear name beats a cheap one. The settings are in `tools/tokcost/lexicon.toml`, including a deny list of fragments and other languages' keywords. Edit that and run `lexicon` again rather than editing the TSV. The word filter counts words in the standard library of whichever Python you run it with, so a different Python version can shift the list slightly. The header records which one was used.
+It's advice, not a rule. A clear name beats a cheap one. The settings are in `tools/tokcost/lexicon.toml`, including a deny list of fragments and other languages' keywords. Edit that and run `lexicon` again rather than editing the TSV. The word filter counts actual code identifiers in the standard library of whichever Python you run it with (skipping comments and docstrings) alongside `tools/core/examples/`, so a different Python version can shift the list slightly. The header records which one was used.

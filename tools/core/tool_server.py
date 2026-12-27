@@ -1,0 +1,538 @@
+"""Offline stdio JSON-RPC 2.0 and MCP tool server for the DAJ compiler."""
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+
+from core_check import validate
+from domain_core import Checker, require
+from domain_library import Catalogue, function as parse_domain_fn
+from domain_proof import verify as verify_domain_fn
+from explain import explain_catalogue_entry, explain_source, load_pure_library, render_english
+from fmt import detect_kind, format_source
+from parser import parse
+from persistence import compile_storage
+from tree import At, Diagnostic
+from unified import discover, index, upgrade
+
+
+SERVER_INFO = {"name": "daj-compiler", "version": "0.22.0"}
+DEFAULT_PROTOCOL = "2024-11-05"
+
+
+def diagnostic_dict(exc: Diagnostic) -> dict:
+    issue = dict(code=exc.code, line=exc.at.line, column=exc.at.column, message=exc.message)
+    if hasattr(exc, "hint"):
+        issue["hint"] = exc.hint
+    if hasattr(exc, "before"):
+        issue["before"] = exc.before
+    if hasattr(exc, "witness"):
+        issue["state"] = exc.witness
+    return issue
+
+
+TOOLS = [
+    {
+        "name": "daj_format",
+        "description": "Format Rust-style DAJ source canonically (2-space indent, tight brackets, LF) and verify AST preservation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Rust-style DAJ source text."},
+                "fragment": {
+                    "type": "string",
+                    "enum": ["auto", "module", "types", "block", "proof", "spec", "persist", "scope", "reduce"],
+                    "default": "auto",
+                },
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_explain",
+        "description": "Render a deterministic plain-English and structured explanation of a DAJ declaration, module, persistence mapping, or catalogue entry.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ declaration or module source."},
+                "name": {"type": "string", "description": "Entry name to explain from a verified catalogue."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "with_review": {"type": "boolean", "default": False},
+                "timeout_ms": {"type": "integer", "default": 5000},
+            },
+        },
+    },
+    {
+        "name": "daj_review",
+        "description": "Check a pure DAJ declaration for vacuity, contradictions, undefined clauses, and unintended freedoms before writing code.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ function declaration."},
+                "length": {"type": "integer", "minimum": 0, "maximum": 8},
+                "through": {"type": "integer", "minimum": 0, "maximum": 8},
+                "timeout_ms": {"type": "integer", "default": 5000},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_index",
+        "description": "List body-free verified declarations, types, revisions, and deprecation replacements from a local catalogue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "catalogue": {"type": "string", "description": "Path to One Core catalogue .toml."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "include_types": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "daj_find",
+        "description": "Search a verified catalogue or pure library by contract, returning equivalent/stronger matches or concrete counterexample gaps.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spec": {"type": "string", "description": "Target DAJ function declaration without body."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+            },
+            "required": ["spec"],
+        },
+    },
+    {
+        "name": "daj_verify",
+        "description": "Verify a DAJ implementation against an approved declaration or verified catalogue, returning proof counts or a concrete counterexample.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Complete DAJ function or kernel implementation."},
+                "against": {"type": "string", "description": "Approved standalone declaration (optional for standalone catalogue functions)."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "replace": {"type": "string", "description": "Existing catalogue entry name to test-replace without editing files."},
+                "timeout_ms": {"type": "integer", "default": 5000},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_run",
+        "description": "Execute a verified DAJ function in Core or compiled Wasm on concrete JSON inputs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "inputs": {"type": "object", "description": "Parameter name -> value mapping."},
+                "source": {"type": "string", "description": "Standalone DAJ function source (when not running a catalogue entry)."},
+                "name": {"type": "string", "description": "Catalogue function name to execute."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "wasm": {"type": "boolean", "default": False, "description": "Compile and execute in a fresh Wasmtime instance."},
+                "grant": {"type": "string", "description": "Capability type name granted for Wasm execution of an @atomic entry."},
+            },
+            "required": ["inputs"],
+        },
+    },
+    {
+        "name": "daj_persist",
+        "description": "Prove a versioned persistence mapping against a verified One Core catalogue and return obligations and SQL plan metadata.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ persist declaration."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+            },
+            "required": ["source"],
+        },
+    },
+]
+
+
+class ToolServer:
+    def __init__(self, *, default_catalogue: Path | None = None, default_library: Path | None = None):
+        self.default_catalogue = default_catalogue.resolve() if default_catalogue else None
+        self.default_library = default_library.resolve() if default_library else None
+        self._pure_cache: dict[tuple[Path, int], object] = {}
+        self._cat_cache: dict[tuple[Path | None, int, Path | None, int], Catalogue] = {}
+
+    def _check_manifest_path(self, raw: str | None, default: Path | None, allowed_suffixes: tuple[str, ...]) -> Path | None:
+        if not raw:
+            return default
+        path = Path(raw).resolve()
+        if path.suffix not in allowed_suffixes or not path.is_file():
+            raise ValueError(f"expected an existing {'/'.join(allowed_suffixes)} file: {raw}")
+        return path
+
+    def _load_pure(self, raw: str | None):
+        path = self._check_manifest_path(raw, self.default_library, (".dajlib", ".toml"))
+        if path is None:
+            return None
+        stamp = path.stat().st_mtime_ns
+        key = (path, stamp)
+        if key not in self._pure_cache:
+            self._pure_cache[key] = load_pure_library(path)
+        return self._pure_cache[key]
+
+    def _load_catalogue(self, raw_cat: str | None, raw_lib: str | None) -> Catalogue | None:
+        cat_path = self._check_manifest_path(raw_cat, self.default_catalogue, (".toml",))
+        if cat_path is None:
+            return None
+        lib_path = self._check_manifest_path(raw_lib, self.default_library, (".dajlib", ".toml"))
+        pure = self._load_pure(raw_lib)
+        cat_stamp = cat_path.stat().st_mtime_ns
+        lib_stamp = lib_path.stat().st_mtime_ns if lib_path else 0
+        key = (cat_path, cat_stamp, lib_path, lib_stamp)
+        if key not in self._cat_cache:
+            self._cat_cache[key] = Catalogue.load(cat_path, pure=pure)
+        return self._cat_cache[key]
+
+    def call_tool(self, name: str, args: dict) -> dict:
+        if not isinstance(args, dict):
+            raise ValueError("tool arguments must be a JSON object")
+        if name == "daj_format":
+            source = args["source"]
+            formatted = format_source(source, fragment=args.get("fragment", "auto"))
+            return dict(formatted=formatted, changed=(source != formatted))
+
+        if name == "daj_explain":
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            timeout_ms = int(args.get("timeout_ms", 5000))
+            if args.get("name"):
+                if cat is None:
+                    raise ValueError("daj_explain with 'name' requires 'catalogue'")
+                explanation = explain_catalogue_entry(cat, args["name"])
+            elif "source" in args:
+                explanation = explain_source(args["source"], catalogue=cat,
+                                             with_review=bool(args.get("with_review", False)),
+                                             timeout_ms=timeout_ms)
+            else:
+                raise ValueError("supply 'source' or 'name'")
+            return dict(english=render_english(explanation), explanation=explanation)
+
+        if name == "daj_review":
+            from lower_contract import lower as lower_contract
+            from spec_report import render as render_review
+            from spec_verify import review as run_review
+            timeout_ms = int(args.get("timeout_ms", 5000))
+            if not 1 <= timeout_ms <= 120000:
+                raise Diagnostic("LIMIT", At(1, 1), "timeout must be 1 to 120000 ms")
+            contract = lower_contract(parse(args["source"]))
+            report = run_review(contract, length=args.get("length"), through=args.get("through"),
+                                timeout_ms=timeout_ms)
+            return dict(status=report["status"], summary=render_review(report), report=report)
+
+        if name == "daj_index":
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if cat is not None:
+                out = dict(snapshot=cat.snapshot, functions=index(cat))
+                if args.get("include_types", True):
+                    out["types"] = {
+                        k: dict(category=v["category"], spec=v["spec"], revision=v["revision"],
+                                review=v["review"]["decision"])
+                        for k, v in cat.records.items() if v["category"] != "function"
+                    }
+                return out
+            pure = self._load_pure(args.get("library"))
+            if pure is None:
+                raise ValueError("daj_index requires 'catalogue' or 'library'")
+            return dict(functions={k: pure.interface(k) for k in pure.records})
+
+        if name == "daj_find":
+            spec = args["spec"]
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if cat is not None:
+                matches = discover(cat, spec)
+                return dict(snapshot=cat.snapshot, matches=matches)
+            pure = self._load_pure(args.get("library"))
+            if pure is None:
+                raise ValueError("daj_find requires 'catalogue' or 'library'")
+            from library import declaration
+            return dict(matches=pure.find(declaration(spec)))
+
+        if name == "daj_verify":
+            return self._verify(args)
+
+        if name == "daj_run":
+            return self._run(args)
+
+        if name == "daj_persist":
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if cat is None:
+                raise ValueError("daj_persist requires 'catalogue'")
+            plan = compile_storage(args["source"], cat)
+            return plan.describe()
+
+        raise KeyError(f"unknown tool {name!r}")
+
+    def _verify(self, args: dict) -> dict:
+        source = args["source"]
+        against = args.get("against")
+        timeout_ms = int(args.get("timeout_ms", 5000))
+        if not 1 <= timeout_ms <= 120000:
+            raise Diagnostic("LIMIT", At(1, 1), "timeout must be 1 to 120000 ms")
+
+        kind, tokens = detect_kind(source)
+        if tokens[0].text == "kernel":
+            if not against:
+                raise ValueError("kernel verification requires 'against'")
+            from kernel import verify_map
+            try:
+                checked = verify_map(source, against, timeout_ms=timeout_ms)
+                return dict(status="verified", kind="kernel", name=checked.spec.name,
+                            report=checked.image.report())
+            except Diagnostic as exc:
+                return dict(status="rejected", kind="kernel", issue=diagnostic_dict(exc))
+
+        cat_arg = args.get("catalogue")
+        replace_name = args.get("replace")
+        if replace_name:
+            cat_path = self._check_manifest_path(cat_arg, self.default_catalogue, (".toml",))
+            if cat_path is None:
+                raise ValueError("'replace' requires 'catalogue'")
+            base = self._load_catalogue(cat_arg, args.get("library"))
+            pure = self._load_pure(args.get("library"))
+            try:
+                updated = Catalogue.load(cat_path, override=(replace_name, source),
+                                         timeout_ms=timeout_ms, pure=pure, previous=base)
+                rec = updated.records[replace_name]
+                return dict(status="verified", profile="catalogue_replace", name=replace_name,
+                            snapshot=updated.snapshot, checks=rec.get("checks"), sample=rec.get("sample"))
+            except Diagnostic as exc:
+                return dict(status="rejected", profile="catalogue_replace", name=replace_name,
+                            issue=diagnostic_dict(exc))
+
+        cat = self._load_catalogue(cat_arg, args.get("library")) if (cat_arg or self.default_catalogue) else None
+        if cat is not None:
+            try:
+                node = parse_domain_fn(source, body=True)
+                if against:
+                    decl_node = parse_domain_fn(against, body=False)
+                    require(node, replace(node, children=node.children[:-1]) == decl_node,
+                            f"{node.value} changed its approved declaration", "FIXED")
+                headers = {
+                    k: replace(fn, body=None)
+                    for k, fn in cat.functions.items()
+                    if cat.records[k].get("mixed_callable", True)
+                }
+                checker = Checker(cat.types, headers)
+                fn = checker.function(node)
+                for dep in sorted(checker.calls):
+                    if target := cat.records[dep].get("replacement"):
+                        raise Diagnostic("DEPRECATED", fn.at, upgrade(fn.name, dep, target, cat.functions))
+                used_headers = {k: headers[k] for k in checker.calls}
+                validate(fn, cat.types, used_headers)
+                proof = verify_domain_fn(fn, cat.types, used_headers, timeout_ms,
+                                         implementations=cat.functions)
+                return dict(profile="one_core", name=fn.name, **proof)
+            except Diagnostic as exc:
+                # Fall through to pure verification only if source uses pure-only constructs outside domain syntax.
+                if cat_arg is not None or exc.code not in {"UNSUPPORTED", "SYNTAX"}:
+                    return dict(status="rejected", profile="one_core", issue=diagnostic_dict(exc))
+
+        from impl_verify import verify as verify_pure
+        from library import declaration
+        from lower_program import lower as lower_program
+        try:
+            mod = parse(source)
+            if against:
+                approved = declaration(against)
+            else:
+                if len(mod.children) != 1 or mod.children[0].tag != "fn":
+                    raise ValueError("supply 'against' when verifying multi-item modules")
+                fn_node = mod.children[0]
+                header = replace(fn_node, children=fn_node.children[:-1] if fn_node.children[-1].tag == "block" else fn_node.children)
+                from lower_contract import lower as lower_contract
+                approved = lower_contract(replace(mod, children=(header,)))
+            pure = self._load_pure(args.get("library"))
+            if pure is not None:
+                return pure.prove(mod, approved, timeout_ms=timeout_ms)
+            return verify_pure(lower_program(mod), approved, timeout_ms=timeout_ms)
+        except Diagnostic as exc:
+            return dict(status="rejected", profile="pure", issue=diagnostic_dict(exc))
+
+    def _run(self, args: dict) -> dict:
+        inputs = args["inputs"]
+        if not isinstance(inputs, dict):
+            raise ValueError("'inputs' must be a JSON object")
+        wasm = bool(args.get("wasm", False))
+        name = args.get("name")
+        if name:
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if cat is None:
+                raise ValueError("running by 'name' requires 'catalogue'")
+            if wasm:
+                from one_wasm import Image
+                image = Image(cat, name, grant=args.get("grant"))
+                return dict(engine="one_wasm", name=name, result=image.run(inputs))
+            return dict(engine="one_core", name=name, result=cat.run(name, inputs))
+
+        source = args.get("source")
+        if not source:
+            raise ValueError("supply either 'name' (with 'catalogue') or 'source'")
+        if wasm:
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if cat is not None:
+                # Build an ephemeral single-entry image on top of the catalogue types & functions.
+                from one_wasm import Image
+                node = parse_domain_fn(source, body=True)
+                headers = {k: replace(f, body=None) for k, f in cat.functions.items()
+                           if cat.records[k].get("mixed_callable", True)}
+                checker = Checker(cat.types, headers)
+                fn = checker.function(node)
+                validate(fn, cat.types, {k: headers[k] for k in checker.calls})
+                verify_domain_fn(fn, cat.types, {k: headers[k] for k in checker.calls}, 5000,
+                                 implementations=cat.functions)
+                shim = type("_Shim", (), {
+                    "types": cat.types,
+                    "functions": {**cat.functions, fn.name: fn},
+                    "records": {**cat.records, fn.name: {"replacement": None}},
+                    "snapshot": cat.snapshot,
+                })()
+                image = Image(shim, fn.name, grant=args.get("grant"))
+                return dict(engine="one_wasm", name=fn.name, result=image.run(inputs))
+            from library import declaration
+            from lower_contract import lower as lower_contract
+            from wasm_build import build_module, Image as PureImage
+            mod = parse(source)
+            fn_node = mod.children[-1]
+            header = replace(fn_node, children=fn_node.children[:-1])
+            spec = lower_contract(replace(mod, children=(header,)))
+            binary, report = build_module(mod, spec, library=self._load_pure(args.get("library")))
+            return dict(engine="wasm", name=spec.name, result=PureImage(binary, spec).run(inputs), wasm=report)
+
+        from core_import import execute
+        from lower_program import lower as lower_program
+        mod = parse(source)
+        return dict(engine="one_core", result=execute(lower_program(mod), inputs))
+
+    def handle(self, message: dict) -> dict | None:
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
+            return {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                    "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request"}}
+        method = message["method"]
+        req_id = message.get("id")
+        is_notification = "id" not in message
+        params = message.get("params") or {}
+
+        if is_notification:
+            return None
+
+        try:
+            if method == "initialize":
+                requested = params.get("protocolVersion") if isinstance(params, dict) else None
+                version = requested if isinstance(requested, str) and requested else DEFAULT_PROTOCOL
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": SERVER_INFO,
+                    },
+                }
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+            if method == "tools/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+            if method == "tools/call":
+                tool_name = params.get("name")
+                tool_args = params.get("arguments") or {}
+                try:
+                    payload = self.call_tool(tool_name, tool_args)
+                    text = payload["formatted"] if tool_name == "daj_format" else json.dumps(payload, indent=2)
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "structuredContent": payload,
+                            "isError": False,
+                        },
+                    }
+                except Diagnostic as exc:
+                    err_payload = dict(error="diagnostic", issue=diagnostic_dict(exc))
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(err_payload, indent=2)}],
+                            "structuredContent": err_payload,
+                            "isError": True,
+                        },
+                    }
+                except (KeyError, ValueError, TypeError) as exc:
+                    err_payload = dict(error=type(exc).__name__, message=str(exc))
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(err_payload, indent=2)}],
+                            "structuredContent": err_payload,
+                            "isError": True,
+                        },
+                    }
+            if any(t["name"] == method for t in TOOLS):
+                return {"jsonrpc": "2.0", "id": req_id, "result": self.call_tool(method, params)}
+            return {"jsonrpc": "2.0", "id": req_id,
+                    "error": {"code": -32601, "message": f"Method not found: {method}"}}
+        except Diagnostic as exc:
+            return {"jsonrpc": "2.0", "id": req_id,
+                    "error": {"code": -32001, "message": str(exc), "data": diagnostic_dict(exc)}}
+        except (KeyError, ValueError, TypeError) as exc:
+            return {"jsonrpc": "2.0", "id": req_id,
+                    "error": {"code": -32602, "message": str(exc)}}
+
+
+def _read_message(stream) -> tuple[dict | None, str]:
+    while True:
+        line = stream.readline()
+        if not line:
+            return None, "line"
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.lower().startswith(b"content-length:"):
+            length = int(stripped.split(b":", 1)[1].strip())
+            while True:
+                hdr = stream.readline()
+                if not hdr or hdr in (b"\r\n", b"\n"):
+                    break
+            body = stream.read(length)
+            return json.loads(body.decode("utf-8")), "framed"
+        return json.loads(stripped.decode("utf-8")), "line"
+
+
+def _write_message(stream, payload: dict, mode: str):
+    encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    if mode == "framed":
+        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+        stream.write(header + encoded)
+    else:
+        stream.write(encoded + b"\n")
+    stream.flush()
+
+
+def serve_stdio(server: ToolServer, stdin=None, stdout=None) -> int:
+    inp = stdin if stdin is not None else sys.stdin.buffer
+    out = stdout if stdout is not None else sys.stdout.buffer
+    while True:
+        try:
+            msg, mode = _read_message(inp)
+        except json.JSONDecodeError as exc:
+            _write_message(out, {"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32700, "message": f"Parse error: {exc}"}}, "line")
+            continue
+        if msg is None:
+            return 0
+        reply = server.handle(msg)
+        if reply is not None:
+            _write_message(out, reply, mode)
+
+
+def command(args) -> int:
+    srv = ToolServer(default_catalogue=args.catalogue, default_library=args.library)
+    return serve_stdio(srv)

@@ -505,6 +505,26 @@ browser pricing, workflow and chart fallback on that single `daj.one`
 ABI. The earlier pure interpreter and fixed-slot Wasm compiler stay in
 place as differential test references.
 
+### Milestone 22 — Formatter, explainer, compiler tool server and verified UI state
+
+`daj.py` now includes an AST-preserving canonical formatter ([fmt.py](../tools/core/fmt.py)),
+a deterministic plain-English specification explainer ([explain.py](../tools/core/explain.py)),
+and an offline stdio JSON-RPC 2.0 and MCP tool server ([tool_server.py](../tools/core/tool_server.py))
+exposing `daj_format`, `daj_explain`, `daj_review`, `daj_index`,
+`daj_find`, `daj_verify`, `daj_run` and `daj_persist` so agents can
+work from body-free interfaces and structured counterexamples instead of
+reading whole repositories.
+
+Fold & Field's browser request, lockout and idempotent retry state
+machine ([ui.toml](../tools/core/examples/desk/ui.toml)) now verifies in
+One Core and runs as `daj.one` Wasm in the browser rather than ad-hoc
+JavaScript flags, coupling token retention to unknown HTTP outcomes and
+forbidding draft loss on rejected requests. `tools/tokcost` now scores
+the Rust-style v0 spelling and filters docstrings, comments and DAJ
+reserved words out of `lexicon.tsv`, while [check_docs.py](../tools/check_docs.py)
+checks Markdown across `README.md`, `vision/`, `tools/stage0/` and
+`tools/core/`.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

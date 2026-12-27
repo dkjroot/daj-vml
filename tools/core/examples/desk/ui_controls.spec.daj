@@ -1,0 +1,8 @@
+@guaranteed
+fn ui_controls(phase: UiPhase, has_preview: bool, line_count: u32, can_add: bool) -> r: UiControls
+  post r.locked == (u8(phase) != 0)
+  post r.show_retry == (u8(phase) == 2)
+  post r.rotate_token == (u8(phase) == 0)
+  post r.disable_place == (u8(phase) != 0 or not has_preview)
+  post r.disable_add == (u8(phase) != 0 or not can_add)
+  post r.disable_reset == (u8(phase) != 0 or line_count == 0)

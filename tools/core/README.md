@@ -1813,3 +1813,75 @@ matched all ten expected decisions. Writer and reader used the same
 local alias at temperature zero, with 2,048 and 1,024 output tokens
 per attempt respectively. The model revision was unavailable. The
 reader result measures understanding of these scenarios only.
+
+## Format, explain and serve tools
+
+`daj.py fmt` rewrites Rust-style `.daj` files in the canonical two-space,
+tight-bracket, LF layout and checks that reparsing gives the same syntax
+tree before emitting anything. Comments stay attached. Use `--check` in
+CI or `--write` to update a file in place.
+
+`daj.py explain` turns a standalone declaration, function, `persist`
+mapping, `scope` plan or `reduce` rule into deterministic plain English
+(or `--json`), without guessing intent beyond what the clauses and types
+actually state. Pass `--catalogue` to include nominal type invariants
+and proved storage obligations, or `--with-review` on pure contracts to
+append solver probes.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py fmt tools\core\examples\search.daj --check
+.venv\Scripts\python.exe tools\core\daj.py explain tools\core\examples\search.spec.daj --with-review
+.venv\Scripts\python.exe tools\core\daj.py explain tools\core\examples\desk\record.daj --catalogue tools\core\examples\desk\book.toml --library tools\core\examples\library.toml
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py fmt tools/core/examples/search.daj --check
+.venv/bin/python tools/core/daj.py explain tools/core/examples/search.spec.daj --with-review
+.venv/bin/python tools/core/daj.py explain tools/core/examples/desk/record.daj --catalogue tools/core/examples/desk/book.toml --library tools/core/examples/library.toml
+~~~
+
+### Offline JSON-RPC and MCP tool server
+
+`daj.py serve` runs an offline JSON-RPC 2.0 and MCP server over stdio
+(accepting both newline-delimited JSON-RPC and `Content-Length` framed
+messages). It exposes eight compiler tools: `daj_format`, `daj_explain`,
+`daj_review`, `daj_index` (body-free interfaces), `daj_find` (contract
+search with counterexamples), `daj_verify`, `daj_run` (Core or Wasmtime)
+and `daj_persist`.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py serve --catalogue tools\core\examples\desk\book.toml --library tools\core\examples\library.toml
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py serve --catalogue tools/core/examples/desk/book.toml --library tools/core/examples/library.toml
+~~~
+
+### Verified browser UI session state and unified trials
+
+Fold & Field's client request, form-lockout and idempotent retry rules
+now live in [ui.toml](examples/desk/ui.toml) (`ui_begin`, `ui_controls`,
+`ui_settle`) and run in the browser as `daj.one` Wasm modules loaded by
+[one_loader.js](one_loader.js). The domain invariants on `UiControls`
+and `UiSettlement` prove that an unknown HTTP outcome always retains the
+exact request token, locks editing and disables fresh placement until
+the retry settles, while a deterministic 4xx rejection unlocks the draft
+without clearing its lines.
+
+Run the offline tool-server and UI Wasm baseline on either system, or
+run local port-8011 writer and reader trials with [unified_lab.py](unified_lab.py):
+
+~~~text
+python tools/core/unified_lab.py baseline
+python tools/core/unified_lab.py local my-unified-reader --reader
+python tools/core/unified_lab.py local my-unified-writer
+python tools/core/unified_lab.py local my-unified-writer --replay
+~~~

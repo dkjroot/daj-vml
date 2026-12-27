@@ -1,0 +1,5 @@
+@guaranteed
+fn ui_settle(outcome: ReplyOutcome, is_place: bool, has_stock: bool) -> r: UiSettlement
+  post u8(outcome) == 0 => u8(r.phase) == 0 and not r.keep_token and r.clear_draft == is_place and r.reset_filter and r.refresh_book
+  post u8(outcome) == 1 => u8(r.phase) == 0 and not r.keep_token and not r.clear_draft and not r.reset_filter and r.refresh_book == has_stock
+  post u8(outcome) == 2 => u8(r.phase) == 2 and r.keep_token and not r.clear_draft and not r.reset_filter and not r.refresh_book

@@ -59,6 +59,8 @@ def main() -> int:
     if options.with_wasm or options.with_gpu:
         checks.append(("unified Core and V8 Wasm", [sys.executable, "-m", "unittest", "-q", "test_unified_core"],
                        TOOLS / "core"))
+        checks.append(("formatter, explainer and tool server",
+                       [sys.executable, "-m", "unittest", "-q", "test_tooling"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

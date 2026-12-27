@@ -3,28 +3,30 @@ panel, for naming things in DAJ programs.
 
 The words come from the tokenisers' own vocabularies: every lowercase word
 that all of them hold as one space-prefixed token. That set contains plenty
-of fragments (`th`, `con`, `wh`), so a word must also turn up as a whole word
+of fragments (`th`, `con`, `wh`), so a word must also turn up as an identifier
 often enough in a reference corpus: by default the Python standard library
-source that ships with the interpreter, so nothing is downloaded. Later the
-corpus can be DAJ code instead (`--corpus`).
+source that ships with the interpreter (tokenised so prose in docstrings and
+comments is ignored) plus the repository's `.daj` examples.
 
 Each surviving word is then measured in the positions identifiers take, and
 gets a tier:
 
   everywhere  one token after a space, `(`, `.` and `[`
-  spaced      one token only after a space (after `:=`, an operator, `, `)
+  spaced      one token only after a space (after `=`, an operator, `, `)
 
 plus a flag saying whether its capitalised form is one token as a type name.
-Words DAJ reserves (keywords, core library names, literals) are left out,
-because shadowing is banned and they can't be used as names anyway.
+Words DAJ reserves (keywords, core library names, constructors, literals) are
+left out, because shadowing is banned and they can't be used as names anyway.
 """
 from __future__ import annotations
 
 import collections
 import hashlib
+import io
 import re
 import sys
 import sysconfig
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,9 +34,11 @@ import tokcost as t
 
 DEFAULT_CONFIG = t.HERE / "lexicon.toml"
 DEFAULT_OUT = t.HERE / "lexicon.tsv"
+DAJ_EXAMPLES = t.HERE.parent / "core" / "examples"
 TIERS = ("everywhere", "spaced")
 SKIP_DIRS = {"site-packages", "test", "tests", "__pycache__", "idlelib", "turtledemo"}
 CORPUS_WORD = re.compile(r"(?<![A-Za-z0-9_])[a-z]{2,}(?![A-Za-z0-9_])")
+DAJ_COMMENT_OR_STR = re.compile(r'#[^\n]*|"(?:\\.|[^"\\])*"')
 
 
 @dataclass
@@ -47,7 +51,7 @@ class Config:
     allow: list[str] = field(default_factory=list)
     deny: list[str] = field(default_factory=list)
     reserved: list[str] = field(default_factory=list)
-    corpus_extensions: list[str] = field(default_factory=lambda: [".py"])
+    corpus_extensions: list[str] = field(default_factory=lambda: [".py", ".daj"])
 
 
 def load_config(path: Path) -> Config:
@@ -71,7 +75,7 @@ def load_config(path: Path) -> Config:
         allow=list(filt.get("allow", [])),
         deny=list(filt.get("deny", [])),
         reserved=list(data.get("reserved", {}).get("extra", [])),
-        corpus_extensions=list(data.get("corpus", {}).get("extensions", [".py"])),
+        corpus_extensions=list(data.get("corpus", {}).get("extensions", [".py", ".daj"])),
     )
 
 
@@ -79,18 +83,44 @@ def default_corpus() -> Path:
     return Path(sysconfig.get_paths()["stdlib"])
 
 
+def python_identifiers(text: str) -> list[str]:
+    """Extract lowercase whole-word identifiers from Python code, ignoring
+    docstrings, string literals and comments."""
+    words = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.NAME and CORPUS_WORD.fullmatch(tok.string):
+                words.append(tok.string)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return words
+
+
+def daj_identifiers(text: str) -> list[str]:
+    cleaned = DAJ_COMMENT_OR_STR.sub(" ", text)
+    return CORPUS_WORD.findall(cleaned)
+
+
 def count_words(root: Path, extensions: list[str]) -> collections.Counter:
-    """Whole lowercase words in every file under `root` with one of the
-    extensions, skipping test and third-party folders."""
+    """Whole lowercase code identifiers in every file under `root` with one of
+    the extensions, skipping test and third-party folders."""
     if not root.is_dir():
         raise t.SetupError(f"corpus folder {root} not found")
     counts = collections.Counter()
     for path in sorted(root.rglob("*")):
         if path.suffix not in extensions or not path.is_file():
             continue
+        if path.name.endswith(".original.daj"):
+            continue
         if SKIP_DIRS & set(path.relative_to(root).parts):
             continue
-        counts.update(CORPUS_WORD.findall(path.read_text("utf-8", "ignore")))
+        text = path.read_text("utf-8", "ignore")
+        if path.suffix == ".py":
+            counts.update(python_identifiers(text))
+        elif path.suffix == ".daj":
+            counts.update(daj_identifiers(text))
+        else:
+            counts.update(CORPUS_WORD.findall(text))
     return counts
 
 
@@ -172,12 +202,19 @@ def run(args, panel, toks, notes) -> int:
     cfg = load_config(args.config)
     cands = t.load_candidates(args.candidates)
     corpus = args.corpus or default_corpus()
-    corpus_name = (
-        f"Python {sys.version_info.major}.{sys.version_info.minor} standard library"
-        if args.corpus is None
-        else f"{corpus.name}/"
-    )
     counts = count_words(corpus, cfg.corpus_extensions)
+    if args.corpus is None and DAJ_EXAMPLES.is_dir() and ".daj" in cfg.corpus_extensions:
+        counts.update(count_words(DAJ_EXAMPLES, [".daj"]))
+        corpus_name = (
+            f"Python {sys.version_info.major}.{sys.version_info.minor} standard library "
+            "code identifiers + tools/core/examples/*.daj"
+        )
+    else:
+        corpus_name = (
+            f"Python {sys.version_info.major}.{sys.version_info.minor} standard library"
+            if args.corpus is None
+            else f"{corpus.name}/"
+        )
     print(f"reading vocabularies of {', '.join(tok.id for tok in toks)}", file=sys.stderr, flush=True)
     vocabs = [tok.whole_words() for tok in toks]
     entries = build(toks, vocabs, counts, cfg, reserved_words(cands, cfg))

@@ -25,6 +25,7 @@ EXAMPLES = HERE / "examples"
 SOURCE = EXAMPLES / "desk"
 BOOK = SOURCE / "book.toml"
 STOCK = SOURCE / "stock.toml"
+UI = SOURCE / "ui.toml"
 PRODUCTS = [(105, "A5 linen notebook", 1295), (207, "Brass page clips", 650),
             (314, "Ink pen · midnight", 895), (407, "Grid paper pad", 495),
             (525, "Letterpress cards", 1050), (638, "Cotton pencil case", 1595)]
@@ -59,8 +60,13 @@ class Programs:
         self.workflow = next(job.handler.image for job in self.plan.tasks if job.name == "workflow")
         self.chart = program("savings")
         self.savings = Image.from_kernel(self.chart, self.library.snapshot)
+        self.ui = Catalogue.load(UI)
+        self.ui_begin = Image(self.ui, "ui_begin")
+        self.ui_controls = Image(self.ui, "ui_controls")
+        self.ui_settle = Image(self.ui, "ui_settle")
         self.catalogue = dict(products=PRODUCTS, max_items=MAX_ITEMS,
-                              snapshot=self.library.snapshot, width=WIDTH, shader=self.chart.shader)
+                              snapshot=self.library.snapshot, ui_snapshot=self.ui.snapshot,
+                              width=WIDTH, shader=self.chart.shader)
 
 
 class Desk:
@@ -141,7 +147,8 @@ def server(desk, port=0):
     assets = {"/": ("text/html; charset=utf-8", (HERE / "desk.html").read_bytes()),
               "/desk.css": ("text/css", (HERE / "desk.css").read_bytes()),
               "/catalogue": ("application/json", json.dumps(desk.code.catalogue).encode())}
-    for image in (desk.code.savings, desk.code.quote, desk.code.summary, desk.code.capacity, desk.code.workflow):
+    for image in (desk.code.savings, desk.code.quote, desk.code.summary, desk.code.capacity,
+                  desk.code.workflow, desk.code.ui_begin, desk.code.ui_controls, desk.code.ui_settle):
         assets[f"/{image.fn.name}.wasm"] = ("application/wasm", image.binary)
     for file in ("desk.js", "gpu_web.js", "one_loader.js"):
         assets["/" + file] = ("text/javascript", (HERE / file).read_bytes())

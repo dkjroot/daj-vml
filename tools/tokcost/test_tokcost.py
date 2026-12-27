@@ -477,12 +477,17 @@ class LexiconTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         (root / "pkg").mkdir()
         (root / "tests").mkdir()
-        (root / "pkg" / "a.py").write_text("total = order.total\ntotal_price = 1\nTotal\n", "utf-8")
+        (root / "pkg" / "a.py").write_text(
+            '"""the docstring prose should not count"""\n# comment total\ntotal = order.total\ntotal_price = 1\nTotal\n',
+            "utf-8",
+        )
+        (root / "pkg" / "b.daj").write_text("# order comment\nfn f(order: u32) -> r: u32\n", "utf-8")
         (root / "tests" / "b.py").write_text("total total total\n", "utf-8")
         (root / "pkg" / "c.txt").write_text("total\n", "utf-8")
-        counts = lexicon.count_words(root, [".py"])
-        self.assertEqual(counts["total"], 2)  # not in total_price, Total, tests/ or .txt
-        self.assertEqual(counts["order"], 1)
+        counts = lexicon.count_words(root, [".py", ".daj"])
+        self.assertEqual(counts["total"], 2)  # not in comment, total_price, Total, tests/ or .txt
+        self.assertEqual(counts["order"], 2)  # one from a.py, one from b.daj
+        self.assertEqual(counts["the"], 0)
 
     def test_missing_corpus_is_a_setup_error(self):
         with self.assertRaisesRegex(tokcost.SetupError, "not found"):
@@ -491,9 +496,9 @@ class LexiconTests(unittest.TestCase):
     def test_reserved_words_cover_keywords_names_and_extras(self):
         cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
         reserved = lexicon.reserved_words(tokcost.load_candidates(HERE / "candidates.toml"), cfg)
-        for word in ("ret", "len", "opaque", "none", "true"):
+        for word in ("fn", "let", "mut", "match", "return", "continue", "len", "opaque", "ok", "err", "none", "true"):
             self.assertIn(word, reserved)
-        self.assertNotIn("return", reserved)  # an alternative, not a DAJ word
+        self.assertNotIn("var", reserved)  # an archived alternative, denied separately
 
     def test_repo_config_loads_and_lists_dont_overlap(self):
         cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
@@ -533,7 +538,12 @@ class CommittedLexiconTests(unittest.TestCase):
         cfg = lexicon.load_config(lexicon.DEFAULT_CONFIG)
         banned = set(cfg.deny) | lexicon.reserved_words(
             tokcost.load_candidates(HERE / "candidates.toml"), cfg)
-        self.assertEqual(sorted(banned & {r[0] for r in self.rows}), [])
+        words = {r[0] for r in self.rows}
+        self.assertEqual(sorted(banned & words), [])
+        for v0_reserved in ("ok", "err", "match", "continue", "let", "mut", "return", "refine", "persist"):
+            self.assertNotIn(v0_reserved, words)
+        for prose_stopword in ("the", "that", "are", "have", "been"):
+            self.assertNotIn(prose_stopword, words)
 
     def test_everywhere_tier_comes_first(self):
         tiers = [r[1] for r in self.rows]
