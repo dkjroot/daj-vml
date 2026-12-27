@@ -125,6 +125,13 @@ def main(argv=None):
     edit_cmd.add_argument("--against", type=Path)
     edit_cmd.add_argument("--write", action="store_true")
     edit_cmd.add_argument("--benchmark", action="store_true")
+    vir_cmd = sub.add_parser("vir", help="lower verified DAJ to SSA VIR with Perceus reuse and validated optimization")
+    vir_cmd.add_argument("path", type=Path)
+    vir_cmd.add_argument("--optimize", action="store_true")
+    c_cmd = sub.add_parser("c-emit", help="emit and qualify deterministic UB-free ISO C99 from verified DAJ")
+    c_cmd.add_argument("path", type=Path)
+    c_cmd.add_argument("--out", type=Path)
+    c_cmd.add_argument("--inputs", type=Path)
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -290,6 +297,12 @@ def main(argv=None):
             return command(args)
         if args.command == "edit":
             from ast_edit import command
+            return command(args)
+        if args.command == "vir":
+            from vir import command
+            return command(args)
+        if args.command == "c-emit":
+            from c_emit import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command
