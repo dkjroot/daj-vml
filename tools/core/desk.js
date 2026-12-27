@@ -19,9 +19,11 @@ const el = (tag, text, cls) => {
   return node;
 };
 let catalogue, quote, summarise, capacity, savings, gpu, workflow, stock;
-let uiBegin, uiControls, uiSettle;
-let orders = [], preview, draftID, uiPhase = 0, revision = 0, pending = null;
+let uiBegin, uiControls, uiSettle, uiScrub;
+let orders = [], preview, draftID, uiPhase = 0, revision = 0, pending = null, activeLine = 0, scrubbing = false;
 const number = n => "#" + String(n).padStart(4,"0");
+const reducedMotion = () => Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+const syncMotionMode = () => { $("chart").dataset.motion = reducedMotion() ? "reduced" : "full"; };
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -36,22 +38,87 @@ async function request(url, options) {
 
 function draw(net, discounts, engine) {
   const canvas = $("chart");
+  syncMotionMode();
   const ctx = canvas.getContext("2d");
   const w = canvas.width, h = canvas.height;
   ctx.clearRect(0, 0, w, h);
   const max = Math.max(1,...net.map((v,i) => v+discounts[i]));
   const stride = h / Math.max(3,net.length);
+  const selected = net.length ? Math.min(net.length - 1, Math.max(0, activeLine)) : -1;
   for (let i=0; i<net.length; i++) {
     const y = i*stride, height = stride*.72;
-    ctx.fillStyle = "#304e53";
+    ctx.fillStyle = i === selected ? "#3b5f65" : "#304e53";
     ctx.fillRect(0,y,w,height);
     ctx.fillStyle = "#99d9c2";
     const width = net[i]/max*w;
     ctx.fillRect(0,y,width,height);
     ctx.fillStyle = "#ff9165";
     ctx.fillRect(width,y,discounts[i]/max*w,height);
+    if (i === selected) {
+      ctx.fillStyle = "#fffdf4";
+      ctx.fillRect(0, y, 4, height);
+    }
   }
   $("engine").textContent = engine;
+}
+
+function clampActiveLine() {
+  const list = rows();
+  if (!list.length) { activeLine = 0; return null; }
+  activeLine = Math.min(list.length - 1, Math.max(0, activeLine));
+  return list[activeLine];
+}
+
+function lineDiscountValue(row) {
+  const raw = row.querySelectorAll("input")[1].valueAsNumber;
+  return Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : 0;
+}
+
+function syncChartAria() {
+  const canvas = $("chart"), status = $("chart-status");
+  syncMotionMode();
+  const row = clampActiveLine();
+  if (!row) {
+    canvas.setAttribute("aria-valuenow", "0");
+    canvas.removeAttribute("aria-valuetext");
+    status.textContent = "";
+    return;
+  }
+  const select = row.querySelector("select");
+  const [, name] = catalogue.products[select.selectedIndex] || [0, "Item"];
+  const pct = lineDiscountValue(row);
+  const label = "Line " + (activeLine + 1) + " · " + name + " · " + pct + "% discount";
+  canvas.setAttribute("aria-valuenow", String(pct));
+  canvas.setAttribute("aria-valuetext", label);
+  status.textContent = label;
+}
+
+function applyChartScrub(opts) {
+  if (!uiScrub || syncControls().view.locked) return;
+  const row = clampActiveLine();
+  if (!row) return;
+  const nextPct = uiScrub({
+    current: lineDiscountValue(row),
+    key_code: opts.keyCode || 0,
+    pointer_pct: opts.pointerPct || 0,
+    use_pointer: Boolean(opts.usePointer)
+  });
+  row.querySelectorAll("input")[1].value = String(nextPct);
+  calculate();
+}
+
+function scrubFromPointer(event, pickLine=false) {
+  const list = rows();
+  if (!list.length) return;
+  const rect = $("chart").getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  if (pickLine) {
+    const stride = rect.height / Math.max(3, list.length);
+    const hit = Math.floor((event.clientY - rect.top) / stride);
+    if (hit >= 0 && hit < list.length) activeLine = hit;
+  }
+  const pct = Math.max(0, Math.min(200, Math.round(((event.clientX - rect.left) / rect.width) * 100)));
+  applyChartScrub({pointerPct: pct, usePointer: true});
 }
 
 async function chart(quotes, token) {
@@ -82,8 +149,13 @@ function add(item={sku:105, quantity:1, discount:0}) {
   const [qty, discount] = row.querySelectorAll("input");
   qty.value = item.quantity;
   discount.value = item.discount;
-  row.querySelector("button").onclick = () => { row.remove(); calculate(); };
+  row.onfocusin = () => {
+    const idx = rows().indexOf(row);
+    if (idx >= 0 && idx !== activeLine) { activeLine = idx; syncChartAria(); }
+  };
+  row.querySelector("button").onclick = () => { row.remove(); clampActiveLine(); calculate(); };
   $("lines").append(row);
+  activeLine = rows().length - 1;
   return select;
 }
 
@@ -136,6 +208,7 @@ function calculate() {
     lines.push({unit,...values});
   });
   const hint = $("hint");
+  syncChartAria();
   if (!lines.length) { hint.textContent = "Add a product to start."; return; }
   if (!policy.allowed) { hint.textContent = "Check the number of lines."; return; }
   if (!$("builder").checkValidity()) { hint.textContent = "Check the quantities and discounts."; return; }
@@ -183,7 +256,17 @@ function render() {
     summary.append(el("span",number(o.id)), el("span",o.reference||"Counter sale"),
       el("span",date.format(new Date(o.created.replace(" ","T")+"Z"))),
       el("span",states[o.stage],"stage s"+o.stage), el("span",money(o.total)));
+    if (o.courier && o.courier.needs_reconcile) entry.open = true;
     entry.append(summary,detail);
+    if (o.courier && (o.courier.status === "outcome_unknown" || o.courier.status === "booked")) {
+      const cRow = el("div", "", "row courier-row");
+      const badge = o.courier.status === "outcome_unknown"
+        ? el("span", "Dispatch unconfirmed", "stage courier-unknown")
+        : el("span", "Courier booked · #" + o.courier.tracking, "stage courier-booked");
+      badge.setAttribute("role", "status");
+      cRow.append(badge);
+      detail.append(cRow);
+    }
     for (const line of o.lines) {
       const pair = el("p","","row");
       pair.append(el("span",line.quantity+" × "+line.name+" · "+line.discount+"% off"),
@@ -205,7 +288,17 @@ function render() {
       button("Cancel order", () => { if (confirm("Cancel order "+number(o.id)+"?")) next(true); });
     }
     const stage = transition(o.stage,false);
-    if (stage !== null) button(stage===1 ? "Mark packed" : "Dispatch", () => next(false));
+    const holdDispatch = Boolean(o.courier && o.courier.needs_reconcile);
+    if (o.courier) {
+      if (o.courier.needs_reconcile) {
+        button("Check courier", () => send("courier_reconcile", {id: o.id}, crypto.randomUUID()));
+      } else if (o.courier.can_book) {
+        button("Book courier", () => send("courier_book", {id: o.id}, crypto.randomUUID()));
+      }
+    }
+    if (stage !== null && !(stage === 2 && holdDispatch)) {
+      button(stage===1 ? "Mark packed" : "Dispatch", () => next(false));
+    }
     detail.append(actions);
     $("orders").append(entry);
   });
@@ -271,7 +364,17 @@ async function dispatchPending() {
   if (settled.reset_filter) $("filter").value = "all";
   try {
     if (settled.refresh_book) await refresh();
-    info("Order "+number(reply.id)+(action==="place" ? " received." : " updated."));
+    if (reply.courier) {
+      if (reply.courier.status === "outcome_unknown") {
+        info("Order "+number(reply.id)+" courier reply lost — Dispatch unconfirmed. Check courier before sending again.", true);
+      } else if (reply.courier.status === "booked") {
+        info("Order "+number(reply.id)+" courier confirmed · #"+reply.courier.tracking+".");
+      } else {
+        info("Order "+number(reply.id)+" courier checked: no booking recorded.");
+      }
+    } else {
+      info("Order "+number(reply.id)+(action==="place" ? " received." : " updated."));
+    }
     const current = orders.findIndex(o=>o.id===reply.id);
     if (current>=0) $("orders").children[current].open = true;
   } catch {
@@ -284,10 +387,39 @@ async function start() {
   catalogue = await request("/catalogue");
   const load = async (name, snap=catalogue.snapshot) =>
     loadOne(await (await fetch("/"+name+".wasm")).arrayBuffer(), name, snap);
-  [savings,workflow,quote,summarise,capacity,uiBegin,uiControls,uiSettle] = await Promise.all([
+  [savings,workflow,quote,summarise,capacity,uiBegin,uiControls,uiSettle,uiScrub] = await Promise.all([
     ...["savings","advance","quote_lines","summarise","capacity"].map(n => load(n)),
-    ...["ui_begin","ui_controls","ui_settle"].map(n => load(n, catalogue.ui_snapshot))
+    ...["ui_begin","ui_controls","ui_settle","ui_scrub"].map(n => load(n, catalogue.ui_snapshot))
   ]);
+  const canvas = $("chart");
+  syncMotionMode();
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", syncMotionMode);
+  }
+  canvas.addEventListener("pointerdown", e => {
+    if (!rows().length || syncControls().view.locked) return;
+    scrubbing = true;
+    if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch {} }
+    canvas.focus();
+    scrubFromPointer(e, true);
+  });
+  canvas.addEventListener("pointermove", e => { if (scrubbing) scrubFromPointer(e, false); });
+  const stopScrub = () => { scrubbing = false; };
+  canvas.addEventListener("pointerup", stopScrub);
+  canvas.addEventListener("pointercancel", stopScrub);
+  canvas.addEventListener("keydown", e => {
+    if (!rows().length || syncControls().view.locked) return;
+    const keyMap = {ArrowLeft:1, ArrowRight:2, ArrowDown:3, ArrowUp:4, Home:5, End:6};
+    if (keyMap[e.key]) {
+      e.preventDefault();
+      applyChartScrub({keyCode: keyMap[e.key], usePointer: false});
+    } else if ((e.key === "PageUp" || e.key === "PageDown") && rows().length > 1) {
+      e.preventDefault();
+      activeLine = (activeLine + (e.key === "PageDown" ? 1 : rows().length - 1)) % rows().length;
+      syncChartAria();
+      if (preview) chart(preview.expected, revision);
+    }
+  });
   $("builder").oninput = calculate;
   $("builder").onsubmit = e => { e.preventDefault(); send("place", preview, draftID); };
   $("add").onclick = () => { add().focus(); calculate(); };

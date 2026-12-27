@@ -18,7 +18,7 @@ from tree import At, Diagnostic
 from unified import discover, index, upgrade
 
 
-SERVER_INFO = {"name": "daj-compiler", "version": "0.22.0"}
+SERVER_INFO = {"name": "daj-compiler", "version": "0.28.0"}
 DEFAULT_PROTOCOL = "2024-11-05"
 
 
@@ -43,7 +43,7 @@ TOOLS = [
                 "source": {"type": "string", "description": "Rust-style DAJ source text."},
                 "fragment": {
                     "type": "string",
-                    "enum": ["auto", "module", "types", "block", "proof", "spec", "persist", "scope", "reduce"],
+                    "enum": ["auto", "module", "types", "block", "proof", "spec", "persist", "scope", "reduce", "tests", "migrate"],
                     "default": "auto",
                 },
             },
@@ -151,6 +151,94 @@ TOOLS = [
                 "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
             },
             "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_test",
+        "description": "Execute inline example clauses and deterministic simulated-capability test blocks (concrete test evidence; optional Wasmtime differential execution).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ declaration/module with example clauses or test blocks."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "wasm": {"type": "boolean", "default": False},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_approve",
+        "description": "Mint a content-addressed designer spec-revision approval record, or verify an implementation against an existing approval record.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ specification (to approve) or implementation (when 'approval' is supplied)."},
+                "approval": {"type": "object", "description": "Optional approval JSON record to verify 'source' against."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "note": {"type": "string", "default": ""},
+                "extract_interface": {"type": "boolean", "default": False},
+                "timeout_ms": {"type": "integer", "default": 5000},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_guard",
+        "description": "Prove a policy-guarded DAJ access manifest (Guarded[T, P], Secret[T], single-use once Decision[P], DurableDecision[P]) and optionally execute an entry.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "manifest": {"type": "string", "description": "Path to guarded access .toml manifest."},
+                "run": {"type": "string", "description": "Optional verified function name to execute."},
+                "inputs": {"type": "object", "description": "Inputs when 'run' is provided."},
+                "wasm": {"type": "boolean", "default": False},
+                "timeout_ms": {"type": "integer", "default": 5000},
+            },
+            "required": ["manifest"],
+        },
+    },
+    {
+        "name": "daj_migrate",
+        "description": "Prove a Z3-verified atomic SQLite schema migration between two verified catalogues and persistence mappings, optionally applying it to a SQLite database.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ migrate declaration."},
+                "old_catalogue": {"type": "string", "description": "Path to source One Core catalogue .toml."},
+                "old_storage": {"type": "string", "description": "Source DAJ persist declaration text."},
+                "new_catalogue": {"type": "string", "description": "Path to target One Core catalogue .toml."},
+                "new_storage": {"type": "string", "description": "Target DAJ persist declaration text."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+                "db": {"type": "string", "description": "Optional SQLite database path to migrate atomically."},
+                "wasm": {"type": "boolean", "default": True},
+            },
+            "required": ["source", "old_catalogue", "old_storage", "new_catalogue", "new_storage"],
+        },
+    },
+    {
+        "name": "daj_grammar",
+        "description": "Validate and return the published Rust-style v0 llama.cpp GBNF grammar, and optionally test whether a source snippet conforms.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_grammar": {"type": "boolean", "default": False},
+                "check_source": {"type": "string", "description": "Optional source snippet to check against DAJ v0 grammar."},
+            },
+        },
+    },
+    {
+        "name": "daj_corpus",
+        "description": "Generate or summarise the Core-deduplicated verified training and Z3-repair corpus (with Stage 0 holdout), or screen a candidate against contract-weakening gaming.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_repairs": {"type": "boolean", "default": False},
+                "include_records": {"type": "boolean", "default": False},
+                "spec": {"type": "string", "description": "Optional approved spec for anti-gaming screening."},
+                "candidate": {"type": "string", "description": "Optional candidate source for anti-gaming screening."},
+            },
         },
     },
 ]
@@ -280,6 +368,90 @@ class ToolServer:
                 raise ValueError("daj_persist requires 'catalogue'")
             plan = compile_storage(args["source"], cat)
             return plan.describe()
+
+        if name == "daj_test":
+            from testing import run_source
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            pure = self._load_pure(args.get("library"))
+            return run_source(args["source"], catalogue=cat, library=pure, wasm=bool(args.get("wasm", False)))
+
+        if name == "daj_approve":
+            from approval import approve_spec, verify_against_approval
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            pure = self._load_pure(args.get("library"))
+            timeout_ms = int(args.get("timeout_ms", 5000))
+            if args.get("approval") is not None:
+                if not isinstance(args["approval"], dict):
+                    raise ValueError("'approval' must be a JSON object")
+                return verify_against_approval(args["source"], args["approval"], catalogue=cat,
+                                               library=pure, timeout_ms=timeout_ms)
+            return approve_spec(
+                args["source"],
+                catalogue=cat,
+                library=pure,
+                note=str(args.get("note", "")),
+                extract_interface=bool(args.get("extract_interface", False)),
+                timeout_ms=timeout_ms,
+            )
+
+        if name == "daj_guard":
+            from guarded import GuardedCatalogue
+            manifest_path = self._check_manifest_path(args.get("manifest"), None, (".toml",))
+            if manifest_path is None:
+                raise ValueError("daj_guard requires 'manifest'")
+            gcat = GuardedCatalogue.load(manifest_path, timeout_ms=int(args.get("timeout_ms", 5000)))
+            if args.get("run"):
+                inputs = args.get("inputs")
+                if not isinstance(inputs, dict):
+                    raise ValueError("daj_guard with 'run' requires 'inputs'")
+                return dict(
+                    snapshot=gcat.snapshot,
+                    name=args["run"],
+                    wasm=bool(args.get("wasm", False)),
+                    outcome=gcat.run(args["run"], inputs, wasm=bool(args.get("wasm", False))),
+                )
+            return dict(
+                snapshot=gcat.snapshot,
+                policies=sorted(gcat.policies),
+                verified_functions=sorted(gcat.functions),
+            )
+
+        if name == "daj_migrate":
+            from migration import compile_migration
+            old_cat = self._load_catalogue(args["old_catalogue"], args.get("library"))
+            new_cat = self._load_catalogue(args["new_catalogue"], args.get("library"))
+            if old_cat is None or new_cat is None:
+                raise ValueError("daj_migrate requires 'old_catalogue' and 'new_catalogue'")
+            plan = compile_migration(
+                args["source"],
+                old_cat,
+                args["old_storage"],
+                new_cat,
+                args["new_storage"],
+            )
+            out = plan.describe()
+            if args.get("db"):
+                out["applied"] = plan.apply(Path(args["db"]), wasm=bool(args.get("wasm", True)))
+            return out
+
+        if name == "daj_grammar":
+            from grammar import DAJ_GBNF, accepts_daj_v0, validate_gbnf
+            report = validate_gbnf(DAJ_GBNF)
+            if args.get("include_grammar", False):
+                report["gbnf"] = DAJ_GBNF
+            if "check_source" in args and args["check_source"] is not None:
+                report["accepted"] = accepts_daj_v0(str(args["check_source"]))
+            return report
+
+        if name == "daj_corpus":
+            from corpus import build_corpus, reject_gaming_candidate
+            if args.get("spec") is not None and args.get("candidate") is not None:
+                ok, reason = reject_gaming_candidate(str(args["spec"]), str(args["candidate"]))
+                return dict(accepted=ok, reason=reason)
+            bundle = build_corpus(include_repairs=bool(args.get("include_repairs", False)))
+            if not args.get("include_records", False):
+                bundle = {k: v for k, v in bundle.items() if k != "records"}
+            return bundle
 
         raise KeyError(f"unknown tool {name!r}")
 

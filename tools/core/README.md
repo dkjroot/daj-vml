@@ -1848,10 +1848,11 @@ Linux
 
 `daj.py serve` runs an offline JSON-RPC 2.0 and MCP server over stdio
 (accepting both newline-delimited JSON-RPC and `Content-Length` framed
-messages). It exposes eight compiler tools: `daj_format`, `daj_explain`,
-`daj_review`, `daj_index` (body-free interfaces), `daj_find` (contract
-search with counterexamples), `daj_verify`, `daj_run` (Core or Wasmtime)
-and `daj_persist`.
+messages). It exposes fourteen compiler tools: `daj_format`,
+`daj_explain`, `daj_review`, `daj_index` (body-free interfaces),
+`daj_find` (contract search with counterexamples), `daj_verify`,
+`daj_run` (Core or Wasmtime), `daj_persist`, `daj_test`, `daj_approve`,
+`daj_guard`, `daj_migrate`, `daj_grammar` and `daj_corpus`.
 
 Windows (PowerShell)
 
@@ -1867,14 +1868,19 @@ Linux
 
 ### Verified browser UI session state and unified trials
 
-Fold & Field's client request, form-lockout and idempotent retry rules
-now live in [ui.toml](examples/desk/ui.toml) (`ui_begin`, `ui_controls`,
-`ui_settle`) and run in the browser as `daj.one` Wasm modules loaded by
-[one_loader.js](one_loader.js). The domain invariants on `UiControls`
-and `UiSettlement` prove that an unknown HTTP outcome always retains the
-exact request token, locks editing and disables fresh placement until
-the retry settles, while a deterministic 4xx rejection unlocks the draft
-without clearing its lines.
+Fold & Field's client request, form-lockout, idempotent retry and
+accessible chart-scrubbing rules live in [ui.toml](examples/desk/ui.toml)
+(`ui_begin`, `ui_controls`, `ui_settle`, `ui_scrub`) and run in the
+browser as `daj.one` Wasm modules loaded by [one_loader.js](one_loader.js).
+The domain invariants on `UiControls` and `UiSettlement` prove that an
+unknown HTTP outcome always retains the exact request token, locks
+editing and disables fresh placement until the retry settles, while a
+deterministic 4xx rejection unlocks the draft without clearing its
+lines. Clicking or dragging a bar on the quotation chart, or focusing
+the chart and pressing `ArrowLeft`, `ArrowRight`, `ArrowUp`,
+`ArrowDown`, `Home`, `End`, `PageUp` or `PageDown`, adjusts the active
+line's discount through `ui_scrub.wasm` and updates the live status
+announcement while respecting `prefers-reduced-motion`.
 
 Run the offline tool-server and UI Wasm baseline on either system, or
 run local port-8011 writer and reader trials with [unified_lab.py](unified_lab.py):
@@ -1884,4 +1890,93 @@ python tools/core/unified_lab.py baseline
 python tools/core/unified_lab.py local my-unified-reader --reader
 python tools/core/unified_lab.py local my-unified-writer
 python tools/core/unified_lab.py local my-unified-writer --replay
+~~~
+
+## Test examples, approvals and One Core reviews
+
+Pure declarations can include inline `example` clauses, and test files
+can exercise stateful operations against deterministic simulated
+capabilities (`sim[Cap]([...])`) without touching SQLite or the network.
+`daj.py test` runs them in Core (and in Wasmtime with `--wasm`) and
+marks the output as concrete test evidence rather than a proof.
+`daj.py approve` writes a content-addressed JSON approval pinning the
+spec's interface, nominal type revisions, examples and review verdict so
+`daj.py verify --approved` refuses unapproved contract edits.
+`daj.py review` also accepts `--catalogue` and `--rlimit` to check One
+Core specifications with records, checked errors and `changes` frames.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py test tools\core\examples\desk\desk_tests.daj --catalogue tools\core\examples\desk\book.toml --library tools\core\examples\library.toml --wasm
+.venv\Scripts\python.exe tools\core\daj.py review tools\core\examples\desk\ui_scrub.spec.daj --catalogue tools\core\examples\desk\ui.toml --rlimit 200000
+.venv\Scripts\python.exe tools\core\daj.py approve tools\core\examples\desk\ui_scrub.spec.daj --catalogue tools\core\examples\desk\ui.toml --out ui_scrub.approval.json
+.venv\Scripts\python.exe tools\core\daj.py verify tools\core\examples\desk\ui_scrub.daj --catalogue tools\core\examples\desk\ui.toml --approved ui_scrub.approval.json
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py test tools/core/examples/desk/desk_tests.daj --catalogue tools/core/examples/desk/book.toml --library tools/core/examples/library.toml --wasm
+.venv/bin/python tools/core/daj.py review tools/core/examples/desk/ui_scrub.spec.daj --catalogue tools/core/examples/desk/ui.toml --rlimit 200000
+.venv/bin/python tools/core/daj.py approve tools/core/examples/desk/ui_scrub.spec.daj --catalogue tools/core/examples/desk/ui.toml --out ui_scrub.approval.json
+.venv/bin/python tools/core/daj.py verify tools/core/examples/desk/ui_scrub.daj --catalogue tools/core/examples/desk/ui.toml --approved ui_scrub.approval.json
+~~~
+
+## Guarded data, schema migrations and courier recovery
+
+`daj.py guard` checks [access.toml](examples/access/access.toml) for
+guarded disclosures (`Guarded[T, Policy]`), non-releasable secrets
+(`Secret[T]`), single-use `once` `Decision[Policy]` tokens and
+revocation rules before running in Core or `daj.one` Wasm.
+
+`daj.py migrate` proves with Z3 that an upgrade function preserves row
+versions, frozen receipt fields and target invariants across every valid
+stored row before migrating an existing SQLite order book atomically.
+Passing `--courier accept_then_drop_reply` to [desk.py](desk.py) lets
+you try external courier recovery in the browser: pack an order, click
+Book courier to trigger a dropped reply, see `Dispatch unconfirmed`
+persist even if you restart the server, and click Check courier to
+reconcile without creating a second shipment.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py guard tools\core\examples\access\access.toml
+.venv\Scripts\python.exe tools\core\daj.py migrate tools\core\examples\desk\migrate_courier.daj --old-catalogue tools\core\examples\desk\book.toml --old-storage tools\core\examples\desk\storage.daj --new-catalogue tools\core\examples\desk\dispatch.toml --new-storage tools\core\examples\desk\migrated_storage.daj --library tools\core\examples\library.toml
+.venv\Scripts\python.exe tools\core\desk.py --courier accept_then_drop_reply
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py guard tools/core/examples/access/access.toml
+.venv/bin/python tools/core/daj.py migrate tools/core/examples/desk/migrate_courier.daj --old-catalogue tools/core/examples/desk/book.toml --old-storage tools/core/examples/desk/storage.daj --new-catalogue tools/core/examples/desk/dispatch.toml --new-storage tools/core/examples/desk/migrated_storage.daj --library tools/core/examples/library.toml
+.venv/bin/python tools/core/desk.py --courier accept_then_drop_reply
+~~~
+
+## Atomic GPU histograms, GBNF grammar and verified corpus
+
+`daj.py histogram` proves bin bounds, non-overflowing weights and
+commutativity for `atomic_add` histogram kernels and compares Core,
+Wasmtime and hardware WebGPU (`--gpu`). `daj.py grammar` validates and
+prints the Rust-style v0 GBNF grammar for llama.cpp constrained
+decoding, and `daj.py corpus` builds a Core-deduplicated JSONL corpus
+of verified specifications, implementations, explanations and Z3
+counterexample repairs with all Stage 0 benchmark tasks held out.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py histogram tools\core\examples\kernels\histogram.daj --against tools\core\examples\kernels\histogram.spec.daj --gpu
+.venv\Scripts\python.exe tools\core\daj.py grammar --out daj-v0.gbnf
+.venv\Scripts\python.exe tools\core\daj.py corpus --out verified-corpus.jsonl
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py histogram tools/core/examples/kernels/histogram.daj --against tools/core/examples/kernels/histogram.spec.daj --gpu
+.venv/bin/python tools/core/daj.py grammar --out daj-v0.gbnf
+.venv/bin/python tools/core/daj.py corpus --out verified-corpus.jsonl
 ~~~

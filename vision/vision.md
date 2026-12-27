@@ -525,6 +525,95 @@ reserved words out of `lexicon.tsv`, while [check_docs.py](../tools/check_docs.p
 checks Markdown across `README.md`, `vision/`, `tools/stage0/` and
 `tools/core/`.
 
+### Milestone 23 — Executable examples, simulated-capability tests and spec approvals
+
+Pure declarations and functions can now carry inline `example` clauses,
+and `.daj` test files can declare `test "..." { ... }` blocks using
+deterministic simulated capabilities (`sim[Cap]([...])`) and `assert`
+checks ([testing.py](../tools/core/testing.py)). `daj.py test --wasm`
+checks every example and simulated transition against both the Core
+interpreter and Wasmtime while keeping concrete test runs explicitly
+distinct from unbounded solver proofs.
+
+`daj.py approve` ([approval.py](../tools/core/approval.py)) records a
+content-addressed designer approval pinning the canonical interface,
+nominal type revisions, checked examples, specification review verdict
+and plain-English summary so `daj.py verify --approved` refuses silent
+contract edits before running the proof.
+
+### Milestone 24 — One Core specification review, solver rlimits and check elimination
+
+Specification review ([domain_review.py](../tools/core/domain_review.py))
+now covers One Core declarations over nominal refinements, validated
+records, checked results `T ! E` and capability `changes` frames,
+reporting vacuous preconditions, dead error variants, impossible outputs
+and non-unique post-states before an implementation is written.
+
+`spec_logic.Budget` supports deterministic Z3 `rlimit` caps alongside
+wall-clock timeouts, and the `daj.one` Wasm compiler ([one_emit.py](../tools/core/one_emit.py))
+eliminates internal helper preconditions and nominal construction checks
+discharged by the function's proof (with `--keep-checks` restoring them
+for differential comparison).
+
+### Milestone 25 — Guarded data, single-use decisions and policy proofs
+
+[guarded.py](../tools/core/guarded.py) (`daj.py guard`) implements
+Phase 6 guarded data (`Guarded[T, Policy]`), non-releasable
+confidential values (`Secret[T]`), linear single-use `once` tokens
+(`Decision[Policy]`) and version-pinned `DurableDecision[Policy]`
+tokens. Static taint and branch-confinement checks prevent implicit leaks
+through return values, derived counts, control-flow branches or audit
+logs, while Z3 and compiled `daj.one` Wasm enforce release-time
+revocation checks and explicit finish-after-revocation policies
+([access.toml](../tools/core/examples/access/access.toml)).
+
+### Milestone 26 — Verified SQLite migrations and external courier recovery
+
+`migrate OldCap.rows -> NewCap.rows via fn;` ([migration.py](../tools/core/migration.py),
+`daj.py migrate`) proves with Z3 that a pure upgrade function is total
+over all valid stored rows, satisfies the new row invariant and
+preserves both row versions and frozen receipt projections before
+upgrading a live SQLite database in one atomic transaction.
+
+[courier_adapter.py](../tools/core/courier_adapter.py) and
+[dispatch.toml](../tools/core/examples/desk/dispatch.toml) model an
+external courier service with no repeat-safety guarantee: a lost booking
+reply enters a durable `outcome_unknown` state in SQLite, blocks
+automatic or duplicate resends across process restarts, and reconciles
+through a read-only query.
+
+### Milestone 27 — Atomic GPU histograms, kernel fusion, GBNF grammar and corpus
+
+[histogram.py](../tools/core/histogram.py) (`daj.py histogram`) verifies
+data-parallel `atomic_add` histogram kernels ([histogram.daj](../tools/core/examples/kernels/histogram.daj))
+by proving bin bounds, non-overflowing lane weights and commutativity
+before comparing Core, Wasmtime and hardware WebGPU (`array<atomic<u32>>`).
+[fuse.py](../tools/core/fuse.py) fuses compatible elementwise map kernels
+and independently re-verifies the single-pass result against the composed
+contract while rejecting cross-lane stencil reads.
+
+[grammar.py](../tools/core/grammar.py) (`daj.py grammar`) publishes and
+validates the Rust-style v0 llama.cpp GBNF grammar for constrained local
+decoding, and [corpus.py](../tools/core/corpus.py) (`daj.py corpus`)
+builds a Core-hash-deduplicated verified training and Z3-repair corpus
+holding out all Stage 0 evaluation tasks and screening out weakened
+contracts.
+
+### Milestone 28 — Accessible chart interaction, courier UI and 14-tool MCP server
+
+Fold & Field's quotation chart now supports pointer click-and-drag
+scrubbing, keyboard stepping (`ArrowLeft`, `ArrowRight`, `ArrowUp`,
+`ArrowDown`, `Home`, `End`, `PageUp`, `PageDown`), live ARIA status
+announcements and `prefers-reduced-motion` compliance governed by
+verified `daj.one` Wasm ([ui_scrub.daj](../tools/core/examples/desk/ui_scrub.daj)).
+Running `desk.py --courier` attaches the durable courier adapter so a
+dropped courier reply surfaces `"Dispatch unconfirmed"` in the order
+book, suppresses duplicate booking across server restarts and reconciles
+via `"Check courier"`. [tool_server.py](../tools/core/tool_server.py)
+now exposes fourteen offline MCP compiler tools (`daj_test`,
+`daj_approve`, `daj_guard`, `daj_migrate`, `daj_grammar` and
+`daj_corpus` alongside the original eight).
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

@@ -93,6 +93,8 @@ def main() -> int:
         if not options.no_browser:
             checks.append(("order desk", [sys.executable, "-m", "unittest", "-q", "test_desk"],
                            TOOLS / "core"))
+            checks.append(("accessible chart and courier recovery UI",
+                           [sys.executable, "-m", "unittest", "-q", "test_platform_ui"], TOOLS / "core"))
             checks.append(("browser WebGPU and reductions", [sys.executable, "-m", "unittest", "-q", "test_reduce"],
                            TOOLS / "core"))
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],

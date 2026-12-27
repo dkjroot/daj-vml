@@ -6,9 +6,11 @@ ReplyOutcome = { decision = "private", reason = "HTTP reply classification: 0 co
 UiBegin = { decision = "private", reason = "Admission decision for starting or retrying a pending browser request." }
 UiControls = { decision = "private", reason = "Control lockout and retry button visibility invariants." }
 UiSettlement = { decision = "private", reason = "Couples token retention, draft preservation and retry phase after an HTTP outcome." }
+ScrubKey = { decision = "private", reason = "Accessible keyboard command for chart discount scrubbing: 0 none, 1 left (-5), 2 right (+5), 3 down (-1), 4 up (+1), 5 home (0), 6 end (100)." }
 ui_begin = { decision = "private", reason = "Prevents overlapping requests or dropping an unconfirmed pending request token.", parts = "Check phase against fresh-send vs retry admission." }
 ui_controls = { decision = "private", reason = "Locks form surfaces and disables placement whenever a request is in flight or unconfirmed.", parts = "Project phase and preview validity onto control flags." }
 ui_settle = { decision = "private", reason = "Retains the exact idempotency token iff the HTTP outcome is unknown and clears drafts only on confirmed placement.", parts = "Branch over confirmed, rejected and unknown outcomes." }
+ui_scrub = { decision = "private", reason = "Clamps pointer scrubbing and applies accessible keyboard step rules to produce a valid Percent.", parts = "Handle pointer clamp first, then step or jump by ScrubKey." }
 
 [[component]]
 spec = "ui_begin.spec.daj"
@@ -21,3 +23,7 @@ body = "ui_controls.daj"
 [[component]]
 spec = "ui_settle.spec.daj"
 body = "ui_settle.daj"
+
+[[component]]
+spec = "ui_scrub.spec.daj"
+body = "ui_scrub.daj"

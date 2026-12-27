@@ -1,5 +1,6 @@
 type UiPhase = u8 valid it <= 2
 type ReplyOutcome = u8 valid it <= 2
+type ScrubKey = u8 valid it <= 6
 type UiBegin = {accepted: bool, phase: UiPhase} valid accepted => u8(phase) == 1
 type UiControls = {locked: bool, disable_place: bool, disable_add: bool, disable_reset: bool, show_retry: bool, rotate_token: bool} valid (show_retry => locked and disable_place and not rotate_token) and (locked => disable_place and not rotate_token)
 type UiSettlement = {phase: UiPhase, keep_token: bool, clear_draft: bool, reset_filter: bool, refresh_book: bool} valid keep_token == (u8(phase) == 2) and (keep_token => not clear_draft) and (clear_draft => u8(phase) == 0)

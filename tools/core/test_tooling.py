@@ -223,6 +223,67 @@ class ToolServerTests(unittest.TestCase):
         plan = self.server.call_tool("daj_persist", {"source": storage_src})
         self.assertIn("returned version", plan["obligations"])
 
+        # 9-14. Milestone 23-28 compiler MCP tools
+        self.assertEqual(len(TOOLS), 14)
+
+        # 9. daj_test (inline examples + Wasmtime)
+        scrub_src = (EXAMPLES / "desk" / "ui_scrub.daj").read_text("utf-8")
+        tst = self.server.call_tool("daj_test", {"source": scrub_src, "catalogue": str(UI), "wasm": True})
+        self.assertEqual(tst["count"], 4)
+        self.assertTrue(tst["wasm"])
+
+        # 10. daj_approve (mint approval record + verify implementation against it)
+        scrub_spec = (EXAMPLES / "desk" / "ui_scrub.spec.daj").read_text("utf-8")
+        approved = self.server.call_tool("daj_approve", {"source": scrub_spec, "catalogue": str(UI),
+                                                         "note": "Accessible chart scrub spec"})
+        self.assertIn("spec_revision", approved)
+        ver_app = self.server.call_tool("daj_approve", {"source": scrub_src, "approval": approved,
+                                                        "catalogue": str(UI)})
+        self.assertEqual(ver_app["status"], "verified")
+
+        # 11. daj_guard (policy-guarded access manifest + runtime call)
+        access_toml = str(EXAMPLES / "access" / "access.toml")
+        g_meta = self.server.call_tool("daj_guard", {"manifest": access_toml})
+        self.assertIn("ReadDoc", g_meta["policies"])
+        acl_row = {"owner": 42, "grantee": 42, "active": True, "version": 3,
+                   "auditor": 99, "auditor_enabled": True}
+        g_run = self.server.call_tool("daj_guard", {
+            "manifest": access_toml,
+            "run": "view_doc",
+            "wasm": True,
+            "inputs": {
+                "gate": {"rows": [acl_row, acl_row]},
+                "viewer": 42,
+                "doc_id": 0,
+                "doc": {"id": 0, "version": 3, "body": 1234},
+            },
+        })
+        self.assertEqual(g_run["outcome"], {"ok": 1234})
+
+        # 12. daj_migrate (Z3-verified schema migration proof)
+        mig_res = self.server.call_tool("daj_migrate", {
+            "source": (EXAMPLES / "desk" / "migrate_courier.daj").read_text("utf-8"),
+            "old_catalogue": str(BOOK),
+            "old_storage": storage_src,
+            "new_catalogue": str(EXAMPLES / "desk" / "dispatch.toml"),
+            "new_storage": (EXAMPLES / "desk" / "migrated_storage.daj").read_text("utf-8"),
+        })
+        self.assertIn("version preservation", mig_res["obligations"])
+
+        # 13. daj_grammar (GBNF validation + DAJ vs Rustism check)
+        gram_ok = self.server.call_tool("daj_grammar", {"check_source": scrub_src})
+        self.assertTrue(gram_ok["valid"])
+        self.assertTrue(gram_ok["accepted"])
+        gram_bad = self.server.call_tool("daj_grammar", {"check_source": "fn bad(xs: [2]u32) -> r: u32 { xs.len() }"})
+        self.assertFalse(gram_bad["accepted"])
+
+        # 14. daj_corpus (anti-gaming screening + Stage 0 holdout summary)
+        gaming = self.server.call_tool("daj_corpus", {
+            "spec": "fn f(x: u32) -> r: u32\n  post r > x\n",
+            "candidate": "fn f(x: u32) -> r: u32\n  post r >= x\n{\n  x\n}\n",
+        })
+        self.assertFalse(gaming["accepted"])
+
     def test_jsonrpc_error_handling_and_cli_serve(self):
         bad_req = self.server.handle({"jsonrpc": "2.0", "id": 9, "method": "no_such_method"})
         self.assertEqual(bad_req["error"]["code"], -32601)
@@ -266,6 +327,12 @@ class VerifiedUiSessionAndLabTests(unittest.TestCase):
                          for p in (0, 1, 2) for v in (False, True) for n in (0, 3) for a in (False, True)]
         settle_cases = [{"outcome": o, "is_place": pl, "has_stock": st}
                         for o in (0, 1, 2) for pl in (False, True) for st in (False, True)]
+        scrub_cases = (
+            [{"current": cur, "key_code": k, "pointer_pct": 0, "use_pointer": False}
+             for cur in (0, 3, 50, 98, 100) for k in range(7)]
+            + [{"current": 20, "key_code": 0, "pointer_pct": p, "use_pointer": True}
+               for p in (0, 37, 100, 145)]
+        )
         payload = {
             "calls": [
                 {"name": "ui_begin", "snap": self.code.ui.snapshot,
@@ -274,6 +341,8 @@ class VerifiedUiSessionAndLabTests(unittest.TestCase):
                  "hex": self.code.ui_controls.binary.hex(), "cases": control_cases},
                 {"name": "ui_settle", "snap": self.code.ui.snapshot,
                  "hex": self.code.ui_settle.binary.hex(), "cases": settle_cases},
+                {"name": "ui_scrub", "snap": self.code.ui.snapshot,
+                 "hex": self.code.ui_scrub.binary.hex(), "cases": scrub_cases},
             ]
         }
         proc = subprocess.run(["node", "-e", script], input=json.dumps(payload),

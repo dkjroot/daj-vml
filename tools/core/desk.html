@@ -44,8 +44,9 @@
           <path d="M183 63l12-6m-12 10 9-5" stroke="#19363d"/>
         </g>
       </svg>
-      <canvas id="chart" height="92" width="650" role="img" aria-label="Line amounts with savings"></canvas>
+      <canvas id="chart" height="92" width="650" tabindex="0" role="slider" aria-label="Selected line discount percent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></canvas>
       <div class="row legend"><span>Net amount</span><span>Savings</span><small id="engine"></small></div>
+      <div id="chart-status" role="status" aria-live="polite"></div>
       <dl>
         <div><dt>Subtotal</dt><dd id="gross">—</dd></div>
         <div><dt>Discount</dt><dd id="saved">—</dd></div>
