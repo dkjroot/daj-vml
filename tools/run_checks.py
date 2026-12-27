@@ -79,6 +79,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar3_vir_and_backends"], TOOLS / "core"))
         checks.append(("parallel combinators, workgroup barrier proofs, floats and SIMD",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar4_gpu_and_simd"], TOOLS / "core"))
+        checks.append(("task pipelines, multi-store sagas, migration chains and UI architecture",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar5_concurrency_and_platform"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
