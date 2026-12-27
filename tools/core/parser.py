@@ -117,6 +117,20 @@ class Parser:
             text = self.take().text
         else:
             text = self.typename()
+            if self.domain and text == "Secret" and self.accept("["):
+                inner = self.base().value
+                self.need("]")
+                text = f"Secret[{inner}]"
+            elif self.domain and text == "Guarded" and self.accept("["):
+                inner = self.base().value
+                self.need(",")
+                pol = self.typename()
+                self.need("]")
+                text = f"Guarded[{inner},{pol}]"
+            elif self.domain and text in ("Decision", "DurableDecision") and self.accept("["):
+                pol = self.typename()
+                self.need("]")
+                text = f"{text}[{pol}]"
         if self.accept("!"):
             text += "!" + self.typename()
             if self.domain and text.endswith("!Invalid") and self.accept("["):
@@ -450,6 +464,13 @@ class Parser:
         if self.accept("none"):
             return Node("none", start.at)
         name = self.typename() if TYPE.fullmatch(self.text) else self.name()
+        if (self.domain and name in {"guard", "decide", "decide_durable",
+                                     "release", "release_durable", "release_aggregate"}
+                and self.accept("[")):
+            policy = self.typename()
+            self.need("]")
+            self.need("(")
+            return Node("policy_call", start.at, f"{name}:{policy}", self.comma_list(")", self.expr))
         if (name == "gen" or self.domain and name == "sum") and self.accept("["):
             size = self.expr()
             self.need("]")

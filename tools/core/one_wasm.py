@@ -22,8 +22,8 @@ class Image:
         self.keep_checks = keep_checks
         fn = self.fn
         require(fn, (not fn.loan and grant is None) or
-                (fn.loan and fn.atomic and type_name(fn.loan[1]) == grant),
-                "Wasm loans require a matching transactional grant", "CAPABILITY")
+                (fn.loan and (fn.atomic or fn.loan[1].startswith("&read ")) and type_name(fn.loan[1]) == grant),
+                "Wasm loans require a matching capability grant", "CAPABILITY")
         emitter = Emitter(library, name, keep_checks=keep_checks)
         self.tags = emitter.tags
         self.pre_lowered = emitter.pre_lowered

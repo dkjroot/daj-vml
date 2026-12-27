@@ -55,7 +55,9 @@ def _max_line(node: Node, closing: dict[int, int]) -> int:
 def _format_base(text: str) -> str:
     if "!" in text:
         left, right = text.split("!", 1)
-        return f"{left} ! {right}"
+        return f"{_format_base(left)} ! {right}"
+    if text.startswith("Guarded[") and "," in text:
+        return text.replace(",", ", ", 1)
     return text
 
 
@@ -156,6 +158,10 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
         return f"valid[{val}]({_format_expr(ch[0], single_line=single_line)})"
     if tag == "sim":
         return f"sim[{val}]({_format_expr(ch[0], single_line=single_line)})"
+    if tag == "policy_call":
+        op, pol = val.split(":", 1)
+        args_s = ", ".join(_format_expr(c, single_line=single_line) for c in ch)
+        return f"{op}[{pol}]({args_s})"
     if tag in ("gen", "sum"):
         return f"{tag}[{_format_expr(ch[0], single_line=single_line)}]({_format_expr(ch[1], single_line=single_line)})"
     if tag == "call":

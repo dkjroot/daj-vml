@@ -1,0 +1,5 @@
+fn enqueue_pinned(gate: &read Acl, viewer: u32, doc_id: u32) -> r: DurableDecision[PinnedExport] ! AccessError
+  pre doc_id < 2
+  post r is err(denied) == (not gate.rows[doc_id].active or gate.rows[doc_id].owner != viewer and gate.rows[doc_id].grantee != viewer)
+  post not (r is err(revoked)) and not (r is err(mismatch))
+  post r is ok(d) => d.viewer == viewer and d.doc_id == doc_id and d.version == gate.rows[doc_id].version

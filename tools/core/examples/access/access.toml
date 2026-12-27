@@ -1,0 +1,47 @@
+types = "types.daj"
+
+[policy.ReadDoc]
+capability = "Acl"
+error = "AccessError"
+finish_after_revocation = false
+allow_aggregate = false
+
+[policy.PinnedExport]
+capability = "Acl"
+error = "AccessError"
+finish_after_revocation = true
+allow_aggregate = false
+
+[policy.AuditPolicy]
+capability = "Acl"
+error = "AccessError"
+finish_after_revocation = false
+allow_aggregate = true
+
+[[component]]
+spec = "view_doc.spec.daj"
+body = "view_doc.daj"
+
+[[component]]
+spec = "enqueue_export.spec.daj"
+body = "enqueue_export.daj"
+
+[[component]]
+spec = "finish_export.spec.daj"
+body = "finish_export.daj"
+
+[[component]]
+spec = "enqueue_pinned.spec.daj"
+body = "enqueue_pinned.daj"
+
+[[component]]
+spec = "finish_pinned.spec.daj"
+body = "finish_pinned.daj"
+
+[[component]]
+spec = "auditor_count.spec.daj"
+body = "auditor_count.daj"
+
+[[component]]
+spec = "passthrough_secret.spec.daj"
+body = "passthrough_secret.daj"

@@ -1,0 +1,6 @@
+fn finish_export(gate: &read Acl, viewer: u32, doc_id: u32, doc: ProtectedDoc, dec: Decision[ReadDoc]) -> r: u32 ! AccessError
+  pre doc_id < 2 and doc.id == doc_id
+  post r is err(mismatch) == (dec.viewer != viewer or dec.doc_id != doc_id)
+  post not (r is err(mismatch)) => (r is err(revoked) == (not gate.rows[doc_id].active or gate.rows[doc_id].owner != viewer and gate.rows[doc_id].grantee != viewer))
+  post not (r is err(denied))
+  post r is ok(v) => v == inspect(doc.body)

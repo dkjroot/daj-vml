@@ -118,6 +118,11 @@ def main(argv=None):
     storage = sub.add_parser("persist", help="prove a versioned mapping and inspect generated SQLite access")
     storage.add_argument("path", type=Path)
     storage.add_argument("--catalogue", type=Path, required=True)
+    guard_cmd = sub.add_parser("guard", help="verify guarded-data policies, once decisions and revocation rules")
+    guard_cmd.add_argument("path", type=Path)
+    guard_cmd.add_argument("--run", metavar="NAME")
+    guard_cmd.add_argument("--inputs", type=Path)
+    guard_cmd.add_argument("--wasm", action="store_true")
     mixed = sub.add_parser("one-wasm", help="compile a verified One Core entry with a bounded arena")
     mixed.add_argument("path", type=Path)
     mixed.add_argument("name")
@@ -245,6 +250,9 @@ def main(argv=None):
             return command(args)
         if args.command == "persist":
             from persistence import command
+            return command(args)
+        if args.command == "guard":
+            from guarded import command
             return command(args)
         if args.command == "one-wasm":
             from one_wasm import command

@@ -45,6 +45,18 @@ def _render_type(text: str, types: dict | None = None) -> str:
             variants = ", ".join(types[err_t].errors)
             return f"checked result {_format_base(text)} (ok: {ok_t}; err variants: {variants})"
         return f"checked result {_format_base(text)} (ok: {ok_t}; err: {err_t})"
+    if text.startswith("Secret[") and text.endswith("]"):
+        inner = text[7:-1]
+        return f"Secret[{inner}] (confidential {inner}; never releasable or branch-observable)"
+    if text.startswith("Guarded[") and text.endswith("]"):
+        inner, pol = text[8:-1].split(",", 1)
+        return f"Guarded[{inner}, {pol}] ({inner} protected by access policy {pol})"
+    if text.startswith("Decision[") and text.endswith("]"):
+        pol = text[9:-1]
+        return f"single-use (once) release decision Decision[{pol}]"
+    if text.startswith("DurableDecision[") and text.endswith("]"):
+        pol = text[16:-1]
+        return f"version-pinned single-use (once) decision DurableDecision[{pol}]"
     if text.startswith("?"):
         return f"optional {text[1:]} ({text}: some(value) or none)"
     if text.startswith("["):

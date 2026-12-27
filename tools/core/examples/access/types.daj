@@ -1,0 +1,9 @@
+type AccessError = denied | revoked | mismatch
+type AclRow = {owner: u32, grantee: u32, active: bool, version: u32, auditor: u32, auditor_enabled: bool} valid true
+cap Acl model rows: [2]AclRow
+type LogRow = {last_code: u32} valid true
+cap AuditSink model rows: [1]LogRow
+type ProtectedDoc = {id: u32, version: u32, body: Guarded[u32, ReadDoc]} valid id < 2
+type PinnedDoc = {id: u32, version: u32, body: Guarded[u32, PinnedExport]} valid id < 2
+type AuditDoc = {id: u32, body: Guarded[u32, AuditPolicy]} valid id < 2
+type VaultEntry = {account: u32, key: Secret[u64]} valid true

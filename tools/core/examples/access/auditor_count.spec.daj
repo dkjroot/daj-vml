@@ -1,0 +1,4 @@
+fn auditor_count(gate: &read Acl, viewer: u32, d0: AuditDoc, d1: AuditDoc, threshold: u32) -> r: u32 ! AccessError
+  post r is err(denied) == (not gate.rows[0].auditor_enabled or gate.rows[0].auditor != viewer)
+  post not (r is err(revoked)) and not (r is err(mismatch))
+  post r is ok(c) => c <= 2

@@ -1,0 +1,4 @@
+fn finish_pinned(viewer: u32, doc: PinnedDoc, dec: DurableDecision[PinnedExport]) -> r: u32 ! AccessError
+  post r is err(mismatch) == (dec.viewer != viewer or dec.doc_id != doc.id or dec.version != doc.version)
+  post not (r is err(denied)) and not (r is err(revoked))
+  post r is ok(v) => v == inspect(doc.body)

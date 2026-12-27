@@ -1,0 +1,10 @@
+fn view_doc(gate: &read Acl, viewer: u32, doc_id: u32, doc: ProtectedDoc) -> r: u32 ! AccessError
+  pre doc_id < 2 and doc.id == doc_id
+  post r is err(denied) == (not gate.rows[doc_id].active or gate.rows[doc_id].owner != viewer and gate.rows[doc_id].grantee != viewer)
+  post not (r is err(revoked)) and not (r is err(mismatch))
+  post r is ok(v) => v == inspect(doc.body)
+{
+  let dec = try decide[ReadDoc](&read gate, viewer, doc_id);
+  let body = try release[ReadDoc](&read gate, viewer, doc_id, doc.body, dec);
+  ok(body)
+}
