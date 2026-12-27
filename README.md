@@ -1,4 +1,4 @@
-# daj-vml
+# DAJ Verified Meta-Language
 A programming language designed from the ground up for use by LLM and faultless execution
 
 DAJ uses Rust-style syntax. You can run [binary search](tools/core/examples/search.daj),
