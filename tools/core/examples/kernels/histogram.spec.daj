@@ -1,0 +1,3 @@
+kernel histogram[n](xs: [n]u8) -> h: [256]u32
+  each i in 0..n
+  post all b < 256: h[b] == count(xs, b)

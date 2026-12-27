@@ -88,6 +88,17 @@ def main(argv=None):
     kernel.add_argument("--gpu", action="store_true", help="require a hardware WebGPU dispatch for nonempty inputs")
     kernel.add_argument("--out", type=Path, help="fresh file for inspecting generated WGSL")
     kernel.add_argument("--timeout-ms", type=int, default=15000)
+    hist_cmd = sub.add_parser("histogram", help="verify an atomic_add histogram kernel across Core, Wasm and WebGPU")
+    hist_cmd.add_argument("path", type=Path)
+    hist_cmd.add_argument("--against", type=Path, required=True)
+    hist_cmd.add_argument("--inputs", type=Path)
+    hist_cmd.add_argument("--gpu", action="store_true")
+    hist_cmd.add_argument("--timeout-ms", type=int, default=10000)
+    grammar_cmd = sub.add_parser("grammar", help="emit and validate the Rust-style v0 DAJ GBNF grammar")
+    grammar_cmd.add_argument("--out", type=Path, help="fresh destination for the .gbnf file")
+    corpus_cmd = sub.add_parser("corpus", help="generate a Core-deduplicated verified training and repair corpus")
+    corpus_cmd.add_argument("--out", type=Path, help="fresh destination for the .jsonl corpus")
+    corpus_cmd.add_argument("--no-repairs", action="store_true")
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -232,6 +243,15 @@ def main(argv=None):
             return command(args)
         if args.command == "kernel":
             from gpu import command
+            return command(args)
+        if args.command == "histogram":
+            from histogram import command
+            return command(args)
+        if args.command == "grammar":
+            from grammar import command
+            return command(args)
+        if args.command == "corpus":
+            from corpus import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command

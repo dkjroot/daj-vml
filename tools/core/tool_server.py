@@ -13,6 +13,7 @@ from explain import explain_catalogue_entry, explain_source, load_pure_library, 
 from fmt import detect_kind, format_source
 from parser import parse
 from persistence import compile_storage
+from spec_logic import Inconclusive
 from tree import At, Diagnostic
 from unified import discover, index, upgrade
 
@@ -300,6 +301,8 @@ class ToolServer:
                             report=checked.image.report())
             except Diagnostic as exc:
                 return dict(status="rejected", kind="kernel", issue=diagnostic_dict(exc))
+            except Inconclusive as exc:
+                return dict(status="inconclusive", kind="kernel", reason=str(exc))
 
         cat_arg = args.get("catalogue")
         replace_name = args.get("replace")
@@ -318,6 +321,9 @@ class ToolServer:
             except Diagnostic as exc:
                 return dict(status="rejected", profile="catalogue_replace", name=replace_name,
                             issue=diagnostic_dict(exc))
+            except Inconclusive as exc:
+                return dict(status="inconclusive", profile="catalogue_replace", name=replace_name,
+                            reason=str(exc))
 
         cat = self._load_catalogue(cat_arg, args.get("library")) if (cat_arg or self.default_catalogue) else None
         if cat is not None:
@@ -346,6 +352,8 @@ class ToolServer:
                 # Fall through to pure verification only if source uses pure-only constructs outside domain syntax.
                 if cat_arg is not None or exc.code not in {"UNSUPPORTED", "SYNTAX"}:
                     return dict(status="rejected", profile="one_core", issue=diagnostic_dict(exc))
+            except Inconclusive as exc:
+                return dict(status="inconclusive", profile="one_core", reason=str(exc))
 
         from impl_verify import verify as verify_pure
         from library import declaration
