@@ -124,6 +124,8 @@ def main(argv=None):
     mixed.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
     mixed.add_argument("--out", type=Path)
     mixed.add_argument("--inputs", type=Path)
+    mixed.add_argument("--keep-checks", action="store_true",
+                       help="retain proven internal helper preconditions and nominal construction checks")
     domain.add_argument("--previous", type=Path, action="append", default=[],
                         help="check prior One Core manifests, oldest first")
     mode.add_argument("--index", action="store_true", help="list local interfaces without bodies")
@@ -158,6 +160,9 @@ def main(argv=None):
             sizes = p.add_mutually_exclusive_group()
             sizes.add_argument("--length", type=int, choices=range(9), help="one exact size")
             sizes.add_argument("--through", type=int, choices=range(9), help="sizes 0 to N (default 3 for arrays)")
+            p.add_argument("--catalogue", type=Path, help="resolve nominal types against a One Core catalogue")
+            p.add_argument("--library", type=Path, help="link a verified pure .dajlib or .toml library")
+            p.add_argument("--rlimit", type=int, default=0, help="optional deterministic Z3 rlimit budget")
             p.add_argument("--timeout-ms", type=int, default=15000)
             p.add_argument("--json", action="store_true")
         if command == "prove":
@@ -261,6 +266,36 @@ def main(argv=None):
                 same = left == right
                 print("Identical syntax trees." if same else "Different syntax trees.")
             return int(not same)
+        if args.command == "review":
+            if not 1 <= args.timeout_ms <= 120000:
+                raise Diagnostic("LIMIT", Diagnostic("LIMIT", parse("fn x() -> r: u32\n  post true").at, "").at,
+                                 "timeout must be 1 to 120000 ms")
+            from spec_report import render
+            raw_text = source(args.path)
+            report = None
+            if args.style == "original" or (not args.catalogue and not args.rlimit):
+                try:
+                    mod = parse(raw_text, args.style)
+                    from lower_contract import lower
+                    from spec_verify import review
+                    decl = lower(mod)
+                    if (args.length is not None or args.through is not None) and not decl.size:
+                        raise Diagnostic("DOMAIN", decl.at, "scalar declarations take no length")
+                    report = review(decl, length=args.length, through=args.through,
+                                    timeout_ms=args.timeout_ms)
+                except Diagnostic as exc:
+                    if args.style == "original" or exc.code == "DOMAIN":
+                        raise
+            if report is None:
+                from domain_library import Catalogue
+                from domain_review import review_source
+                from explain import load_pure_library
+                pure = load_pure_library(args.library) if args.library else None
+                cat = Catalogue.load(args.catalogue, pure=pure) if args.catalogue else None
+                report = review_source(raw_text, catalogue=cat, length=args.length,
+                                       through=args.through, timeout_ms=args.timeout_ms, rlimit=args.rlimit)
+            print(json.dumps(report, indent=2) if args.json else render(report))
+            return {"consistent": 0, "invalid": 1, "empty": 1, "open": 2}[report["status"]]
         module = parse(source(args.path), args.style)
         if args.command == "parse":
             print(json.dumps(module.data(), indent=2))

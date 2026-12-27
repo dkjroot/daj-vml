@@ -96,12 +96,15 @@ def unsupported(node, detail):
 
 
 class Emitter:
-    def __init__(self, lib, name):
+    def __init__(self, lib, name, *, keep_checks=False):
         self.lib = lib
         self.name = name
+        self.keep_checks = keep_checks
         self.names = []
         self.labels = 0
         self.pre_lowered = True
+        self.omitted_preconditions = {}
+        self.omitted_constructions = {}
         self.tags = ["", "invalid"] + sorted({v for t in lib.types.values() for v in t.errors} - {"invalid"})
 
         def visit(k):
@@ -193,6 +196,19 @@ class Emitter:
                         raise
                     self.count = saved
                     self.pre_lowered = False
+        elif fn.pre:
+            if self.keep_checks:
+                saved = self.count
+                try:
+                    checks = [f"{self.expr(pre, env, rule=True)} i64.eqz if i32.const 1 call $fail end"
+                              for pre in fn.pre]
+                    prolog.extend(checks)
+                except Diagnostic as fault:
+                    if fault.code != "UNSUPPORTED":
+                        raise
+                    self.count = saved
+            else:
+                self.omitted_preconditions[fn.name] = len(fn.pre)
         body = self.block_code(fn.body, env)
         temps = " ".join(f"(local $t{i} i64)" for i in range(self.count))
         export = '(export "run")' if root else ""
@@ -425,8 +441,22 @@ class Emitter:
             return f"{read(0)} i32.wrap_i64 if{sig}\n{yes}\nelse\n{no}\nend{tail}"
         if op == "construct":
             t = self.lib.types[v]
+            nontrivial = t.rule is not None and not (t.rule.op == "bool" and t.rule.value == "true")
             if t.base:
                 if "!" not in e.kind:
+                    if nontrivial:
+                        if self.keep_checks:
+                            slot = self.temp()
+                            saved = self.count
+                            try:
+                                predicate = self.expr(t.rule, {"it": f"local.get {slot}"}, True)
+                                return f"{read(0)} local.tee {slot} {predicate} i64.eqz if i32.const 1 call $fail end local.get {slot}"
+                            except Diagnostic as fault:
+                                if fault.code != "UNSUPPORTED":
+                                    raise
+                                self.count = saved
+                        else:
+                            self.omitted_constructions[self.fn.name] = self.omitted_constructions.get(self.fn.name, 0) + 1
                     return read(0)
                 slot = self.temp()
                 predicate = self.expr(t.rule, {"it": f"local.get {slot}"}, True)
@@ -446,6 +476,20 @@ class Emitter:
                             for i, k in enumerate(shape)}
                 predicate = self.expr(t.rule, rule_env, True)
                 code.append(f"{predicate} i64.eqz global.set $error")
+            elif nontrivial:
+                if self.keep_checks:
+                    saved = self.count
+                    try:
+                        rule_env = {k: address(f"local.get {slot}", f"i64.const {i}") + " i64.load"
+                                    for i, k in enumerate(shape)}
+                        predicate = self.expr(t.rule, rule_env, True)
+                        code.append(f"{predicate} i64.eqz if i32.const 1 call $fail end")
+                    except Diagnostic as fault:
+                        if fault.code != "UNSUPPORTED":
+                            raise
+                        self.count = saved
+                else:
+                    self.omitted_constructions[self.fn.name] = self.omitted_constructions.get(self.fn.name, 0) + 1
             return " ".join(code + [f"local.get {slot}"])
         if op == "ok":
             return f"{read(0)} i32.const 0 global.set $error"

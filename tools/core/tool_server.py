@@ -66,13 +66,16 @@ TOOLS = [
     },
     {
         "name": "daj_review",
-        "description": "Check a pure DAJ declaration for vacuity, contradictions, undefined clauses, and unintended freedoms before writing code.",
+        "description": "Check a pure or One Core DAJ declaration for vacuity, contradictions, undefined clauses, dead error variants, and unintended freedoms before writing code.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "source": {"type": "string", "description": "DAJ function declaration."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
                 "length": {"type": "integer", "minimum": 0, "maximum": 8},
                 "through": {"type": "integer", "minimum": 0, "maximum": 8},
+                "rlimit": {"type": "integer", "minimum": 0, "default": 0},
                 "timeout_ms": {"type": "integer", "default": 5000},
             },
             "required": ["source"],
@@ -214,15 +217,26 @@ class ToolServer:
             return dict(english=render_english(explanation), explanation=explanation)
 
         if name == "daj_review":
-            from lower_contract import lower as lower_contract
             from spec_report import render as render_review
-            from spec_verify import review as run_review
             timeout_ms = int(args.get("timeout_ms", 5000))
+            rlimit = int(args.get("rlimit", 0))
             if not 1 <= timeout_ms <= 120000:
                 raise Diagnostic("LIMIT", At(1, 1), "timeout must be 1 to 120000 ms")
-            contract = lower_contract(parse(args["source"]))
-            report = run_review(contract, length=args.get("length"), through=args.get("through"),
-                                timeout_ms=timeout_ms)
+            report = None
+            if not args.get("catalogue") and not rlimit:
+                try:
+                    from lower_contract import lower as lower_contract
+                    from spec_verify import review as run_review
+                    contract = lower_contract(parse(args["source"]))
+                    report = run_review(contract, length=args.get("length"), through=args.get("through"),
+                                        timeout_ms=timeout_ms)
+                except Diagnostic:
+                    report = None
+            if report is None:
+                from domain_review import review_source
+                cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+                report = review_source(args["source"], catalogue=cat, length=args.get("length"),
+                                       through=args.get("through"), timeout_ms=timeout_ms, rlimit=rlimit)
             return dict(status=report["status"], summary=render_review(report), report=report)
 
         if name == "daj_index":

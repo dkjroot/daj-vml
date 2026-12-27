@@ -7,7 +7,12 @@ def display(value):
     if value is None:
         return "none"
     if isinstance(value, dict):
-        return f"some({value['some']})"
+        if list(value) == ["some"]:
+            return f"some({display(value['some'])})"
+        if list(value) == ["ok"]:
+            return f"ok({display(value['ok'])})"
+        if list(value) == ["err"]:
+            return f"err({value['err']})"
     return json.dumps(value)
 
 

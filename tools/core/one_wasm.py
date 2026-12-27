@@ -16,23 +16,39 @@ from tree import Diagnostic
 
 
 class Image:
-    def __init__(self, library, name, *, grant=None):
+    def __init__(self, library, name, *, grant=None, keep_checks=False):
         self.library = library
         self.fn = library.functions[name]
+        self.keep_checks = keep_checks
         fn = self.fn
         require(fn, (not fn.loan and grant is None) or
                 (fn.loan and fn.atomic and type_name(fn.loan[1]) == grant),
                 "Wasm loans require a matching transactional grant", "CAPABILITY")
-        emitter = Emitter(library, name)
+        emitter = Emitter(library, name, keep_checks=keep_checks)
         self.tags = emitter.tags
         self.pre_lowered = emitter.pre_lowered
+        self.linked = tuple(emitter.names)
         self.binary = bytes(wasmtime.wat2wasm(emitter.module()))
+        self.omitted_preconditions = dict(emitter.omitted_preconditions)
+        self.omitted_constructions = dict(emitter.omitted_constructions)
         self.digest = sha256(self.binary).hexdigest()
         config = wasmtime.Config()
         config.consume_fuel = True
         self.engine = wasmtime.Engine(config)
         self.module = wasmtime.Module(self.engine, self.binary)
         require(self.fn, not self.module.imports, "unexpected host import", "WASM")
+
+    def report(self):
+        return dict(
+            name=self.fn.name,
+            sha256=self.digest,
+            bytes=len(self.binary),
+            linked=list(self.linked),
+            tags=self.tags,
+            keep_checks=self.keep_checks,
+            omitted_preconditions=self.omitted_preconditions,
+            omitted_constructions=self.omitted_constructions,
+        )
 
     def invoke(self, inputs):
         fn = self.fn
@@ -150,8 +166,8 @@ def command(args):
     from library_io import load
     pure = load(args.library) if getattr(args, "library", None) else None
     lib = Catalogue.load(args.path, pure=pure)
-    image = Image(lib, args.name)
-    report = dict(sha256=image.digest, tags=image.tags, bytes=len(image.binary))
+    image = Image(lib, args.name, keep_checks=getattr(args, "keep_checks", False))
+    report = image.report()
     if args.inputs:
         data = json.loads(read(args.inputs), object_pairs_hook=distinct)
         report["result"] = image.run(data)

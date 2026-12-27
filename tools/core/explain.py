@@ -296,13 +296,28 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
         )
     if with_review and node.tag == "fn":
         try:
+            if catalogue is not None:
+                raise Diagnostic("UNSUPPORTED", node.at, "use domain review")
             from lower_contract import lower as lower_contract
             from spec_verify import review as run_review
             header = Node("fn", node.at, node.value, tuple(parts))
             mod = Node("module", node.at, "", (header,))
             report["review"] = run_review(lower_contract(mod), timeout_ms=timeout_ms)
-        except (Diagnostic, ModuleNotFoundError):
-            report["review"] = dict(status="skipped", reason="outside pure contract-review profile")
+        except Diagnostic:
+            try:
+                from domain_review import review_domain
+                from testing import _base_types
+                types = _base_types(catalogue)
+                header_node = Node("fn", node.at, node.value, tuple(parts))
+                from core_check import validate
+                from domain_core import Checker
+                header_fn = Checker(types, {}).function(header_node)
+                validate(header_fn, types, {}, declaration=True)
+                report["review"] = review_domain(header_fn, types, timeout_ms=timeout_ms)
+            except (Diagnostic, ModuleNotFoundError):
+                report["review"] = dict(status="skipped", reason="outside review profile")
+        except ModuleNotFoundError:
+            report["review"] = dict(status="skipped", reason="z3 not installed")
     return report
 
 

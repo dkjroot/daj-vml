@@ -72,11 +72,11 @@ def uses_contains(fn):
 
 
 class Proof:
-    def __init__(self, types, timeout_ms):
+    def __init__(self, types, timeout_ms, *, rlimit=0):
         self.types = types
         self.tags = {k: i+1 for i, k in enumerate(sorted(
             {"invalid"} | {key for t in types.values() for key in t.errors}))}
-        self.budget = Budget(timeout_ms)
+        self.budget = Budget(timeout_ms, rlimit=rlimit)
         self.path = z3.BoolVal(True)
         self.inputs = {}
         self.imports = {}

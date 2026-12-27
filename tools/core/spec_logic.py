@@ -14,9 +14,12 @@ class Inconclusive(Exception):
 
 
 class Budget:
-    def __init__(self, timeout_ms):
+    def __init__(self, timeout_ms, *, rlimit=0):
         self.deadline = time.monotonic() + timeout_ms / 1000
+        self.rlimit = int(rlimit or 0)
         self.steps = 0
+        self.queries = 0
+        self.rlimit_spent = 0
 
     def remaining(self):
         ms = int(1000 * (self.deadline - time.monotonic()))
@@ -27,8 +30,19 @@ class Budget:
     def query(self, *conditions):
         solver = z3.Solver()
         solver.set(timeout=self.remaining())
+        if self.rlimit > 0:
+            rem = self.rlimit - self.rlimit_spent
+            if rem <= 0:
+                raise Inconclusive("deterministic solver rlimit exhausted")
+            solver.set(rlimit=rem)
         solver.add(*conditions)
         result = solver.check()
+        self.queries += 1
+        stats = solver.statistics()
+        if "rlimit count" in stats.keys():
+            self.rlimit_spent += int(stats.get_key_value("rlimit count"))
+        if self.rlimit > 0 and self.rlimit_spent > self.rlimit and result == z3.unknown:
+            raise Inconclusive("deterministic solver rlimit exhausted")
         if result == z3.unknown:
             raise Inconclusive("solver could not decide: " + solver.reason_unknown())
         return solver.model() if result == z3.sat else None
