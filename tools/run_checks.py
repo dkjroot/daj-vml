@@ -73,6 +73,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_gpu_and_corpus"], TOOLS / "core"))
         checks.append(("planes, builtins, canonical lint, views and AST edits",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar1_frontend"], TOOLS / "core"))
+        checks.append(("payload ADTs, opaque types, templates, arenas and lemmas",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar2_types_and_proofs"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
