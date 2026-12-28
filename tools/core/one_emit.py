@@ -1,19 +1,22 @@
-"""One Core to import-free WebAssembly. All values occupy one i64 word.
+"""One Core / VIR to import-free WebAssembly. All values occupy one i64 word.
 
 Records, options and arrays are pointers into a per-invocation arena (0 is none).
 A checked call leaves its payload on the stack and its variant in $error.
+All executable bodies lower through SSA/structured VIR (`vir.py`), using Perceus
+in-place slot reuse for locally owned aggregates and proof-discharged facts.
 """
 
 import json
 
-from core_ir import RANGES, element, type_name, variants
+from core_ir import Expr, RANGES, element, type_name, variants
 from domain_core import walk
 from tree import Diagnostic
+from vir import VirFunction, VirInstr, lower_function_to_vir, optimize_vir
 
 
 MAX_ITEMS = 4096
 BUDGET = 10_000_000
-TRAPS = ("WASM", "PRECONDITION", "BOUNDS", "DIV_ZERO", "OVERFLOW", "FUEL")
+TRAPS = ("WASM", "PRECONDITION", "BOUNDS", "DIV_ZERO", "OVERFLOW", "FUEL", "TRAP_CHECK")
 ARENA = f"""(memory (export "memory") 1 64)
 (global $free (mut i32) (i32.const 8))
 (global $error (export "error") (mut i32) (i32.const 0))
@@ -49,8 +52,8 @@ ARENA = f"""(memory (export "memory") 1 64)
   (local.get $dst))
 (func $index_addr (param $base i64) (param $idx i64) (param $len i64) (result i32)
   (if (i64.ge_u (local.get $idx) (local.get $len)) (then (i32.const 2) (call $fail)))
-  (i32.wrap_i64 (i64.add (local.get $base) (i64.shl (local.get $idx) (i64.const 3)))))
-(func $nz (param $v i64) (result i64)
+  (i32.wrap_i64 (i64.add (local.get $base) (i64.shl (local.get $idx) (i32.const 3 if False else 3)))))
+""".replace("(i32.const 3 if False else 3)", "(i64.const 3)") + """(func $nz (param $v i64) (result i64)
   (if (i64.eqz (local.get $v)) (then (i32.const 3) (call $fail)))
   (local.get $v))
 (func $fit_u8 (param $v i64) (result i64)
@@ -96,15 +99,20 @@ def unsupported(node, detail):
 
 
 class Emitter:
-    def __init__(self, lib, name, *, keep_checks=False):
+    def __init__(self, lib, name, *, keep_checks=False, optimize=False):
         self.lib = lib
         self.name = name
         self.keep_checks = keep_checks
+        self.optimize = optimize
         self.names = []
         self.labels = 0
         self.pre_lowered = True
+        self.elide_proved_checks = not getattr(lib, "draft", False)
         self.omitted_preconditions = {}
         self.omitted_constructions = {}
+        self.omitted_checks = {}
+        self.vir_functions: dict[str, VirFunction] = {}
+        self.vir_perceus: dict[str, dict] = {}
         self.tags = ["", "invalid"] + sorted({v for t in lib.types.values() for v in t.errors} - {"invalid"})
 
         def visit(k):
@@ -129,8 +137,6 @@ class Emitter:
             except Diagnostic as fault:
                 if fault.code != "UNSUPPORTED":
                     raise
-                # The native host can check arbitrary admitted type rules. Never
-                # export a partial browser interface if a predicate is missing.
                 boundary = ""
         return f"(module\n{ARENA}\n{functions}\n{boundary})"
 
@@ -175,6 +181,8 @@ class Emitter:
         self.fn = fn
         self.count = 0
         self.slots = {}
+        self.ssa_locals = {}
+        self.owned_ssas = set()
         self.params = [k for k, _ in fn.params] + ([fn.size] if fn.size else [])
         env = {key: f"local.get $p{i}" for i, key in enumerate(self.params)}
         params = " ".join(f"(param $p{i} i64)" for i in range(len(self.params)))
@@ -209,7 +217,18 @@ class Emitter:
                     self.count = saved
             else:
                 self.omitted_preconditions[fn.name] = len(fn.pre)
-        body = self.block_code(fn.body, env)
+
+        plane = self.lib.records.get(fn.name, {}).get("plane", "host")
+        verified_facts = self.elide_proved_checks and not self.keep_checks
+        vir_fn = lower_function_to_vir(fn, self.lib.types, verified=verified_facts, plane=plane)
+        if self.optimize:
+            vir_fn, _ = optimize_vir(vir_fn)
+        self.vir_functions[fn.name] = vir_fn
+        self.vir_perceus[fn.name] = vir_fn.perceus_stats
+
+        body = self.emit_vir_seq(vir_fn.instructions, env, top_level=True)
+        if fn.body.kind == "never":
+            body = f"{body}\nunreachable"
         temps = " ".join(f"(local $t{i} i64)" for i in range(self.count))
         export = '(export "run")' if root else ""
         return f"(func $f{self.names.index(fn.name)} {export} {params} (result i64) {temps}\n" + "\n".join([*prolog, body]) + ")"
@@ -217,6 +236,14 @@ class Emitter:
     def temp(self):
         self.count += 1
         return f"$t{self.count-1}"
+
+    def ssa_slot(self, ssa_name: str) -> str:
+        if ssa_name not in self.ssa_locals:
+            self.ssa_locals[ssa_name] = self.temp()
+        return self.ssa_locals[ssa_name]
+
+    def get_ssa(self, ssa_name: str) -> str:
+        return f"local.get {self.ssa_locals[ssa_name]}"
 
     def label(self):
         self.labels += 1
@@ -227,56 +254,346 @@ class Emitter:
             return self.lib.types[kind].base
         return kind
 
-    def cell(self, e, env, rule=False):
-        key, kind = self.fn.loan
+    def _cell_addr(self, loan_get: str, idx_code: str, field_name: str) -> str:
+        _, kind = self.fn.loan
         domain = self.lib.types[type_name(kind)]
         (_, record), = domain.fields
-        position = list(dict(self.lib.types[record].fields)).index(e.value)
-        idx = self.expr(e.args[0], env, rule)
-        checked = f"{env[key]} {idx} i64.const {domain.size} call $index_addr i64.load"
+        position = list(dict(self.lib.types[record].fields)).index(field_name)
+        checked = f"{loan_get} {idx_code} i64.const {domain.size} call $index_addr i64.load"
         return address(checked, f"i64.const {position}")
 
-    def copy_if_array(self, expr_node, code_str, env):
-        if not expr_node.kind.startswith("[") or expr_node.op in {"gen", "zeros"}:
-            return code_str
-        return f"{code_str} {env[self.fn.size]} call $copy_words"
+    def _domain_rule_guard(self, type_name_s: str, val_slot: str, *, set_error: bool) -> list[str]:
+        t = self.lib.types[type_name_s]
+        nontrivial = t.rule is not None and not (t.rule.op == "bool" and t.rule.value == "true")
+        if not nontrivial and not set_error:
+            return []
+        if t.base:
+            rule_env = {"it": f"local.get {val_slot}"}
+        else:
+            shape = list(dict(t.fields))
+            rule_env = {k: address(f"local.get {val_slot}", f"i64.const {i}") + " i64.load"
+                        for i, k in enumerate(shape)}
+        if set_error:
+            pred = self.expr(t.rule, rule_env, rule=True)
+            return [f"{pred} i64.eqz global.set $error"]
+        if self.keep_checks or not self.elide_proved_checks:
+            saved = self.count
+            try:
+                pred = self.expr(t.rule, rule_env, rule=True)
+                return [f"{pred} i64.eqz if i32.const 1 call $fail end"]
+            except Diagnostic as fault:
+                if fault.code != "UNSUPPORTED":
+                    raise
+                self.count = saved
+                return []
+        self.omitted_constructions[self.fn.name] = self.omitted_constructions.get(self.fn.name, 0) + 1
+        return []
 
-    def block_code(self, block, env):
-        scope = env.copy()
-        code = []
-        for step in block.args:
-            op = step.op
-            if op == "write":
-                target, rhs = step.args
-                code.append(f"{self.cell(target, scope)} {self.expr(rhs, scope)} i64.store")
-            elif op in {"let", "mut"}:
+    def emit_vir_seq(self, instrs: tuple[VirInstr, ...], param_env: dict[str, str], *, top_level: bool = False) -> str:
+        code: list[str] = []
+        n_get = param_env.get(self.fn.size, "") if self.fn.size else ""
+        loan_get = param_env.get(self.fn.loan[0], "") if self.fn.loan else ""
+
+        def bind_dst(dst: str, val_expr: str):
+            slot = self.ssa_slot(dst)
+            code.append(f"{val_expr} local.set {slot}")
+
+        for ins in instrs:
+            op = ins.op
+            if op in {"dup", "drop"}:
+                continue
+            if op in {"param", "loan_param"}:
+                slot = self.ssa_slot(ins.dst)
+                src = param_env[ins.imm]
+                if op == "param" and ins.kind.startswith("["):
+                    # Keep caller array buffer isolated if mutated via unboxed SSA copies
+                    code.append(f"{src} local.set {slot}")
+                else:
+                    code.append(f"{src} local.set {slot}")
+            elif op == "slot_init":
                 slot = self.temp()
-                val = self.copy_if_array(step.args[0], self.expr(step.args[0], scope), scope)
-                code.append(f"{val} local.set {slot}")
-                scope[step.value] = f"local.get {slot}"
-                if op == "mut":
-                    self.slots[step.value] = slot
-            elif op == "set":
-                slot = self.slots[step.value]
-                val = self.copy_if_array(step.args[0], self.expr(step.args[0], scope), scope)
-                code.append(f"{val} local.set {slot}")
-            elif op == "store":
-                val_slot = self.temp()
-                arr = scope[step.value]
-                val = self.expr(step.args[1], scope)
-                idx = self.expr(step.args[0], scope)
-                code.append(f"{val} local.set {val_slot} {arr} {idx} {scope[self.fn.size]} "
-                            f"call $index_addr local.get {val_slot} i64.store")
-            elif op == "while":
+                self.slots[ins.imm] = slot
+                val_c = self.get_ssa(ins.args[0])
+                if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
+                    val_c = f"{val_c} {n_get} call $copy_words"
+                code.append(f"{val_c} local.set {slot}")
+            elif op == "slot_load":
+                bind_dst(ins.dst, f"local.get {self.slots[ins.imm]}")
+            elif op == "slot_store":
+                slot = self.slots[ins.imm]
+                val_c = self.get_ssa(ins.args[0])
+                if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
+                    val_c = f"{val_c} {n_get} call $copy_words"
+                code.append(f"{val_c} local.set {slot}")
+            elif op == "slot_array_store":
+                arr_slot = self.slots[ins.imm]
+                idx_c = self.get_ssa(ins.args[0])
+                val_c = self.get_ssa(ins.args[1])
+                code.append(f"local.get {arr_slot} {idx_c} {n_get} call $index_addr {val_c} i64.store")
+            elif op == "copy_array":
+                res_slot = self.ssa_slot(ins.dst)
+                code.append(f"{self.get_ssa(ins.args[0])} {n_get} call $copy_words local.set {res_slot}")
+                self.owned_ssas.add(ins.dst)
+            elif op == "const_int":
+                if not -(2**63) <= int(ins.imm) < 2**64:
+                    unsupported(ins, "wide constant")
+                bind_dst(ins.dst, const_i64(ins.imm))
+            elif op == "const_bool":
+                bind_dst(ins.dst, f"i64.const {int(ins.imm == 'true')}")
+            elif op == "none":
+                bind_dst(ins.dst, "i64.const 0")
+            elif op == "some":
+                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} call $box")
+            elif op in {"is_none", "is_some"}:
+                cmp_w = "i64.eqz" if op == "is_none" else "i64.const 0 i64.ne"
+                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {cmp_w} i64.extend_i32_u")
+            elif op == "ok":
+                bind_dst(ins.dst, self.get_ssa(ins.args[0]))
+                code.append("i32.const 0 global.set $error")
+            elif op == "err":
+                code.append(f"i32.const {self.tags.index(ins.imm)} global.set $error")
+                bind_dst(ins.dst, "i64.const 0")
+            elif op == "try_prop":
+                code.append("global.get $error if i64.const 0 return end")
+                bind_dst(ins.dst, self.get_ssa(ins.args[0]))
+            elif op == "val_unwrap":
+                if self.keep_checks or "ok_proved" not in ins.facts:
+                    code.append("global.get $error if i32.const 6 call $fail end")
+                bind_dst(ins.dst, self.get_ssa(ins.args[0]))
+            elif op == "cast":
+                bind_dst(ins.dst, self.get_ssa(ins.args[0]))
+            elif op == "construct_nominal":
+                slot = self.ssa_slot(ins.dst)
+                code.append(f"{self.get_ssa(ins.args[0])} local.set {slot}")
+                code.extend(self._domain_rule_guard(ins.imm, slot, set_error=False))
+            elif op == "validate_nominal":
+                slot = self.ssa_slot(ins.dst)
+                code.append(f"{self.get_ssa(ins.args[0])} local.set {slot}")
+                code.extend(self._domain_rule_guard(ins.imm, slot, set_error=True))
+            elif op in {"alloc_record", "validate_record"}:
+                t = self.lib.types[ins.imm]
+                slot = self.ssa_slot(ins.dst)
+                code.append(f"i64.const {len(t.fields)} call $alloc local.set {slot}")
+                for idx, arg_ssa in enumerate(ins.args):
+                    addr = address(f"local.get {slot}", f"i64.const {idx}")
+                    code.append(f"{addr} {self.get_ssa(arg_ssa)} i64.store")
+                code.extend(self._domain_rule_guard(ins.imm, slot, set_error=(op == "validate_record")))
+                self.owned_ssas.add(ins.dst)
+            elif op in {"reuse_update_record", "copy_update_record"}:
+                rec_name = ins.kind
+                t = self.lib.types[rec_name]
+                shape = list(dict(t.fields))
+                src_ssa, val_ssa = ins.args
+                slot = self.ssa_slot(ins.dst)
+                if op == "reuse_update_record" and src_ssa in self.owned_ssas:
+                    # Perceus in-place reuse: mutate uniquely owned frame record with ZERO allocation!
+                    code.append(f"{self.get_ssa(src_ssa)} local.set {slot}")
+                else:
+                    code.append(f"{self.get_ssa(src_ssa)} i64.const {len(shape)} call $copy_words local.set {slot}")
+                f_idx = shape.index(ins.imm)
+                code.append(f"{address(f'local.get {slot}', f'i64.const {f_idx}')} {self.get_ssa(val_ssa)} i64.store")
+                code.extend(self._domain_rule_guard(rec_name, slot, set_error=False))
+                self.owned_ssas.add(ins.dst)
+            elif op == "validate_record_update":
+                rec_name = ins.imm
+                t = self.lib.types[rec_name]
+                shape = list(dict(t.fields))
+                slot = self.ssa_slot(ins.dst)
+                code.append(f"{self.get_ssa(ins.args[0])} i64.const {len(shape)} call $copy_words local.set {slot}")
+                for (_, fname), f_ssa in zip(ins.region_meta, ins.args[1:], strict=True):
+                    f_idx = shape.index(fname)
+                    code.append(f"{address(f'local.get {slot}', f'i64.const {f_idx}')} {self.get_ssa(f_ssa)} i64.store")
+                code.extend(self._domain_rule_guard(rec_name, slot, set_error=True))
+                self.owned_ssas.add(ins.dst)
+            elif op in {"reuse_update_array", "copy_update_array"}:
+                src_ssa, idx_ssa, val_ssa = ins.args
+                slot = self.ssa_slot(ins.dst)
+                if op == "reuse_update_array" and src_ssa in self.owned_ssas:
+                    code.append(f"{self.get_ssa(src_ssa)} local.set {slot}")
+                else:
+                    code.append(f"{self.get_ssa(src_ssa)} {n_get} call $copy_words local.set {slot}")
+                code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {n_get} call $index_addr {self.get_ssa(val_ssa)} i64.store")
+                self.owned_ssas.add(ins.dst)
+            elif op == "get_field":
+                rec_kind = dict(ins.region_meta)["record_kind"]
+                fields = list(dict(self.lib.types[rec_kind].fields))
+                f_idx = fields.index(ins.imm)
+                bind_dst(ins.dst, f"{address(self.get_ssa(ins.args[0]), f'i64.const {f_idx}')} i64.load")
+            elif op == "len":
+                if not self.fn or not self.fn.size:
+                    unsupported(ins, "unsized array length")
+                bind_dst(ins.dst, n_get)
+            elif op == "zeros":
+                slot = self.ssa_slot(ins.dst)
+                code.append(
+                    f"{n_get} call $charge {n_get} call $alloc local.tee {slot} i32.wrap_i64 i32.const 0 "
+                    f"{n_get} i32.wrap_i64 i32.const 3 i32.shl memory.fill"
+                )
+                self.owned_ssas.add(ins.dst)
+            elif op == "index":
+                if not self.fn or not self.fn.size:
+                    unsupported(ins, "unsized array index")
+                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {n_get} call $index_addr i64.load")
+            elif op == "cell_read":
+                addr = self._cell_addr(loan_get, self.get_ssa(ins.args[0]), ins.imm)
+                bind_dst(ins.dst, f"{addr} i64.load")
+            elif op == "cell_write":
+                addr = self._cell_addr(loan_get, self.get_ssa(ins.args[0]), ins.imm)
+                code.append(f"{addr} {self.get_ssa(ins.args[1])} i64.store")
+            elif op == "unop":
+                a_c = self.get_ssa(ins.args[0])
+                if ins.imm == "not":
+                    bind_dst(ins.dst, f"{a_c} i64.eqz i64.extend_i32_u")
+                else:
+                    bind_dst(ins.dst, f"i64.const 0 {a_c} i64.sub call $fit_i32")
+            elif op == "binop":
+                a_c, b_c = self.get_ssa(ins.args[0]), self.get_ssa(ins.args[1])
+                bop = ins.imm
+                if bop == "and":
+                    bind_dst(ins.dst, f"{a_c} i32.wrap_i64 if (result i64) {b_c} else i64.const 0 end")
+                elif bop == "or":
+                    bind_dst(ins.dst, f"{a_c} i32.wrap_i64 if (result i64) i64.const 1 else {b_c} end")
+                elif bop in {"==", "!=", "<", "<=", ">", ">="}:
+                    op_kind = dict(ins.region_meta).get("operand_kind", "u32")
+                    bind_dst(ins.dst, f"{a_c} {b_c} {self.compare_op(bop, op_kind)} i64.extend_i32_u")
+                elif ins.kind == "u64":
+                    if bop in {"+", "-", "*"}:
+                        helper = {"+": "$add_u64", "-": "$sub_u64", "*": "$mul_u64"}[bop]
+                        bind_dst(ins.dst, f"{a_c} {b_c} call {helper}")
+                    else:
+                        w_ins = "i64.div_u" if bop == "/" else "i64.rem_u"
+                        bind_dst(ins.dst, f"{a_c} {b_c} call $nz {w_ins}")
+                else:
+                    suffix = "_s" if self.base_numeric(ins.kind) == "i32" else "_u"
+                    w_ins = {"+": "add", "-": "sub", "*": "mul", "/": "div" + suffix, "%": "rem" + suffix}[bop]
+                    rhs = f"{b_c} call $nz" if bop in {"/", "%"} else b_c
+                    bind_dst(ins.dst, f"{a_c} {rhs} i64.{w_ins} call $fit_{self.base_numeric(ins.kind)}")
+            elif op == "builtin":
+                from builtins_lib import wasm_builtin
+                fake_args = tuple(
+                    Expr("var", dict(ins.region_meta).get(f"arg{i}", "u32"), ins.at, a_ssa)
+                    for i, a_ssa in enumerate(ins.args)
+                )
+                fake_e = Expr("builtin", ins.kind, ins.at, ins.imm, fake_args)
+                ssa_env = {a_ssa: self.get_ssa(a_ssa) for a_ssa in ins.args}
+                bind_dst(ins.dst, wasm_builtin(self, fake_e, ssa_env, False))
+            elif op == "select":
+                c_c, y_c, n_c = (self.get_ssa(a) for a in ins.args)
+                bind_dst(ins.dst, f"{c_c} i32.wrap_i64 if (result i64) {y_c} else {n_c} end")
+            elif op == "call":
+                actual = [self.get_ssa(a) for a in ins.args]
+                if self.lib.functions[ins.imm].size:
+                    actual.append(n_get)
+                call_w = f"{' '.join(actual)} call $f{self.names.index(ins.imm)}".strip()
+                bind_dst(ins.dst, call_w)
+            elif op == "chain_region":
+                prev, curr = self.temp(), self.temp()
                 lid = self.label()
-                cond = self.expr(step.args[0], scope)
-                body = self.block_code(step.args[-1], scope)
-                code.append(f"(block $b{lid} (loop $l{lid} i64.const 1 call $charge "
-                            f"{cond} i32.wrap_i64 i32.eqz br_if $b{lid} {body} br $l{lid}))")
+                code.append(f"{self.get_ssa(ins.args[0])} local.set {prev}")
+                slot = self.ssa_slot(ins.dst)
+                parts = [f"(block $c{lid} (result i64)"]
+                for (cmp_s, op_kind), reg in zip(ins.region_meta, ins.regions, strict=True):
+                    reg_c = self.emit_vir_seq(reg, param_env)
+                    parts.append(
+                        f"{reg_c} local.set {curr} local.get {prev} local.get {curr} "
+                        f"{self.compare_op(cmp_s, op_kind)} i32.eqz if i64.const 0 br $c{lid} end "
+                        f"local.get {curr} local.set {prev}"
+                    )
+                parts.append(f"i64.const 1) local.set {slot}")
+                code.append("\n".join(parts))
+            elif op == "if_region":
+                c_c = self.get_ssa(ins.args[0])
+                meta = dict(ins.region_meta)
+                yes_c = self.emit_vir_seq(ins.regions[0], param_env)
+                no_c = self.emit_vir_seq(ins.regions[1], param_env)
+                if ins.kind == "unit":
+                    code.append(f"{c_c} i32.wrap_i64 if\n{yes_c}\nelse\n{no_c}\nend")
+                elif ins.kind == "never":
+                    code.append(f"{c_c} i32.wrap_i64 if\n{yes_c}\nelse\n{no_c}\nend unreachable")
+                else:
+                    if meta.get("yes_kind") == "never":
+                        yes_c = f"{yes_c}\nunreachable"
+                    if meta.get("no_kind") == "never":
+                        no_c = f"{no_c}\nunreachable"
+                    slot = self.ssa_slot(ins.dst)
+                    code.append(f"{c_c} i32.wrap_i64 if (result i64)\n{yes_c}\nelse\n{no_c}\nend local.set {slot}")
+            elif op == "match_payload":
+                bind_dst(ins.dst, self.get_ssa(ins.args[0]))
+            elif op == "match_region":
+                sig = "" if ins.kind in {"unit", "never"} else " (result i64)"
+                tail = "unreachable"
+                for reg, (arm_op, arm_info) in zip(reversed(ins.regions), reversed(ins.region_meta), strict=True):
+                    variant_name, _, arm_k = arm_info.partition(":")
+                    tag_num = 0 if arm_op == "ok" else self.tags.index(variant_name)
+                    arm_c = self.emit_vir_seq(reg, param_env)
+                    if sig and arm_k == "never":
+                        arm_c = f"{arm_c}\nunreachable"
+                    tail = (f"global.get $error i32.const {tag_num} i32.eq if{sig}\n"
+                            f"i32.const 0 global.set $error\n{arm_c}\nelse\n{tail}\nend")
+                if ins.kind == "unit":
+                    code.append(tail)
+                elif ins.kind == "never":
+                    code.append(f"{tail}\nunreachable")
+                else:
+                    slot = self.ssa_slot(ins.dst)
+                    code.append(f"{tail} local.set {slot}")
+            elif op == "while_region":
+                lid = self.label()
+                cond_c = self.emit_vir_seq(ins.regions[0], param_env)
+                body_c = self.emit_vir_seq(ins.regions[1], param_env)
+                code.append(
+                    f"(block $b{lid} (loop $l{lid} i64.const 1 call $charge\n"
+                    f"{cond_c} i32.wrap_i64 i32.eqz br_if $b{lid}\n{body_c}\nbr $l{lid}))"
+                )
+            elif op == "gen_region":
+                idx_slot = self.ssa_slot(ins.imm)
+                dst_slot = self.ssa_slot(ins.dst)
+                lid = self.label()
+                item_c = self.emit_vir_seq(ins.regions[0], param_env)
+                loc = address(f"local.get {dst_slot}", f"local.get {idx_slot}")
+                code.append(
+                    f"{n_get} call $alloc local.set {dst_slot} i64.const 0 local.set {idx_slot}\n"
+                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {n_get} i64.ge_u br_if $b{lid}\n"
+                    f"i64.const 1 call $charge {loc}\n{item_c}\ni64.store\n"
+                    f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
+                )
+                self.owned_ssas.add(ins.dst)
+            elif op == "sum_region":
+                idx_slot = self.ssa_slot(ins.imm)
+                acc_slot = self.ssa_slot(ins.dst)
+                lid = self.label()
+                item_c = self.emit_vir_seq(ins.regions[0], param_env)
+                code.append(
+                    f"i64.const 0 local.set {acc_slot} i64.const 0 local.set {idx_slot}\n"
+                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {n_get} i64.ge_u br_if $b{lid}\n"
+                    f"i64.const 1 call $charge local.get {acc_slot}\n{item_c}\ncall $add_u64 local.set {acc_slot}\n"
+                    f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
+                )
+            elif op == "quant_region":
+                q_op, _, idx_ssa = ins.imm.partition(":")
+                idx_slot = self.ssa_slot(idx_ssa)
+                end_slot = self.temp()
+                acc_slot = self.ssa_slot(ins.dst)
+                lid = self.label()
+                pred_c = self.emit_vir_seq(ins.regions[0], param_env)
+                stop = "i64.eqz" if q_op == "all" else "i32.wrap_i64"
+                code.append(
+                    f"i64.const {int(q_op == 'all')} local.set {acc_slot} "
+                    f"{self.get_ssa(ins.args[0])} local.set {idx_slot} "
+                    f"{self.get_ssa(ins.args[1])} local.set {end_slot}\n"
+                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} local.get {end_slot} i64.ge_u br_if $b{lid}\n"
+                    f"i64.const 1 call $charge\n{pred_c}\nlocal.tee {acc_slot} {stop} br_if $b{lid}\n"
+                    f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
+                )
+            elif op == "yield_val":
+                code.append(self.get_ssa(ins.args[0]))
             elif op == "return":
-                code.append(f"{self.expr(step.args[0], scope)} return")
+                if top_level and ins is instrs[-1]:
+                    code.append(self.get_ssa(ins.args[0]))
+                else:
+                    code.append(f"{self.get_ssa(ins.args[0])} return")
             else:
-                code.append(self.expr(step, scope))
+                unsupported(ins, f"VIR instruction {op}")
         return "\n".join(c for c in code if c)
 
     def compare_op(self, op, kind):
@@ -310,6 +627,7 @@ class Emitter:
                 f"local.get {i} i64.const 1 i64.add local.set {i} br $l{lid}) i64.const 1)")
 
     def expr(self, e, env, rule=False):
+        """Lower pure contract/validation predicates (`pre` and `valid` rules)."""
         op, v, args = e.op, e.value, e.args
 
         def read(i):
@@ -341,8 +659,6 @@ class Emitter:
             return self.chain(e, env, rule)
         if op in {"==", "!=", ">", ">=", "<", "<="}:
             if rule and op == "==" and args[0].op == "+":
-                # x + y == z over mathematical integers. For unsigned
-                # fields only, compare the difference after ruling out x > z.
                 x, y = args[0].args
                 z = args[1]
                 if all(t.op == "var" and t.kind in {"u8", "u32", "u64"} for t in (x, y, z)):
@@ -410,132 +726,4 @@ class Emitter:
         if op == "builtin":
             from builtins_lib import wasm_builtin
             return wasm_builtin(self, e, env, rule)
-        if rule:
-            unsupported(e, f"mathematical validation operator {op}")
-        if op == "loan":
-            return env[v]
-        if op == "cell":
-            return self.cell(e, env) + " i64.load"
-        if op == "neg":
-            return f"i64.const 0 {read(0)} i64.sub call $fit_i32"
-        if op in {"+", "-", "*", "/", "%"}:
-            if e.kind == "u64":
-                if op in {"+", "-", "*"}:
-                    helper = {"+": "$add_u64", "-": "$sub_u64", "*": "$mul_u64"}[op]
-                    return f"{read(0)} {read(1)} call {helper}"
-                ins = "i64.div_u" if op == "/" else "i64.rem_u"
-                return f"{read(0)} {read(1)} call $nz {ins}"
-            suffix = "_s" if e.kind == "i32" else "_u"
-            ins = {"+": "add", "-": "sub", "*": "mul", "/": "div" + suffix, "%": "rem" + suffix}[op]
-            rhs = f"{read(1)} call $nz" if op in {"/", "%"} else read(1)
-            return f"{read(0)} {rhs} i64.{ins} call $fit_{e.kind}"
-        if op == "block":
-            return self.block_code(e, env)
-        if op == "call":
-            actual = [read(i) for i in range(len(args))]
-            if self.lib.functions[v].size:
-                actual.append(env[self.fn.size])
-            return f"{' '.join(actual)} call $f{self.names.index(v)}"
-        if op == "if":
-            sig = "" if e.kind in {"unit", "never"} else " (result i64)"
-            tail = " unreachable" if e.kind == "never" else ""
-            yes = self.block_code(args[1], env)
-            no = self.block_code(args[2], env)
-            return f"{read(0)} i32.wrap_i64 if{sig}\n{yes}\nelse\n{no}\nend{tail}"
-        if op == "construct":
-            t = self.lib.types[v]
-            nontrivial = t.rule is not None and not (t.rule.op == "bool" and t.rule.value == "true")
-            if t.base:
-                if "!" not in e.kind:
-                    if nontrivial:
-                        if self.keep_checks:
-                            slot = self.temp()
-                            saved = self.count
-                            try:
-                                predicate = self.expr(t.rule, {"it": f"local.get {slot}"}, True)
-                                return f"{read(0)} local.tee {slot} {predicate} i64.eqz if i32.const 1 call $fail end local.get {slot}"
-                            except Diagnostic as fault:
-                                if fault.code != "UNSUPPORTED":
-                                    raise
-                                self.count = saved
-                        else:
-                            self.omitted_constructions[self.fn.name] = self.omitted_constructions.get(self.fn.name, 0) + 1
-                    return read(0)
-                slot = self.temp()
-                predicate = self.expr(t.rule, {"it": f"local.get {slot}"}, True)
-                return f"{read(0)} local.tee {slot} {predicate} i64.eqz global.set $error"
-            slot = self.temp()
-            shape = list(dict(t.fields))
-            partial = args[0].op == "var"
-            if partial:
-                code = [f"{read(0)} i64.const {len(shape)} call $copy_words local.set {slot}"]
-            else:
-                code = [f"i64.const {len(shape)} call $alloc local.set {slot}"]
-            for field in args[int(partial):]:
-                addr = address(f"local.get {slot}", f"i64.const {shape.index(field.value)}")
-                code.append(f"{addr} {self.expr(field.args[0], env)} i64.store")
-            if "!" in e.kind:
-                rule_env = {k: address(f"local.get {slot}", f"i64.const {i}") + " i64.load"
-                            for i, k in enumerate(shape)}
-                predicate = self.expr(t.rule, rule_env, True)
-                code.append(f"{predicate} i64.eqz global.set $error")
-            elif nontrivial:
-                if self.keep_checks:
-                    saved = self.count
-                    try:
-                        rule_env = {k: address(f"local.get {slot}", f"i64.const {i}") + " i64.load"
-                                    for i, k in enumerate(shape)}
-                        predicate = self.expr(t.rule, rule_env, True)
-                        code.append(f"{predicate} i64.eqz if i32.const 1 call $fail end")
-                    except Diagnostic as fault:
-                        if fault.code != "UNSUPPORTED":
-                            raise
-                        self.count = saved
-                else:
-                    self.omitted_constructions[self.fn.name] = self.omitted_constructions.get(self.fn.name, 0) + 1
-            return " ".join(code + [f"local.get {slot}"])
-        if op == "ok":
-            return f"{read(0)} i32.const 0 global.set $error"
-        if op == "err":
-            return f"i32.const {self.tags.index(v)} global.set $error i64.const 0"
-        if op == "try":
-            return f"{read(0)} global.get $error if i64.const 0 return end"
-        if op == "match":
-            slot = self.temp()
-            sig = "" if e.kind in {"unit", "never"} else " (result i64)"
-            tail = "unreachable"
-            for arm in reversed(args[1:]):
-                valid = arm.op == "ok"
-                scope = {**env, arm.value: f"local.get {slot}"} if valid else env
-                branch = arm.args[0]
-                body = self.block_code(branch, scope) if branch.op == "block" else self.expr(branch, scope)
-                if sig and arm.kind == "never":
-                    body = f"{body} unreachable"
-                tag = 0 if valid else self.tags.index(arm.value)
-                tail = (f"global.get $error i32.const {tag} i32.eq if{sig} "
-                        f"i32.const 0 global.set $error {body} else {tail} end")
-            end = " unreachable" if e.kind == "never" else ""
-            return f"{read(0)} local.set {slot} {tail}{end}"
-        if op == "zeros":
-            n = env[self.fn.size]
-            dst = self.temp()
-            return (f"{n} call $charge {n} call $alloc local.tee {dst} i32.wrap_i64 i32.const 0 "
-                    f"{n} i32.wrap_i64 i32.const 3 i32.shl memory.fill local.get {dst}")
-        if op == "sum":
-            n, i, acc = env[self.fn.size], self.temp(), self.temp()
-            lid = self.label()
-            body = self.expr(args[-1], {**env, v: f"local.get {i}"})
-            return (f"i64.const 0 local.set {acc} i64.const 0 local.set {i} "
-                    f"(block $b{lid} (loop $l{lid} local.get {i} {n} i64.ge_u br_if $b{lid} "
-                    f"i64.const 1 call $charge local.get {acc} {body} call $add_u64 local.set {acc} "
-                    f"local.get {i} i64.const 1 i64.add local.set {i} br $l{lid})) local.get {acc}")
-        if op == "gen":
-            n, i, dst = env[self.fn.size], self.temp(), self.temp()
-            lid = self.label()
-            loc = address(f"local.get {dst}", f"local.get {i}")
-            body = self.expr(args[0], {**env, v: f"local.get {i}"})
-            return (f"{n} call $alloc local.set {dst} i64.const 0 local.set {i} "
-                    f"(block $b{lid} (loop $l{lid} local.get {i} {n} i64.ge_u br_if $b{lid} "
-                    f"i64.const 1 call $charge {loc} {body} i64.store "
-                    f"local.get {i} i64.const 1 i64.add local.set {i} br $l{lid})) local.get {dst}")
-        unsupported(e, op)
+        unsupported(e, f"mathematical validation operator {op}")

@@ -11,17 +11,24 @@ from tree import Diagnostic
 
 DAJ_GBNF = r"""# DAJ Verified Meta-Language — Rust-style v0 GBNF grammar (llama.cpp compatible)
 root            ::= ws top-item (ws top-item)* ws
-top-item        ::= type-decl | cap-decl | provider-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
+top-item        ::= grant-decl | type-decl | refine-decl | opaque-decl | arena-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
 
+grant-decl      ::= "grant" ws1 (("fs.read" | "fs.write" | "net.https") ws1 string-lit | ("clock" | "gpu"))
 type-decl       ::= "type" ws1 type-id ws "=" ws type-rhs
-type-rhs        ::= variant-list | (type-rep ws1 "valid" ws1 single-expr)
-variant-list    ::= ident (ws "|" ws ident)*
+refine-decl     ::= "refine" ws1 type-id size-param? ws "=" ws base-type ws1 "valid" ws1 single-expr
+opaque-decl     ::= "opaque" ws1 "type" ws1 type-id ws "=" ws type-rep ws1 "valid" ws1 single-expr
+arena-decl      ::= "arena" ws1 type-id "[" number "]" ws1 "of" ws1 type-id ws1 "as" ws1 type-id
+type-rhs        ::= adt-rhs | variant-list | (type-rep ws1 "valid" ws1 single-expr)
+adt-rhs         ::= adt-variant (ws "|" ws adt-variant)* ws1 "valid" ws1 single-expr
+adt-variant     ::= ident ("(" ws field-decl (ws "," ws field-decl)* ws ")")?
+variant-list    ::= (ident | type-id) (ws "|" ws (ident | type-id))*
 type-rep        ::= base-type | record-type
 record-type     ::= "{" ws field-decl (ws "," ws field-decl)* ws "}"
 field-decl      ::= ident ws ":" ws base-type
 
 cap-decl        ::= "cap" ws1 type-id ws1 "model" ws1 ident ws ":" ws "[" number "]" type-id
 provider-decl   ::= "@transactional" ws1 "spec" ws1 type-id
+lemma-decl      ::= "lemma" ws1 ident size-param? "(" ws param-list? ws ")" (ws "->" ws ident ws ":" ws base-type)? (nl indent ("pre" | "post") ws1 single-expr)+ nl block
 
 fn-decl         ::= (annotation nl)* "fn" ws1 ident size-param? "(" ws param-list? ws ")" ws "->" ws ident ws ":" ws result-type clauses (nl block)?
 kernel-decl     ::= "kernel" ws1 ident "[" ident "]" "(" ws param-list ws ")" ws "->" ws ident ws ":" ws base-type nl indent "each" ws1 ident ws1 "in" ws1 single-expr ".." single-expr clauses (nl block)?
@@ -34,7 +41,8 @@ param-type      ::= ("&read" ws1 type-id) | ("&" type-id) | base-type
 result-type     ::= base-type (ws "!" ws error-type)?
 error-type      ::= ("Invalid[" type-id "]") | type-id
 
-base-type       ::= ("?" base-type) | ("[" (number | ident) "]" base-type) | guarded-type | prim-type | type-id
+base-type       ::= ("?" base-type) | ("[" (number | ident) "]" base-type) | guarded-type | field-type | prim-type | (type-id ("[" (number | ident) "]")?)
+field-type      ::= "Field[" base-type "]"
 guarded-type    ::= ("Secret[" base-type "]") | ("Guarded[" base-type ws "," ws type-id "]") | ("Decision[" type-id "]") | ("DurableDecision[" type-id "]")
 prim-type       ::= "bool" | "u8" | "u32" | "i32" | "u64" | "f32"
 
@@ -45,12 +53,13 @@ post-clause     ::= "post" ws1 single-expr
 example-clause  ::= "example" ws1 single-expr
 
 block           ::= "{" (ws stmt)* (ws expr)? ws "}"
-stmt            ::= let-stmt | set-stmt | return-stmt | assert-stmt | while-stmt | for-stmt | atomic-stmt | if-expr | match-expr | call-stmt
+stmt            ::= ghost-let-stmt | let-stmt | set-stmt | return-stmt | assert-stmt | while-stmt | for-stmt | atomic-stmt | if-expr | match-expr | call-stmt
+ghost-let-stmt  ::= "ghost" ws1 "let" ws1 ident (ws ":" ws base-type)? ws "=" ws expr ";"
 let-stmt        ::= "let" (ws1 "mut")? ws1 ident (ws ":" ws base-type)? ws "=" ws expr ";"
 set-stmt        ::= postfix-expr ws "=" ws expr ";"
 return-stmt     ::= "return" ws1 expr ";"
-assert-stmt     ::= "assert" ws1 expr ";"
-call-stmt       ::= "atomic_add(" ws "&" postfix-expr ws "," ws expr ws ");"
+assert-stmt     ::= "assert" ws1 expr (ws1 "by" ws block)? ";"
+call-stmt       ::= ("atomic_add(" ws "&" postfix-expr ws "," ws expr ws ");") | (ident "(" (ws expr (ws "," ws expr)*)? ws ");")
 atomic-stmt     ::= "atomic" ws1 "&" ident ws block
 while-stmt      ::= "while" ws1 single-expr (nl indent "inv" ws1 single-expr)+ nl indent "measure" ws1 single-expr nl block
 for-stmt        ::= "for" ws1 ident ws1 "in" ws1 single-expr ".." single-expr (nl indent "inv" ws1 single-expr)* nl block
@@ -75,18 +84,20 @@ not-expr        ::= ("not" ws1 not-expr) | cmp-expr
 cmp-expr        ::= is-expr (ws cmp-op ws is-expr)*
 cmp-op          ::= "==" | "!=" | "<=" | ">=" | "<" | ">"
 is-expr         ::= add-expr (ws1 "is" ws1 pattern)?
-pattern         ::= "none" | (("some" | "ok" | "err") "(" ident ")")
+pattern         ::= "none" | (("some" | "ok") "(" ident ")") | ("err(" ident (ws "|" ws ident)* ")") | ((type-id "::")? ident ("(" ws ident (ws "," ws ident)* ws ")")?)
 add-expr        ::= mul-expr (ws ("+" | "-") ws mul-expr)*
 mul-expr        ::= prefix-expr (ws ("*" | "/" | "%") ws prefix-expr)*
-prefix-expr     ::= (("-" | "try " | "&read " | "&" | "@par ") prefix-expr) | quant-expr | lambda-expr | postfix-expr
+prefix-expr     ::= try-expr | (("-" | "&read " | "&" | "@par ") prefix-expr) | quant-expr | lambda-expr | postfix-expr
+try-expr        ::= "try " prefix-expr (ws1 "else" ws "{" (ws ident ws "=>" ws ident ",")+ ws "}")?
 quant-expr      ::= ("all" | "any") ws1 ident ws (( "<" ws single-expr) | ("in" ws1 single-expr ".." single-expr)) ":" ws single-expr
 lambda-expr     ::= "\\" ident (ws "," ws ident)* ws "->" ws single-expr
 postfix-expr    ::= atom ( ("[" ws expr ws "]") | ("." ident) )*
 
-atom            ::= if-expr | match-expr | atomic-stmt | bracket-call | call-expr | record-lit | update-lit | array-lit | "(" ws expr ws ")" | "true" | "false" | "none" | number | ident
+atom            ::= if-expr | match-expr | atomic-stmt | adt-ctor | bracket-call | call-expr | record-lit | update-lit | array-lit | "(" ws expr ws ")" | "true" | "false" | "none" | number | ident
+adt-ctor        ::= (type-id | field-type) "::" ident ("(" (ws expr (ws "," ws expr)*)? ws ")")?
 if-expr         ::= "if" ws1 expr ws block (ws "else" ws block)?
-match-expr      ::= "match" ws1 expr ws "{" (ws pattern ws "=>" ws (block | expr) ",")+ ws "}"
-bracket-call    ::= ("valid" | "sim" | "gen" | "sum" | "guard" | "decide" | "decide_durable" | "release" | "release_durable" | "release_aggregate") "[" (type-id | expr) "](" (ws expr (ws "," ws expr)*)? ws ")"
+match-expr      ::= ("match" ws1 expr | "match_adt[" type-id "](" ws expr ws ")") ws "{" (ws pattern ws "=>" ws (block | expr) ",")+ ws "}"
+bracket-call    ::= ("valid" | "val" | "try_map" | "sim" | "gen" | "sum" | "guard" | "decide" | "decide_durable" | "release" | "release_durable" | "release_aggregate") "[" (type-id | expr) "](" (ws (expr | pair) (ws "," ws (expr | pair))*)? ws ")"
 call-expr       ::= (ident | type-id) "(" (ws expr (ws "," ws expr)*)? ws ")"
 record-lit      ::= "{" ws pair (ws "," ws pair)* ws "}"
 update-lit      ::= "{" ws ident ws1 "with" ws1 pair (ws "," ws pair)* ws "}"

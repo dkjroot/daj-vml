@@ -1,13 +1,19 @@
-"""SSA Verified IR (VIR), Perceus compile-time reference counting & in-place reuse, and validated VIR optimizer."""
+"""SSA Verified IR (VIR), Perceus compile-time reference counting & in-place reuse, and validated VIR optimizer.
+
+Serves as the single middle-end representation between verified One Core
+(`core_ir.Function`) and both code emitters (`one_emit.py` Wasm and `c_emit.py` ISO C99).
+"""
+
+from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import z3
 
 from builtins_lib import eval_builtin
 from core_check import validate
-from core_ir import RANGES, Expr, Function
+from core_ir import RANGES, Expr, Function, element, walk
 from domain_core import Checker
-from domain_library import function as parse_domain_fn
+from domain_library import Catalogue, function as parse_domain_fn
 from domain_proof import verify as verify_domain_fn
 from planes import infer_function_plane
 from testing import _base_types
@@ -17,13 +23,14 @@ from tree import At, Diagnostic
 @dataclass(frozen=True)
 class VirInstr:
     dst: str  # "%v0", "%v1", or "" for void statements
-    op: str  # "const_int", "const_bool", "param", "binop", "builtin", "alloc_array", "alloc_record",
-             # "get_field", "index", "copy_update_array", "reuse_update_array", "copy_update_record",
-             # "reuse_update_record", "dup", "drop", "return"
+    op: str
     kind: str
     args: tuple[str, ...] = ()
     imm: str = ""
     facts: frozenset[str] = field(default_factory=frozenset)
+    regions: tuple[tuple["VirInstr", ...], ...] = ()
+    region_meta: tuple[tuple[str, str], ...] = ()
+    at: At = field(default=At(1, 1), compare=False)
 
 
 @dataclass(frozen=True)
@@ -35,88 +42,298 @@ class VirFunction:
     verified: bool
     instructions: tuple[VirInstr, ...]
     perceus_stats: dict = field(default_factory=dict)
+    size_param: str = ""
+    loan_param: tuple[str, str] | None = None
 
 
 def _is_heap_aggregate(kind: str, types: dict) -> bool:
+    if "!" in kind:
+        return False
     if kind.startswith("["):
         return True
     dom = types.get(kind)
     return bool(dom and dom.fields and not dom.size)
 
 
+def _collect_boxed_mutables(fn_body: Expr) -> set[str]:
+    """Identify `let mut` bindings mutated inside nested control flow (`while`, `if`, `match`, `block`)."""
+    boxed: set[str] = set()
+
+    def scan(node: Expr, depth: int) -> None:
+        if node.op in {"set", "store"} and depth > 0:
+            boxed.add(node.value)
+        next_d = depth + 1 if node.op in {"while", "if", "match"} else depth
+        for ch in node.args:
+            scan(ch, next_d)
+
+    for step in fn_body.args:
+        scan(step, 0)
+    return boxed
+
+
+def _is_eager_total_expr(e: Expr, types: dict, verified: bool, boxed_muts: set[str]) -> bool:
+    """True iff `e` can be eagerly evaluated inside a flat `select` or flat `and`/`or` without trapping or side effects."""
+    if e.op in {"var", "int", "bool"}:
+        return e.op != "var" or e.value not in boxed_muts
+    if e.op == "cast":
+        return verified and _is_eager_total_expr(e.args[0], types, verified, boxed_muts)
+    if e.op in {"not", "==", "!=", "<", "<=", ">", ">="}:
+        return all(_is_eager_total_expr(a, types, verified, boxed_muts) for a in e.args)
+    if e.op in {"+", "-", "*", "neg"}:
+        return verified and all(_is_eager_total_expr(a, types, verified, boxed_muts) for a in e.args)
+    if e.op == "get":
+        return _is_eager_total_expr(e.args[0], types, verified, boxed_muts)
+    if e.op == "builtin" and e.value in {"popcnt", "clz", "ctz", "rotl", "wrap_add", "wrap_sub", "sat_add", "sat_sub", "min", "max"}:
+        return all(_is_eager_total_expr(a, types, verified, boxed_muts) for a in e.args)
+    if e.op == "block" and len(e.args) == 1:
+        return _is_eager_total_expr(e.args[0], types, verified, boxed_muts)
+    return False
+
+
 class _VirLowerer:
-    def __init__(self, types: dict, verified: bool, plane: str):
+    def __init__(self, types: dict, verified: bool, plane: str, boxed_muts: set[str]):
         self.types = types
         self.verified = verified
         self.plane = plane
+        self.boxed_muts = boxed_muts
+        self.slot_kinds: dict[str, str] = {}
+        self.size_ssa: str = ""
         self.instrs: list[VirInstr] = []
         self.counter = 0
 
-    def fresh(self) -> str:
-        name = f"%v{self.counter}"
+    def fresh(self, prefix: str = "%v") -> str:
+        name = f"{prefix}{self.counter}"
         self.counter += 1
         return name
 
-    def emit(self, op: str, kind: str, args: tuple[str, ...] = (), imm: str = "",
-             facts: set[str] | None = None, *, void: bool = False) -> str:
+    def emit(
+        self,
+        op: str,
+        kind: str,
+        args: tuple[str, ...] = (),
+        imm: str = "",
+        facts: set[str] | None = None,
+        *,
+        void: bool = False,
+        regions: tuple[tuple[VirInstr, ...], ...] = (),
+        region_meta: tuple[tuple[str, str], ...] = (),
+        at: At = At(1, 1),
+    ) -> str:
         dst = "" if void else self.fresh()
-        self.instrs.append(VirInstr(dst, op, kind, args, imm, frozenset(facts or ())))
+        self.instrs.append(
+            VirInstr(dst, op, kind, args, imm, frozenset(facts or ()), regions, region_meta, at)
+        )
         return dst
+
+    def _capture_region(self, builder_fn) -> tuple[tuple[VirInstr, ...], str]:
+        saved = self.instrs
+        self.instrs = []
+        try:
+            res_ssa = builder_fn()
+            return tuple(self.instrs), res_ssa
+        finally:
+            self.instrs = saved
+
+    def _kind_of(self, ssa: str) -> str:
+        def find_in(seq: tuple[VirInstr, ...] | list[VirInstr]) -> str | None:
+            for ins in seq:
+                if ins.dst == ssa:
+                    return ins.kind
+                for reg in ins.regions:
+                    hit = find_in(reg)
+                    if hit is not None:
+                        return hit
+            return None
+
+        hit = find_in(self.instrs)
+        return hit if hit is not None else "u32"
 
     def lower_function(self, fn: Function) -> VirFunction:
         env: dict[str, str] = {}
-        if fn.size:
-            env[fn.size] = self.emit("param", "u32", imm=fn.size)
         for p_name, p_kind in fn.params:
-            env[p_name] = self.emit("param", p_kind, imm=p_name)
-        res_ssa = self.lower_block(fn.body, env)
-        if res_ssa:
-            self.emit("return", fn.kind, (res_ssa,), void=True)
-        raw_vir = VirFunction(fn.name, fn.params, fn.kind, self.plane, self.verified, tuple(self.instrs))
+            if p_kind.startswith("&"):
+                env[p_name] = self.emit("loan_param", p_kind, imm=p_name, at=fn.at)
+            else:
+                env[p_name] = self.emit("param", p_kind, imm=p_name, at=fn.at)
+        if fn.size:
+            self.size_ssa = self.emit("param", "u32", imm=fn.size, at=fn.at)
+            env[fn.size] = self.size_ssa
+        res_ssa = self.lower_block(fn.body, env, top_level=True)
+        if res_ssa and fn.body.kind != "never":
+            self.emit("return", fn.kind, (res_ssa,), void=True, at=fn.at)
+        raw_vir = VirFunction(
+            name=fn.name,
+            params=fn.params,
+            result_kind=fn.kind,
+            plane=self.plane,
+            verified=self.verified,
+            instructions=tuple(self.instrs),
+            size_param=fn.size,
+            loan_param=fn.loan,
+        )
         return perceus_analyze(raw_vir, self.types)
 
-    def lower_block(self, block: Expr, env: dict[str, str]) -> str:
+    def lower_block(self, block: Expr, env: dict[str, str], *, top_level: bool = False) -> str:
+        scope = env.copy()
         last = ""
         for step in block.args:
-            if step.op in {"let", "mut"}:
-                val_ssa = self.lower_expr(step.args[0], env)
-                env[step.value] = val_ssa
-            elif step.op == "set":
-                val_ssa = self.lower_expr(step.args[0], env)
-                env[step.value] = val_ssa
-            elif step.op == "store":
-                arr_ssa = env[step.value]
-                idx_ssa = self.lower_expr(step.args[0], env)
-                val_ssa = self.lower_expr(step.args[1], env)
+            op = step.op
+            if op in {"let", "mut"}:
+                init_e = step.args[0]
+                val_ssa = self.lower_expr(init_e, scope)
+                fresh_array = init_e.op in {"gen", "zeros"}
+                if op == "mut" and step.value in self.boxed_muts:
+                    self.slot_kinds[step.value] = step.kind
+                    facts = {"fresh_array"} if fresh_array else set()
+                    self.emit("slot_init", step.kind, (val_ssa,), imm=step.value, facts=facts, void=True, at=step.at)
+                else:
+                    if step.kind.startswith("[") and not fresh_array and op == "mut" and self.boxed_muts:
+                        val_ssa = self.emit("copy_array", step.kind, (val_ssa,), at=step.at)
+                    scope[step.value] = val_ssa
+                    if top_level:
+                        env[step.value] = val_ssa
+            elif op == "set":
+                init_e = step.args[0]
+                val_ssa = self.lower_expr(init_e, scope)
+                if step.value in self.boxed_muts:
+                    facts = {"fresh_array"} if init_e.op in {"gen", "zeros"} else set()
+                    self.emit("slot_store", self.slot_kinds[step.value], (val_ssa,), imm=step.value,
+                              facts=facts, void=True, at=step.at)
+                else:
+                    scope[step.value] = val_ssa
+                    env[step.value] = val_ssa
+            elif op == "store":
+                idx_ssa = self.lower_expr(step.args[0], scope)
+                val_ssa = self.lower_expr(step.args[1], scope)
                 facts = {"in_bounds"} if self.verified else set()
-                arr_kind = self._kind_of(arr_ssa)
-                env[step.value] = self.emit("update_array", arr_kind, (arr_ssa, idx_ssa, val_ssa), facts=facts)
-            elif step.op == "return":
-                val_ssa = self.lower_expr(step.args[0], env)
-                self.emit("return", step.args[0].kind, (val_ssa,), void=True)
-                return ""
-            else:
-                last = self.lower_expr(step, env)
-        return last
+                if step.value in self.boxed_muts:
+                    arr_k = self.slot_kinds[step.value]
+                    self.emit("slot_array_store", arr_k, (idx_ssa, val_ssa), imm=step.value,
+                              facts=facts, void=True, at=step.at)
+                else:
+                    arr_ssa = scope[step.value]
+                    arr_kind = self._kind_of(arr_ssa)
+                    updated = self.emit("update_array", arr_kind, (arr_ssa, idx_ssa, val_ssa),
+                                        facts=facts, at=step.at)
+                    scope[step.value] = updated
+                    env[step.value] = updated
+            elif op == "write":
+                cell_e, rhs_e = step.args
+                idx_ssa = self.lower_expr(cell_e.args[0], scope)
+                val_ssa = self.lower_expr(rhs_e, scope)
+                facts = {"in_bounds"} if self.verified else set()
+                self.emit("cell_write", step.kind, (idx_ssa, val_ssa), imm=cell_e.value,
+                          facts=facts, void=True, at=step.at)
+            elif op == "while":
+                cond_e = step.args[0]
+                body_e = step.args[-1]
 
-    def _kind_of(self, ssa: str) -> str:
-        for ins in self.instrs:
-            if ins.dst == ssa:
-                return ins.kind
-        return "u32"
+                def build_cond(_ce=cond_e, _sc=scope):
+                    c_ssa = self.lower_expr(_ce, _sc.copy())
+                    self.emit("yield_val", "bool", (c_ssa,), void=True, at=_ce.at)
+                    return c_ssa
+
+                def build_body(_be=body_e, _sc=scope):
+                    self.lower_block(_be, _sc.copy())
+                    return ""
+
+                cond_reg, _ = self._capture_region(build_cond)
+                body_reg, _ = self._capture_region(build_body)
+                self.emit("while_region", "unit", regions=(cond_reg, body_reg), void=True, at=step.at)
+                last = ""
+            elif op == "return":
+                val_ssa = self.lower_expr(step.args[0], scope)
+                self.emit("return", step.args[0].kind, (val_ssa,), void=True, at=step.at)
+                return ""
+            elif op == "assert_fact":
+                # Ghost assertions are erased prior to runtime VIR lowering.
+                continue
+            else:
+                last = self.lower_expr(step, scope)
+        # Propagate straight-line SSA reassignments back into parent scope when unboxed.
+        for k_var in list(env):
+            if k_var in scope and k_var not in self.boxed_muts:
+                env[k_var] = scope[k_var]
+        return last
 
     def lower_expr(self, e: Expr, env: dict[str, str]) -> str:
         op, k, v, args = e.op, e.kind, e.value, e.args
         if op == "var":
+            if v in self.boxed_muts:
+                return self.emit("slot_load", k, imm=v, at=e.at)
+            return env[v]
+        if op == "loan":
             return env[v]
         if op == "int":
-            return self.emit("const_int", k, imm=v)
+            return self.emit("const_int", k, imm=v, at=e.at)
         if op == "bool":
-            return self.emit("const_bool", "bool", imm=v)
+            return self.emit("const_bool", "bool", imm=v, at=e.at)
+        if op == "none":
+            return self.emit("none", k, at=e.at)
+        if op == "some":
+            inner = self.lower_expr(args[0], env)
+            return self.emit("some", k, (inner,), at=e.at)
+        if op in {"is_none", "is_some"}:
+            inner = self.lower_expr(args[0], env)
+            return self.emit(op, "bool", (inner,), at=e.at)
+        if op == "ok":
+            inner = self.lower_expr(args[0], env)
+            return self.emit("ok", k, (inner,), at=e.at)
+        if op == "err":
+            return self.emit("err", k, imm=v, at=e.at)
+        if op == "try":
+            inner = self.lower_expr(args[0], env)
+            return self.emit("try_prop", k, (inner,), at=e.at)
+        if op == "val_unwrap":
+            inner = self.lower_expr(args[0], env)
+            facts = {"ok_proved"} if self.verified else set()
+            return self.emit("val_unwrap", k, (inner,), facts=facts, at=e.at)
         if op == "cast":
             inner = self.lower_expr(args[0], env)
-            return self.emit("cast", k, (inner,), facts={"no_overflow"} if self.verified else set())
-        if op in {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "and", "or"}:
+            return self.emit("cast", k, (inner,), facts={"no_overflow"} if self.verified else set(), at=e.at)
+        if op in {"and", "or"}:
+            if _is_eager_total_expr(args[1], self.types, self.verified, self.boxed_muts):
+                lhs = self.lower_expr(args[0], env)
+                rhs = self.lower_expr(args[1], env)
+                return self.emit("binop", "bool", (lhs, rhs), imm=op, at=e.at)
+            lhs = self.lower_expr(args[0], env)
+
+            def build_yes(_op=op, _rhs=args[1], _env=env):
+                if _op == "or":
+                    t_ssa = self.emit("const_bool", "bool", imm="true", at=_rhs.at)
+                    self.emit("yield_val", "bool", (t_ssa,), void=True, at=_rhs.at)
+                    return t_ssa
+                r_ssa = self.lower_expr(_rhs, _env.copy())
+                self.emit("yield_val", "bool", (r_ssa,), void=True, at=_rhs.at)
+                return r_ssa
+
+            def build_no(_op=op, _rhs=args[1], _env=env):
+                if _op == "and":
+                    f_ssa = self.emit("const_bool", "bool", imm="false", at=_rhs.at)
+                    self.emit("yield_val", "bool", (f_ssa,), void=True, at=_rhs.at)
+                    return f_ssa
+                r_ssa = self.lower_expr(_rhs, _env.copy())
+                self.emit("yield_val", "bool", (r_ssa,), void=True, at=_rhs.at)
+                return r_ssa
+
+            yes_reg, _ = self._capture_region(build_yes)
+            no_reg, _ = self._capture_region(build_no)
+            return self.emit("if_region", "bool", (lhs,), regions=(yes_reg, no_reg), at=e.at)
+        if op == "chain":
+            first_ssa = self.lower_expr(args[0], env)
+            cmp_ops = v.split()
+            step_regs = []
+            for child in args[1:]:
+                def build_step(_ch=child, _env=env):
+                    s_ssa = self.lower_expr(_ch, _env.copy())
+                    self.emit("yield_val", _ch.kind, (s_ssa,), void=True, at=_ch.at)
+                    return s_ssa
+                reg, _ = self._capture_region(build_step)
+                step_regs.append(reg)
+            meta = tuple((cop, args[0].kind) for cop in cmp_ops)
+            return self.emit("chain_region", "bool", (first_ssa,), imm=v,
+                             regions=tuple(step_regs), region_meta=meta, at=e.at)
+        if op in {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="}:
             lhs = self.lower_expr(args[0], env)
             rhs = self.lower_expr(args[1], env)
             facts: set[str] = set()
@@ -124,125 +341,260 @@ class _VirLowerer:
                 facts.add("no_overflow")
                 if op in {"/", "%"}:
                     facts.add("nonzero_divisor")
-            return self.emit("binop", k, (lhs, rhs), imm=op, facts=facts)
+            ins_kind = "bool" if op in {"==", "!=", "<", "<=", ">", ">="} else k
+            imm_info = f"{op}:{args[0].kind}" if ins_kind == "bool" else op
+            return self.emit("binop", ins_kind, (lhs, rhs), imm=op,
+                             region_meta=(("operand_kind", args[0].kind),) if ins_kind == "bool" else (),
+                             facts=facts, at=e.at)
         if op in {"not", "neg"}:
             inner = self.lower_expr(args[0], env)
             facts = {"no_overflow"} if (self.verified and op == "neg") else set()
-            return self.emit("unop", k, (inner,), imm=op, facts=facts)
+            return self.emit("unop", k, (inner,), imm=op, facts=facts, at=e.at)
         if op == "builtin":
             b_args = tuple(self.lower_expr(a, env) for a in args)
             facts = {"no_overflow"} if self.verified else set()
-            return self.emit("builtin", k, b_args, imm=v, facts=facts)
+            if self.verified and v == "check":
+                facts.add("check_proved")
+            return self.emit("builtin", k, b_args, imm=v, facts=facts,
+                             region_meta=tuple((f"arg{i}", a.kind) for i, a in enumerate(args)), at=e.at)
+        if op == "len":
+            arr = self.lower_expr(args[0], env)
+            return self.emit("len", "u32", (arr,), at=e.at)
+        if op == "zeros":
+            n_ssa = self.lower_expr(args[0], env)
+            return self.emit("zeros", k, (n_ssa,), at=e.at)
         if op == "index":
             arr = self.lower_expr(args[0], env)
             idx = self.lower_expr(args[1], env)
-            return self.emit("index", k, (arr, idx), facts={"in_bounds"} if self.verified else set())
+            return self.emit("index", k, (arr, idx), facts={"in_bounds"} if self.verified else set(), at=e.at)
+        if op == "cell":
+            idx = self.lower_expr(args[0], env)
+            return self.emit("cell_read", k, (idx,), imm=v, facts={"in_bounds"} if self.verified else set(), at=e.at)
         if op == "get":
             rec = self.lower_expr(args[0], env)
-            return self.emit("get_field", k, (rec,), imm=v)
+            return self.emit("get_field", k, (rec,), imm=v,
+                             region_meta=(("record_kind", args[0].kind),), at=e.at)
         if op == "construct":
             dom = self.types[v]
-            facts = {"valid_domain"} if self.verified else set()
+            validating = "!" in k
+            facts = {"valid_domain"} if (self.verified and not validating) else set()
             if dom.base:
                 inner = self.lower_expr(args[0], env)
-                return self.emit("construct_nominal", k, (inner,), imm=v, facts=facts)
+                op_name = "validate_nominal" if validating else "construct_nominal"
+                return self.emit(op_name, k, (inner,), imm=v, facts=facts, at=e.at)
             if args and args[0].op == "var":
                 base_rec = self.lower_expr(args[0], env)
+                if validating:
+                    f_ssas = []
+                    f_meta = []
+                    for fld in args[1:]:
+                        f_ssas.append(self.lower_expr(fld.args[0], env))
+                        f_meta.append(("field", fld.value))
+                    return self.emit("validate_record_update", k, (base_rec, *f_ssas), imm=v,
+                                     region_meta=tuple(f_meta), at=e.at)
                 cur = base_rec
                 for fld in args[1:]:
                     f_val = self.lower_expr(fld.args[0], env)
-                    cur = self.emit("update_record", k, (cur, f_val), imm=fld.value, facts=facts)
+                    cur = self.emit("update_record", k, (cur, f_val), imm=fld.value, facts=facts, at=e.at)
                 return cur
             field_names = [fn for fn, _ in dom.fields]
             by_field = {fld.value: self.lower_expr(fld.args[0], env) for fld in args}
             ordered = tuple(by_field[fn] for fn in field_names)
-            return self.emit("alloc_record", k, ordered, imm=v, facts=facts)
+            op_name = "validate_record" if validating else "alloc_record"
+            return self.emit(op_name, k, ordered, imm=v, facts=facts, at=e.at)
+        if op == "call":
+            c_args = tuple(self.lower_expr(a, env) for a in args)
+            facts = {"pre_proved"} if self.verified else set()
+            return self.emit("call", k, c_args, imm=v, facts=facts, at=e.at)
+        if op == "block":
+            return self.lower_block(e, env)
         if op == "if":
             cond = self.lower_expr(args[0], env)
-            # Straight-line select lowering for pure value `if` in VIR
-            yes_env = env.copy()
-            no_env = env.copy()
-            yes_v = self.lower_block(args[1], yes_env)
-            no_v = self.lower_block(args[2], no_env)
-            return self.emit("select", k, (cond, yes_v, no_v))
-        raise Diagnostic("UNSUPPORTED", e.at, f"VIR subset does not lower {op}")
+            if (k not in {"unit", "never"}
+                    and _is_eager_total_expr(args[1], self.types, self.verified, self.boxed_muts)
+                    and _is_eager_total_expr(args[2], self.types, self.verified, self.boxed_muts)):
+                yes_v = self.lower_block(args[1], env.copy())
+                no_v = self.lower_block(args[2], env.copy())
+                return self.emit("select", k, (cond, yes_v, no_v), at=e.at)
+
+            def build_branch(blk: Expr):
+                b_env = env.copy()
+                val_s = self.lower_block(blk, b_env)
+                if blk.kind not in {"unit", "never"} and val_s:
+                    self.emit("yield_val", blk.kind, (val_s,), void=True, at=blk.at)
+                return val_s
+
+            yes_reg, _ = self._capture_region(lambda: build_branch(args[1]))
+            no_reg, _ = self._capture_region(lambda: build_branch(args[2]))
+            meta = (("yes_kind", args[1].kind), ("no_kind", args[2].kind))
+            is_void = k == "unit"
+            return self.emit("if_region", k, (cond,), regions=(yes_reg, no_reg),
+                             region_meta=meta, void=is_void, at=e.at)
+        if op == "match":
+            subj = self.lower_expr(args[0], env)
+            payload_k = args[0].kind.split("!")[0]
+            arm_regs = []
+            arm_meta = []
+            for arm in args[1:]:
+                def build_arm(_arm=arm):
+                    a_env = env.copy()
+                    binder_ssa = ""
+                    if _arm.op == "ok":
+                        binder_ssa = self.emit("match_payload", payload_k, (subj,), imm=_arm.value, at=_arm.at)
+                        a_env[_arm.value] = binder_ssa
+                    branch = _arm.args[0]
+                    val_s = (self.lower_block(branch, a_env)
+                             if branch.op == "block" else self.lower_expr(branch, a_env))
+                    if _arm.kind not in {"unit", "never"} and val_s:
+                        self.emit("yield_val", _arm.kind, (val_s,), void=True, at=_arm.at)
+                    return binder_ssa
+
+                reg, _ = self._capture_region(build_arm)
+                arm_regs.append(reg)
+                arm_meta.append((arm.op, f"{arm.value}:{arm.kind}"))
+            is_void = k == "unit"
+            return self.emit("match_region", k, (subj,), regions=tuple(arm_regs),
+                             region_meta=tuple(arm_meta), void=is_void, at=e.at)
+        if op == "gen":
+            idx_ssa = self.fresh("%idx")
+
+            def build_gen():
+                g_env = {**env, v: idx_ssa}
+                item_s = self.lower_expr(args[0], g_env)
+                self.emit("yield_val", args[0].kind, (item_s,), void=True, at=args[0].at)
+                return item_s
+
+            gen_reg, _ = self._capture_region(build_gen)
+            return self.emit("gen_region", k, (self.size_ssa,), imm=idx_ssa, regions=(gen_reg,), at=e.at)
+        if op == "sum":
+            idx_ssa = self.fresh("%idx")
+
+            def build_sum():
+                s_env = {**env, v: idx_ssa}
+                item_s = self.lower_expr(args[0], s_env)
+                self.emit("yield_val", "u32", (item_s,), void=True, at=args[0].at)
+                return item_s
+
+            sum_reg, _ = self._capture_region(build_sum)
+            return self.emit("sum_region", "u64", (self.size_ssa,), imm=idx_ssa, regions=(sum_reg,), at=e.at)
+        if op in {"all", "any"}:
+            lo_ssa = self.lower_expr(args[0], env)
+            hi_ssa = self.lower_expr(args[1], env)
+            idx_ssa = self.fresh("%idx")
+
+            def build_q():
+                q_env = {**env, v: idx_ssa}
+                pred_s = self.lower_expr(args[2], q_env)
+                self.emit("yield_val", "bool", (pred_s,), void=True, at=args[2].at)
+                return pred_s
+
+            q_reg, _ = self._capture_region(build_q)
+            return self.emit("quant_region", "bool", (lo_ssa, hi_ssa), imm=f"{op}:{idx_ssa}",
+                             regions=(q_reg,), at=e.at)
+        raise Diagnostic("UNSUPPORTED", e.at, f"VIR cannot lower {op}")
+
+
+def _count_region_uses(regions: tuple[tuple[VirInstr, ...], ...], *, in_loop: bool) -> dict[str, int]:
+    weight = 2 if in_loop else 1
+    uses: dict[str, int] = {}
+    for reg in regions:
+        for ins in reg:
+            for a in ins.args:
+                uses[a] = uses.get(a, 0) + weight
+            if ins.regions:
+                sub_loop = in_loop or ins.op in {"while_region", "gen_region", "sum_region", "quant_region"}
+                for k, cnt in _count_region_uses(ins.regions, in_loop=sub_loop).items():
+                    uses[k] = uses.get(k, 0) + cnt
+    return uses
 
 
 def perceus_analyze(vir: VirFunction, types: dict) -> VirFunction:
     """Koka-style Perceus compile-time ownership, dup/drop insertion, and in-place reuse analysis!"""
-    instrs = list(vir.instructions)
-    heap_ssas = {
-        ins.dst for ins in instrs
-        if ins.dst and _is_heap_aggregate(ins.kind, types)
-    }
+    has_regions = any(bool(ins.regions) for ins in vir.instructions)
 
-    # Compute exact remaining uses after each instruction index `idx`!
-    remaining_after: list[dict[str, int]] = [{} for _ in range(len(instrs) + 1)]
-    counts: dict[str, int] = {h: 0 for h in heap_ssas}
-    for idx in range(len(instrs) - 1, -1, -1):
-        remaining_after[idx + 1] = dict(counts)
-        for arg in instrs[idx].args:
-            if arg in counts:
-                counts[arg] += 1
-        remaining_after[idx] = dict(counts)
+    def analyze_seq(seq: tuple[VirInstr, ...], *, outer_after: dict[str, int], emit_rc_ops: bool) -> tuple[tuple[VirInstr, ...], dict]:
+        instrs = list(seq)
+        heap_ssas = {
+            ins.dst for ins in instrs
+            if ins.dst and _is_heap_aggregate(ins.kind, types)
+        }
+        all_tracked = set(heap_ssas) | set(outer_after)
+        remaining_after: list[dict[str, int]] = [{} for _ in range(len(instrs) + 1)]
+        counts: dict[str, int] = {h: outer_after.get(h, 0) for h in all_tracked}
+        for idx in range(len(instrs) - 1, -1, -1):
+            remaining_after[idx + 1] = dict(counts)
+            ins = instrs[idx]
+            for arg in ins.args:
+                if arg in counts:
+                    counts[arg] += 1
+            if ins.regions:
+                is_loop = ins.op in {"while_region", "gen_region", "sum_region", "quant_region"}
+                reg_uses = _count_region_uses(ins.regions, in_loop=is_loop)
+                for k_u, cnt in reg_uses.items():
+                    if k_u in counts:
+                        counts[k_u] += cnt
+            remaining_after[idx] = dict(counts)
 
-    out: list[VirInstr] = []
-    reuse_updates = 0
-    copy_updates = 0
-    dups_inserted = 0
-    drops_inserted = 0
+        out: list[VirInstr] = []
+        reuse_updates = 0
+        copy_updates = 0
+        dups_inserted = 0
+        drops_inserted = 0
 
-    # Any heap parameter that is NEVER used at all must be dropped immediately on entry!
-    for idx, ins in enumerate(instrs):
-        after_this = remaining_after[idx + 1]
+        for idx, ins in enumerate(instrs):
+            after_this = remaining_after[idx + 1]
 
-        if ins.op in {"update_array", "update_record"}:
-            src = ins.args[0]
-            still_needed = after_this.get(src, 0) > 0
-            if still_needed:
-                # `src` is read again later! Insert `dup(src)` so `src` stays alive and copy into a fresh cell!
-                out.append(VirInstr("", "dup", ins.kind, (src,)))
-                dups_inserted += 1
-                new_op = "copy_" + ins.op
-                copy_updates += 1
-                out.append(replace(ins, op=new_op))
+            if ins.regions:
+                is_loop = ins.op in {"while_region", "gen_region", "sum_region", "quant_region"}
+                child_after = {k: (v + 2 if is_loop else v) for k, v in after_this.items()}
+                new_regs = []
+                for reg in ins.regions:
+                    r_seq, r_stats = analyze_seq(reg, outer_after=child_after, emit_rc_ops=False)
+                    new_regs.append(r_seq)
+                    reuse_updates += r_stats["in_place_reuses"]
+                    copy_updates += r_stats["defensive_copies"]
+                ins = replace(ins, regions=tuple(new_regs))
+
+            if ins.op in {"update_array", "update_record"}:
+                src = ins.args[0]
+                still_needed = after_this.get(src, 0) > 0
+                if still_needed:
+                    if emit_rc_ops:
+                        out.append(VirInstr("", "dup", ins.kind, (src,), at=ins.at))
+                        dups_inserted += 1
+                    copy_updates += 1
+                    out.append(replace(ins, op="copy_" + ins.op))
+                else:
+                    reuse_updates += 1
+                    out.append(replace(ins, op="reuse_" + ins.op))
+            elif ins.op in {"return", "yield_val"}:
+                out.append(ins)
             else:
-                # `src` is at its LAST use (`rc == 1`)! Reuse its physical memory slot in place!
-                new_op = "reuse_" + ins.op
-                reuse_updates += 1
-                out.append(replace(ins, op=new_op))
-        elif ins.op == "return":
-            ret_arg = ins.args[0]
-            # If the returned aggregate were somehow referenced more than once in return, handle cleanly;
-            # ownership transfers to caller (no drop of `ret_arg`!).
-            out.append(ins)
-        else:
-            # If a non-consuming read (e.g., `index`, `get_field`, `select`) is the LAST use of a heap aggregate,
-            # emit the read first, then immediately `drop(arg)` to free its slot deterministically!
-            out.append(ins)
-            for arg in dict.fromkeys(ins.args):
-                if arg in heap_ssas and after_this.get(arg, 0) == 0:
-                    out.append(VirInstr("", "drop", "", (arg,)))
-                    drops_inserted += 1
+                out.append(ins)
+                if emit_rc_ops:
+                    for arg in dict.fromkeys(ins.args):
+                        if arg in heap_ssas and after_this.get(arg, 0) == 0:
+                            out.append(VirInstr("", "drop", "", (arg,), at=ins.at))
+                            drops_inserted += 1
 
-        if ins.dst in heap_ssas and after_this.get(ins.dst, 0) == 0:
-            # Defined heap aggregate never used subsequently -> drop immediately!
-            out.append(VirInstr("", "drop", ins.kind, (ins.dst,)))
-            drops_inserted += 1
+            if emit_rc_ops and ins.dst in heap_ssas and after_this.get(ins.dst, 0) == 0:
+                out.append(VirInstr("", "drop", ins.kind, (ins.dst,), at=ins.at))
+                drops_inserted += 1
 
-    stats = {
-        "heap_values": len(heap_ssas),
-        "in_place_reuses": reuse_updates,
-        "defensive_copies": copy_updates,
-        "dups_inserted": dups_inserted,
-        "drops_inserted": drops_inserted,
-    }
-    return replace(vir, instructions=tuple(out), perceus_stats=stats)
+        return tuple(out), {
+            "heap_values": len(heap_ssas),
+            "in_place_reuses": reuse_updates,
+            "defensive_copies": copy_updates,
+            "dups_inserted": dups_inserted,
+            "drops_inserted": drops_inserted,
+        }
+
+    analyzed_instrs, stats = analyze_seq(vir.instructions, outer_after={}, emit_rc_ops=not has_regions)
+    return replace(vir, instructions=analyzed_instrs, perceus_stats=stats)
 
 
 def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]:
-    """Execute VIR with explicit physical heap cells and runtime reference-count verification."""
-    # Physical heap: `cell_id -> {"rc": int, "data": list | dict}`
+    """Execute straight-line VIR with explicit physical heap cells and runtime reference-count verification."""
     heap: dict[int, dict] = {}
     next_cell = 1
     allocations = 0
@@ -257,9 +609,8 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
         return cid
 
     env: dict[str, object] = {}
-    # Determine implicit array length if sized
     inferred_n = None
-    for k, v in inputs.items():
+    for _, v in inputs.items():
         if isinstance(v, list):
             inferred_n = len(v)
             break
@@ -295,12 +646,12 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
                 res = a * b
             elif bop == "/":
                 if "nonzero_divisor" not in ins.facts and b == 0:
-                    raise Diagnostic("DIV_ZERO", At(1, 1), "VIR division by zero")
+                    raise Diagnostic("DIV_ZERO", ins.at, "VIR division by zero")
                 q = abs(a) // abs(b)
                 res = -q if (a < 0) != (b < 0) else q
             elif bop == "%":
                 if "nonzero_divisor" not in ins.facts and b == 0:
-                    raise Diagnostic("DIV_ZERO", At(1, 1), "VIR modulo by zero")
+                    raise Diagnostic("DIV_ZERO", ins.at, "VIR modulo by zero")
                 q = abs(a) // abs(b)
                 if (a < 0) != (b < 0):
                     q = -q
@@ -326,11 +677,11 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
             if "no_overflow" not in ins.facts and ins.kind in RANGES:
                 lo, hi = RANGES[ins.kind]
                 if not lo <= res <= hi:
-                    raise Diagnostic("OVERFLOW", At(1, 1), f"VIR overflow: {res} outside {ins.kind}")
+                    raise Diagnostic("OVERFLOW", ins.at, f"VIR overflow: {res} outside {ins.kind}")
             env[ins.dst] = res
         elif op == "builtin":
             vals = [env[a] for a in ins.args]
-            env[ins.dst] = eval_builtin(At(1, 1), ins.imm, ins.kind, vals, False)
+            env[ins.dst] = eval_builtin(ins, ins.imm, ins.kind, vals, False)
         elif op == "alloc_record":
             dom = types[ins.imm]
             rec_data = {fname: env[ssa] for (fname, _), ssa in zip(dom.fields, ins.args)}
@@ -345,7 +696,7 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
             assert heap[cid]["rc"] >= 1, f"use-after-free on cell {cid}"
             arr = heap[cid]["data"]
             if "in_bounds" not in ins.facts and not 0 <= idx < len(arr):
-                raise Diagnostic("BOUNDS", At(1, 1), "VIR index out of bounds")
+                raise Diagnostic("BOUNDS", ins.at, "VIR index out of bounds")
             env[ins.dst] = arr[idx]
         elif op == "dup":
             cid = env[ins.args[0]]
@@ -359,7 +710,6 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
                 del heap[cid]
         elif op == "reuse_update_array":
             cid, idx, val = env[ins.args[0]], env[ins.args[1]], env[ins.args[2]]
-            # CRITICAL PERCEUS INVARIANT: in-place reuse is ONLY legal when rc == 1!
             if heap[cid]["rc"] != 1:
                 raise AssertionError(f"Perceus soundness violation: reuse_update_array on shared cell rc={heap[cid]['rc']}")
             heap[cid]["data"][idx] = val
@@ -368,7 +718,6 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
         elif op == "copy_update_array":
             cid, idx, val = env[ins.args[0]], env[ins.args[1]], env[ins.args[2]]
             assert heap[cid]["rc"] >= 2, "expected dup before copy_update_array"
-            # Consume one reference from `dup` and allocate a fresh physical copy!
             heap[cid]["rc"] -= 1
             copied = list(heap[cid]["data"])
             copied[idx] = val
@@ -393,7 +742,6 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
         elif op == "return":
             ret_v = env[ins.args[0]]
             if _is_heap_aggregate(ins.kind, types):
-                # Consume caller-returned cell and check ZERO remaining live heap cells (no memory leaks!)
                 assert heap[ret_v]["rc"] == 1, f"returned cell has unexpected rc={heap[ret_v]['rc']}"
                 out_val = list(heap[ret_v]["data"]) if isinstance(heap[ret_v]["data"], list) else dict(heap[ret_v]["data"])
                 del heap[ret_v]
@@ -409,12 +757,14 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
     raise AssertionError("VIR function ended without return")
 
 
-def _vir_scalar_z3(vir: VirFunction) -> tuple[dict[str, z3.ExprRef], z3.ExprRef] | None:
+def _vir_scalar_z3(vir: VirFunction) -> tuple[dict[str, z3.ExprRef], z3.ExprRef, z3.ExprRef] | None:
     """Encode scalar VIR function to Z3 for translation validation of candidate VIR optimizations."""
     params_z3: dict[str, z3.ExprRef] = {}
     env: dict[str, z3.ExprRef] = {}
     constraints = []
     for ins in vir.instructions:
+        if ins.regions:
+            return None
         if ins.op == "param":
             if ins.kind == "bool":
                 v = z3.Bool(ins.imm)
@@ -495,6 +845,15 @@ def validate_vir_rewrite(before: VirFunction, after: VirFunction) -> tuple[bool,
 
 def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tuple[VirFunction, dict]:
     """Constant-fold, simplify algebraic identities (`x + 0`, `x * 1`), DCE, and translation-validate!"""
+    if any(bool(ins.regions) for ins in vir.instructions):
+        return vir, {
+            "accepted": False,
+            "validation": "outside scalar translation-validation subset",
+            "fallback": "kept_unoptimised_baseline",
+            "before_instrs": len(vir.instructions),
+            "after_instrs": len(vir.instructions),
+        }
+
     consts: dict[str, int | bool] = {}
     aliases: dict[str, str] = {}
     new_instrs: list[VirInstr] = []
@@ -517,12 +876,12 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
             a_v, b_v = int(consts[args[0]]), int(consts[args[1]])
             folded = a_v + b_v if ins.imm == "+" else (a_v - b_v if ins.imm == "-" else a_v * b_v)
             if inject_buggy_rewrite:
-                folded += 1  # Deliberate fault for testing fallback safety!
+                folded += 1
             consts[ins.dst] = folded
-            new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), str(folded), ins.facts))
+            new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), str(folded), ins.facts, at=ins.at))
         elif ins.op == "binop" and ins.imm == "+" and args[1] in consts and consts[args[1]] == 0:
             if inject_buggy_rewrite:
-                new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), "0", ins.facts))
+                new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), "0", ins.facts, at=ins.at))
             else:
                 aliases[ins.dst] = args[0]
         elif ins.op == "binop" and ins.imm == "*" and args[1] in consts and consts[args[1]] == 1:
@@ -530,7 +889,6 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
         else:
             new_instrs.append(ins)
 
-    # Backward dead-code elimination (preserve `return`, `dup`, `drop`, and live producers)
     live: set[str] = set()
     kept_rev: list[VirInstr] = []
     for ins in reversed(new_instrs):
@@ -538,6 +896,14 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
             kept_rev.append(ins)
             live.update(ins.args)
     candidate = replace(vir, instructions=tuple(reversed(kept_rev)))
+
+    if candidate.instructions == vir.instructions and not inject_buggy_rewrite:
+        return vir, {
+            "accepted": True,
+            "validation": "already_canonical",
+            "before_instrs": len(vir.instructions),
+            "after_instrs": len(vir.instructions),
+        }
 
     ok, reason = validate_vir_rewrite(vir, candidate)
     if ok:
@@ -547,7 +913,6 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
             "before_instrs": len(vir.instructions),
             "after_instrs": len(candidate.instructions),
         }
-    # Safe fallback rule (language.md §13): keep baseline unoptimised VIR when validation fails or is unavailable!
     return vir, {
         "accepted": False,
         "validation": reason,
@@ -557,20 +922,76 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
     }
 
 
-def compile_to_vir(source: str, types: dict | None = None) -> VirFunction:
-    tmap = dict(_base_types(None)) if types is None else dict(types)
+def lower_function_to_vir(fn: Function, types: dict, *, verified: bool = True, plane: str = "host") -> VirFunction:
+    """Lower an already typechecked One Core `Function` into `VirFunction` with Perceus reuse facts."""
+    boxed = _collect_boxed_mutables(fn.body)
+    return _VirLowerer(types, verified=verified, plane=plane, boxed_muts=boxed).lower_function(fn)
+
+
+def compile_to_vir(source: str, types: dict | None = None, *, fn_name: str | None = None) -> VirFunction:
+    """Compile either a single function or an entry in a unified multi-item `.daj` module to `VirFunction`."""
+    if types is None:
+        try:
+            node = parse_domain_fn(source, body=True)
+            tmap = dict(_base_types(None))
+            plane_info = infer_function_plane(node, types=tmap, enforce_annotations=True)
+            chk = Checker(tmap, {})
+            fn = chk.function(node)
+            validate(fn, tmap, {})
+            verify_domain_fn(chk.proof_function, tmap, {}, 5000, implementations={})
+            return lower_function_to_vir(fn, tmap, verified=True, plane=plane_info["effective_plane"])
+        except Diagnostic as first_err:
+            if first_err.code != "FIXED":
+                raise
+            cat = Catalogue.from_module(source)
+            target = fn_name or list(cat.functions)[-1]
+            fn = cat.functions[target]
+            plane = cat.records[target].get("plane", "host")
+            return lower_function_to_vir(fn, cat.types, verified=not cat.draft, plane=plane)
+
+    tmap = dict(types)
     node = parse_domain_fn(source, body=True)
     plane_info = infer_function_plane(node, types=tmap, enforce_annotations=True)
-    fn = Checker(tmap, {}).function(node)
+    chk = Checker(tmap, {})
+    fn = chk.function(node)
     validate(fn, tmap, {})
-    verify_domain_fn(fn, tmap, {}, 5000, implementations={})
-    return _VirLowerer(tmap, verified=True, plane=plane_info["effective_plane"]).lower_function(fn)
+    verify_domain_fn(chk.proof_function, tmap, {}, 5000, implementations={})
+    return lower_function_to_vir(fn, tmap, verified=True, plane=plane_info["effective_plane"])
+
+
+def serialize_vir_instrs(instrs: tuple[VirInstr, ...]) -> list[dict]:
+    out = []
+    for i in instrs:
+        row = {
+            "dst": i.dst,
+            "op": i.op,
+            "kind": i.kind,
+            "args": list(i.args),
+            "imm": i.imm,
+            "facts": sorted(i.facts),
+        }
+        if i.regions:
+            row["regions"] = [serialize_vir_instrs(reg) for reg in i.regions]
+        out.append(row)
+    return out
 
 
 def command(args) -> int:
     import json
     from library_io import read
-    vir = compile_to_vir(read(args.path))
+
+    name = getattr(args, "name", None)
+    if args.path.suffix == ".toml":
+        cat = Catalogue.load(args.path)
+        target = name or list(cat.functions)[-1]
+        vir = lower_function_to_vir(
+            cat.functions[target],
+            cat.types,
+            verified=not cat.draft,
+            plane=cat.records[target].get("plane", "host"),
+        )
+    else:
+        vir = compile_to_vir(read(args.path), fn_name=name)
     opt_report = None
     if args.optimize:
         vir, opt_report = optimize_vir(vir)
@@ -578,10 +999,7 @@ def command(args) -> int:
         "name": vir.name,
         "plane": vir.plane,
         "perceus": vir.perceus_stats,
-        "instructions": [
-            {"dst": i.dst, "op": i.op, "kind": i.kind, "args": list(i.args), "imm": i.imm, "facts": sorted(i.facts)}
-            for i in vir.instructions
-        ],
+        "instructions": serialize_vir_instrs(vir.instructions),
     }
     if opt_report is not None:
         payload["optimization"] = opt_report

@@ -2088,3 +2088,35 @@ Linux
 .venv/bin/python tools/core/daj.py bootstrap "(x + 7) * 3" --param x:u32 --inputs '{"x": 5}'
 .venv/bin/python tools/core/daj.py studio --port 8765
 ~~~
+
+## Unified `.daj` modules and VIR-to-Wasm/C99 pipeline
+
+You don't need a `.toml` manifest to combine types, proof helpers and
+multiple functions. A single `.daj` file such as
+[patch_doc.daj](unified_examples/patch_doc.daj) can declare leading
+`grant` lines, payload sum types (`type Shape = point | square(side: u32) | ... valid true`),
+three-state `Field[T]`, composed error sets, transparent `refine`
+types, module-encapsulated `opaque type`s, typed `arena`s, erased
+`lemma`s with `ghost let` and `assert ... by { ... };`, `check(...)`
+(with `--draft` turning unproven checks into safe task traps), `val(...)`
+and `try ... else { ... }`. Both [one_emit.py](one_emit.py) (WebAssembly)
+and [c_emit.py](c_emit.py) (ISO C99) lower executable bodies through
+[vir.py](vir.py) with Perceus in-place reuse.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py test tools\core\unified_examples\patch_doc.daj --wasm
+.venv\Scripts\python.exe tools\core\daj.py view tools\core\unified_examples\patch_doc.daj
+.venv\Scripts\python.exe tools\core\daj.py one-wasm tools\core\unified_examples\patch_doc.daj apply_bonus --inputs tools\core\unified_examples\patch_doc.json
+.venv\Scripts\python.exe tools\core\daj.py c-emit tools\core\unified_examples\patch_doc.daj --name apply_bonus --inputs tools\core\unified_examples\patch_doc.json
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py test tools/core/unified_examples/patch_doc.daj --wasm
+.venv/bin/python tools/core/daj.py view tools/core/unified_examples/patch_doc.daj
+.venv/bin/python tools/core/daj.py one-wasm tools/core/unified_examples/patch_doc.daj apply_bonus --inputs tools/core/unified_examples/patch_doc.json
+.venv/bin/python tools/core/daj.py c-emit tools/core/unified_examples/patch_doc.daj --name apply_bonus --inputs tools/core/unified_examples/patch_doc.json
+~~~

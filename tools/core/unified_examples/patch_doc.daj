@@ -1,0 +1,45 @@
+grant fs.read "config/"
+grant clock
+type ReadError = not_found | denied
+type PatchError = ReadError | corrupt
+type Shape = point | square(side: u32) | rect(w: u32, h: u32) valid true
+refine SmallBonus = u32 valid it <= 100
+opaque type SignedStamp = {epoch: u32, tag_ok: u8} valid tag_ok == 1
+lemma perimeter_square_fact(side: u32)
+  pre side <= 10000
+  post side + side + side + side == side * 4
+{
+  assert side + side + side + side == side * 4 by {};
+}
+@shared
+fn shape_perimeter(s: Shape) -> r: u32
+  post s is point => r == 0
+  example shape_perimeter(Shape::point) == 0
+  example shape_perimeter(Shape::square(5)) == 20
+  example shape_perimeter(Shape::rect(7, 3)) == 20
+{
+  match s {
+    point => 0,
+    square(side) => sat_add(sat_add(side, side), sat_add(side, side)),
+    rect(w, h) => sat_add(sat_add(w, h), sat_add(w, h)),
+  }
+}
+@notrap
+fn apply_bonus(s: Shape, patch: Field[u32], default_bonus: SmallBonus) -> r: u64
+  post s is point => patch is empty => r == 0
+  example apply_bonus(Shape::square(5), Field[u32]::unset, SmallBonus(10)) == 30
+  example apply_bonus(Shape::point, Field[u32]::empty, SmallBonus(10)) == 0
+  example apply_bonus(Shape::rect(4, 6), Field[u32]::set(5), SmallBonus(10)) == 25
+{
+  ghost let cap_check: u32 = u32(default_bonus);
+  assert cap_check <= 100 by {
+    perimeter_square_fact(5);
+  };
+  check(default_bonus <= 100);
+  let extra: u32 = match patch {
+    unset => default_bonus,
+    empty => 0,
+    set(v) => v,
+  };
+  u64(shape_perimeter(s)) + u64(extra)
+}

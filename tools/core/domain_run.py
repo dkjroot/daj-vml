@@ -170,6 +170,9 @@ class Machine:
                 local[step.value] = xs[:i] + [value] + xs[i+1:]
             elif step.op in {"let", "mut", "set"}:
                 local[step.value] = self.eval(step.args[0], local)
+            elif step.op == "assert_fact":
+                self.steps(step.args[0].args, local)
+                require(step, self.eval(step.args[1], local, True), "asserted claim failed", step.value)
             else:
                 result = self.eval(step, local)
         for key in env:
@@ -286,6 +289,9 @@ class Machine:
         if op == "try":
             if "err" in a:
                 raise Propagate(a["err"])
+            return a["ok"]
+        if op == "val_unwrap":
+            require(e, "ok" in a, "val(...) encountered unreachable error variant", "E-UNPROVED-VAL")
             return a["ok"]
         if op == "match":
             for arm in args[1:]:

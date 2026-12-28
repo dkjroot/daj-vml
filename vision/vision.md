@@ -729,6 +729,24 @@ Designer–LLM Spec Studio and 2D free-form order marker workbench backed
 by verified `app_update.wasm`, `app_view.wasm`, solver-free `.dajcert`
 checking and live DAJ-in-DAJ compilation.
 
+### Milestone 53 — Unified `.daj` surface-to-VIR compiler pipeline
+
+[parser.py](../tools/core/parser.py), [fmt.py](../tools/core/fmt.py),
+[grammar.py](../tools/core/grammar.py),
+[unified_frontend.py](../tools/core/unified_frontend.py),
+[domain_core.py](../tools/core/domain_core.py) and
+[domain_library.py](../tools/core/domain_library.py) unify host `grant`
+headers, payload sum types, three-state `Field[T]`, composed error sets,
+transparent scalar and sized-array `refine` types, module-encapsulated
+`opaque type` boundaries, typed `arena` declarations, zero-byte erased
+`lemma` / `ghost let` / `assert ... by` blocks, `check(...)` (`--draft`
+versus release `@notrap`), `val(...)` and `try ... else` into single
+multi-item `.daj` modules as well as `.toml` catalogues. Both
+[one_emit.py](../tools/core/one_emit.py) (`daj.one` WebAssembly) and
+[c_emit.py](../tools/core/c_emit.py) (UB-free ISO C99) now lower
+executable bodies through [vir.py](../tools/core/vir.py) with Perceus
+in-place slot reuse and proof-discharged facts.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

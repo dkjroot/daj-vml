@@ -226,8 +226,11 @@ def check_canonical_source(
     if catalogue:
         known_fns |= set(catalogue.functions) | set(catalogue.types)
     for child in ast.children:
-        if child.tag in {"fn", "kernel", "type", "cap"}:
+        if child.tag in {"fn", "kernel", "lemma", "type", "adt", "refine", "opaque_type", "cap", "arena"}:
             known_fns.add(child.value)
+        if child.tag == "arena":
+            low = child.value.lower()
+            known_fns |= {f"{low}_len", f"{low}_get", f"{low}_set", f"{low}_alloc"}
 
     pure_fns: set[str] = set()
     for child in ast.children:

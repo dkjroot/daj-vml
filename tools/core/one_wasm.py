@@ -16,7 +16,7 @@ from tree import Diagnostic
 
 
 class Image:
-    def __init__(self, library, name, *, grant=None, keep_checks=False):
+    def __init__(self, library, name, *, grant=None, keep_checks=False, optimize=False):
         self.library = library
         self.fn = library.functions[name]
         self.keep_checks = keep_checks
@@ -24,13 +24,15 @@ class Image:
         require(fn, (not fn.loan and grant is None) or
                 (fn.loan and (fn.atomic or fn.loan[1].startswith("&read ")) and type_name(fn.loan[1]) == grant),
                 "Wasm loans require a matching capability grant", "CAPABILITY")
-        emitter = Emitter(library, name, keep_checks=keep_checks)
+        emitter = Emitter(library, name, keep_checks=keep_checks, optimize=optimize)
         self.tags = emitter.tags
         self.pre_lowered = emitter.pre_lowered
         self.linked = tuple(emitter.names)
         self.binary = bytes(wasmtime.wat2wasm(emitter.module()))
         self.omitted_preconditions = dict(emitter.omitted_preconditions)
         self.omitted_constructions = dict(emitter.omitted_constructions)
+        self.omitted_checks = dict(emitter.omitted_checks)
+        self.vir_perceus = dict(emitter.vir_perceus)
         self.digest = sha256(self.binary).hexdigest()
         config = wasmtime.Config()
         config.consume_fuel = True
@@ -48,6 +50,8 @@ class Image:
             keep_checks=self.keep_checks,
             omitted_preconditions=self.omitted_preconditions,
             omitted_constructions=self.omitted_constructions,
+            omitted_checks=self.omitted_checks,
+            vir_perceus=self.vir_perceus,
         )
 
     def invoke(self, inputs):
@@ -165,8 +169,13 @@ class Arena:
 def command(args):
     from library_io import load
     pure = load(args.library) if getattr(args, "library", None) else None
-    lib = Catalogue.load(args.path, pure=pure)
-    image = Image(lib, args.name, keep_checks=getattr(args, "keep_checks", False))
+    lib = Catalogue.load(args.path, pure=pure, draft=getattr(args, "draft", False))
+    image = Image(
+        lib,
+        args.name,
+        keep_checks=getattr(args, "keep_checks", False),
+        optimize=getattr(args, "optimize", False),
+    )
     report = image.report()
     if args.inputs:
         data = json.loads(read(args.inputs), object_pairs_hook=distinct)

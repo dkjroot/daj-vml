@@ -11,6 +11,7 @@ import z3
 
 from discovery import digest, revision
 from core_check import validate, validate_rule
+from core_ir import element
 from domain_core import Checker, require, type_name, typed_domain, variants, walk
 from domain_proof import Proof, Result, verify
 from domain_run import Machine
@@ -130,17 +131,76 @@ def compare(types, wanted, candidate, timeout_ms):
 
 
 class Catalogue:
-    def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None):
+    def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None,
+                 module_name="main", base_catalogue=None, draft=False, lemmas_ast=(), fn_owners=None):
+        from planes import infer_function_plane
         from unified import admit, connect
+        from unified_frontend import (
+            UnifiedContext,
+            register_adt_node,
+            register_arena_node,
+            register_lemma_node,
+            register_opaque_node,
+            register_refine_node,
+        )
+        from host_grants import GrantRequest
+
         self.pure = pure
+        self.draft = draft
+        self.ctx = (
+            base_catalogue.ctx.clone(module_name=module_name)
+            if base_catalogue is not None
+            else UnifiedContext(module_name=module_name)
+        )
         evidence = {}
-        self.types, self.functions, self.records = {}, {}, {}
+        self.types = dict(base_catalogue.types) if base_catalogue is not None else {}
+        self.functions = dict(base_catalogue.functions) if base_catalogue is not None else {}
+        self.records = {k: dict(v) for k, v in base_catalogue.records.items()} if base_catalogue is not None else {}
         self.timeout_ms = timeout_ms
-        self.raw = sources
-        for shared, source in [(True, read(SHARED)), (False, declarations)]:
+        self.raw = {**(base_catalogue.raw if base_catalogue is not None else {}), **sources}
+        synthesized_headers = {
+            k: replace(f, body=None)
+            for k, f in (base_catalogue.functions.items() if base_catalogue is not None else ())
+        }
+
+        def _record_type(t, spec_text, *, is_shared: bool):
+            review = (
+                dict(decision="core")
+                if (is_shared or t.name in self.ctx.synthesized_entries)
+                else review_entry(t.name, decisions.get(t.name))
+            )
+            similar = [k for k, prior in self.types.items() if replace(prior, name=t.name) == t]
+            imports = {
+                v: self.records[v]["revision"]
+                for _, kind in t.fields
+                if (v := (element(kind) if kind.startswith("[") else kind).removeprefix("?")) in self.types
+                and v in self.records
+            }
+            self.types[t.name] = t
+            self.records[t.name] = dict(
+                category="capability" if t.size else "type",
+                spec=spec_text,
+                review=review,
+                imports=imports,
+                same_representation_and_rule=similar,
+                revision=digest([revision(t), imports]),
+            )
+
+        type_batches = declarations if isinstance(declarations, list) else [(module_name, declarations)]
+        init_batches = ([] if base_catalogue is not None else [(True, "core", read(SHARED))]) + [
+            (False, m, s) for m, s in type_batches
+        ]
+        for shared, mod_owner, source in init_batches:
+            prev_mod = self.ctx.module_name
+            self.ctx.module_name = mod_owner
             nodes = parse(source, fragment="types", domain=True).children
             lines = source.splitlines()
             for index, node in enumerate(nodes):
+                stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
+                spec = "\n".join(lines[node.at.line - 1:stop]).strip()
+                if node.tag == "grant":
+                    self.ctx.grants.append(GrantRequest(node.value, node.children[0].value if node.children else ""))
+                    continue
                 if node.tag == "provider":
                     model = self.types.get(node.value)
                     require(node, model and model.size and not model.transactional,
@@ -152,32 +212,98 @@ class Catalogue:
                     record.update(transactional=True, spec=record["spec"] + "\n@transactional spec " + node.value,
                                   revision=digest([revision(self.types[node.value]), record["imports"]]))
                     continue
-                t = typed_domain(node, self.types)
+                if node.tag == "adt":
+                    before_types = set(self.types)
+                    t = register_adt_node(node, self.types, self.ctx, timeout_ms=timeout_ms)
+                    for ft_name in sorted(set(self.types) - before_types - {t.name}):
+                        if ft_name not in self.records:
+                            _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
+                    _record_type(t, spec, is_shared=shared)
+                    continue
+                if node.tag == "refine":
+                    before_types = set(self.types)
+                    t = register_refine_node(node, self.types, self.ctx, timeout_ms=timeout_ms)
+                    for ft_name in sorted(set(self.types) - before_types - ({t.name} if t else set())):
+                        if ft_name not in self.records:
+                            _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
+                    if t is not None:
+                        _record_type(t, spec, is_shared=shared)
+                    continue
+                if node.tag == "opaque_type":
+                    before_types = set(self.types)
+                    t = register_opaque_node(node, self.types, self.ctx, timeout_ms=timeout_ms)
+                    for ft_name in sorted(set(self.types) - before_types - {t.name}):
+                        if ft_name not in self.records:
+                            _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
+                    _record_type(t, spec, is_shared=shared)
+                    continue
+                if node.tag == "arena":
+                    added_types, added_fns = register_arena_node(
+                        node, self.types, synthesized_headers, self.functions, self.ctx, timeout_ms=timeout_ms
+                    )
+                    for _, t_dom, t_src in added_types:
+                        _record_type(t_dom, t_src, is_shared=True)
+                    for fn_name, fn_obj, proof_rep, fn_spec, fn_full in added_fns:
+                        pins = {
+                            k: self.records[k]["revision"]
+                            for ut in {fn_obj.kind, *(tk for _, tk in fn_obj.params)}
+                            for part in type_name(ut).split("!")
+                            if (k := (element(part) if part.startswith("[") else part).removeprefix("?")) in self.records
+                        }
+                        self.records[fn_name] = dict(
+                            category="function",
+                            review=dict(decision="core"),
+                            imports={},
+                            types=pins,
+                            proof_key=digest([revision(fn_obj), pins, {}, False]),
+                            proof="checked",
+                            revision=digest([revision(fn_obj), pins, {}]),
+                            **proof_rep,
+                        )
+                    continue
+                before_types = set(self.types)
+                t = typed_domain(node, self.types, ctx=self.ctx)
+                for ft_name in sorted(set(self.types) - before_types - {t.name}):
+                    if ft_name not in self.records:
+                        _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
                 validate_rule(t, self.types)
-                review = dict(decision="core") if shared else review_entry(t.name, decisions.get(t.name))
                 Proof(self.types, timeout_ms).check_type(t)
-                similar = [k for k, prior in self.types.items() if replace(prior, name=t.name) == t]
-                imports = {v: self.records[v]["revision"] for _, kind in t.fields
-                           if (v := kind.removeprefix("?")) in self.types}
-                self.types[t.name] = t
-                stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
-                spec = "\n".join(lines[node.at.line - 1:stop]).strip()
-                self.records[t.name] = dict(category="capability" if t.size else "type", spec=spec, review=review,
-                                            imports=imports, same_representation_and_rule=similar,
-                                            revision=digest([revision(t), imports]))
-        headers, bodies = {}, {}
+                _record_type(t, spec, is_shared=shared)
+            self.ctx.module_name = prev_mod
+
+        headers, bodies = dict(synthesized_headers), {}
+        resolved_owners = dict(fn_owners or {})
         if pure:
             connect(self, pure, headers)
-        for name, (spec, source) in sources.items():
+        for name, entry_val in sources.items():
+            if isinstance(entry_val, tuple) and len(entry_val) == 3 and not isinstance(entry_val, ArraySource):
+                spec, source, fn_owner = entry_val
+                self.raw[name] = (spec, source)
+            else:
+                spec, source = entry_val
+                fn_owner = resolved_owners.get(name, module_name)
+            resolved_owners[name] = fn_owner
             node = function(spec)
             require(node, name not in self.records, f"duplicate entry {name}", "NAME")
             require(node, node.value == name, "name differs from approved declaration", "FIXED")
-            headers[name] = Checker(self.types, {}).function(node)
+            before_types = set(self.types)
+            headers[name] = Checker(self.types, {}, ctx=self.ctx, caller_module=fn_owner).function(node)
+            for ft_name in sorted(set(self.types) - before_types):
+                if ft_name not in self.records:
+                    _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
             validate(headers[name], self.types, {}, declaration=True)
             bodies[name] = function(source, body=True)
             require(node, replace(bodies[name], children=bodies[name].children[:-1]) == node,
                     f"{name} changed its approved declaration", "FIXED")
+
+        for lem_node in lemmas_ast:
+            register_lemma_node(lem_node, self.types, headers, self.functions, self.ctx, timeout_ms=timeout_ms)
+
         active = set()
+        callee_planes = {
+            k: base_catalogue.records[k].get("plane", "host")
+            for k in (base_catalogue.functions if base_catalogue is not None else ())
+        }
 
         def register(name):
             if name in self.functions:
@@ -186,15 +312,25 @@ class Catalogue:
             require(node, name not in active, f"recursive dependency on {name}", "CYCLE")
             active.add(name)
             review = review_entry(name, decisions.get(name), component=True)
-            checker = Checker(self.types, headers)
+            before_types = set(self.types)
+            checker = Checker(self.types, headers, ctx=self.ctx, caller_module=resolved_owners.get(name, module_name))
             array = isinstance(sources[name], ArraySource)
             if array:
                 fn, proof = array_leaf(sources[name], headers[name], timeout_ms)
+                proof_fn = fn
+                proof_calls = set()
             else:
                 fn = checker.function(node)
+                proof_fn = checker.proof_function
+                proof_calls = checker.proof_calls
+            for ft_name in sorted(set(self.types) - before_types):
+                if ft_name not in self.records:
+                    _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
             require(node, replace(fn, body=None) == headers[name], "contract mismatch", "FIXED")
             for target in sorted(checker.calls):
                 register(target)
+            plane_info = infer_function_plane(node, types=self.types, callee_planes=callee_planes, enforce_annotations=True)
+            callee_planes[name] = plane_info["effective_plane"]
             for root in (*fn.pre, *fn.post, fn.body):
                 for expr in walk(root):
                     if (expr.op in {"var", "let", "mut", "ok", "when_ok", "when_some", "all", "any", "gen", "sum"}
@@ -203,37 +339,89 @@ class Catalogue:
             if checker.calls.intersection({*dict(fn.params), fn.result, fn.size}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
             validate(fn, self.types, {k: headers[k] for k in checker.calls})
+            if proof_fn is not fn:
+                all_h = {**headers, **self.ctx.lemmas}
+                validate(proof_fn, self.types, {k: all_h[k] for k in proof_calls})
+
+            # Transitive @notrap / trap-risk check across callees!
+            anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
+            trapping_callees = [
+                c for c in sorted(checker.calls)
+                if self.ctx.trap_profiles.get(c, {}).get("may_trap", False)
+            ]
+            infallible_sig = "!" not in fn.kind and not fn.atomic
+            if not self.draft and ("notrap" in anns or "guaranteed" in anns or infallible_sig) and trapping_callees:
+                raise Diagnostic(
+                    "E-TRAP-RISK",
+                    fn.at,
+                    f"release build of {fn.name} cannot guarantee @notrap: calls potentially trapping helper(s) {trapping_callees}",
+                )
+
             links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}
             uses = {fn.kind, *(k for _, k in fn.params)}
             for root in (*fn.pre, *fn.post, fn.body):
                 uses.update(e.kind for e in walk(root))
             pins = {k: self.records[k]["revision"] for t in uses for part in type_name(t).split("!")
-                    if (k := part.split("]")[-1].removeprefix("?")) in self.types}
+                    if (k := (element(part) if part.startswith("[") else part).removeprefix("?")) in self.types
+                    and k in self.records}
             key = digest([revision(fn), pins, links, array])
             reused = False
+            unproved_reason = None
             try:
-                if not array and previous and key in previous._evidence:
+                if not array and previous and key in previous._evidence and proof_fn is fn and not self.draft:
                     proof = json.loads(previous._evidence[key])
                     Machine(self.types, self.functions).run(fn, proof["sample"])
                     reused = True
                 elif not array:
-                    proof = verify(fn, self.types, {k: headers[k] for k in checker.calls}, timeout_ms,
-                                   implementations=self.functions)
+                    all_h = {**headers, **self.ctx.lemmas}
+                    all_impls = {**self.functions, **self.ctx.lemma_impls}
+                    proof = verify(proof_fn, self.types, {k: all_h[k] for k in proof_calls}, timeout_ms,
+                                   implementations=all_impls)
+                    if proof_fn is not fn:
+                        Machine(self.types, self.functions).run(fn, proof["sample"])
             except Diagnostic as exc:
-                exc.message = f"{name}: {exc.message}"
-                raise
+                if self.draft and not array:
+                    unproved_reason = f"{exc.code}: {exc.message}"
+                    proof = dict(status="draft", guaranteed=False, checks=0)
+                else:
+                    if not exc.message.startswith(f"{name}:"):
+                        exc.message = f"{name}: {exc.message}"
+                    raise
+
+            may_trap = bool(trapping_callees) or (self.draft and (checker.explicit_checks > 0 or unproved_reason is not None))
+            notrap_proved = (not may_trap) and (unproved_reason is None)
+            if not self.draft and "notrap" in anns and not notrap_proved:
+                raise Diagnostic("E-NOTRAP", fn.at, f"could not prove @notrap for {fn.name}")
+
+            self.ctx.trap_profiles[name] = {
+                "name": name,
+                "mode": "draft" if self.draft else "release",
+                "explicit_checks": checker.explicit_checks,
+                "proved_checks_elided": checker.explicit_checks if (not self.draft and checker.explicit_checks > 0) else 0,
+                "may_trap": may_trap,
+                "notrap_proved": notrap_proved,
+                "guaranteed": notrap_proved and infallible_sig,
+                "trapping_callees": trapping_callees,
+                "draft_unproved_obligation": unproved_reason,
+            }
+            if may_trap:
+                proof = {**proof, "guaranteed": False}
+
             evidence[key] = json.dumps(proof)
             self.records[name] = dict(category="function", review=review, imports=links, types=pins,
-                                      proof_key=key, proof="reused" if reused else "checked",
+                                      proof_key=key, proof="reused" if reused else ("draft" if unproved_reason else "checked"),
                                       revision=digest([revision(fn), pins, links]),
+                                      plane=plane_info["effective_plane"],
+                                      may_trap=may_trap,
                                       **proof)
             self.functions[name] = fn
             active.remove(name)
 
         for name in sorted(sources):
             register(name)
+        base_keys = set(base_catalogue.records) if base_catalogue is not None else set()
         extra = set(decisions) - {k for k, v in self.records.items()
-                                  if v["review"]["decision"] != "core" and v.get("profile") != "pure"}
+                                  if k not in base_keys and v["review"]["decision"] != "core" and v.get("profile") != "pure"}
         if extra:
             raise Diagnostic("REVIEW", At(1, 1), f"stale review entries {sorted(extra)}")
         # Type fields and calls point only to earlier verified entries. Surface
@@ -254,9 +442,10 @@ class Catalogue:
         # Retain the v1 store identity when there are no retired names.
         self.snapshot = digest({k: [r["revision"], r["review"]] + ([r["replacement"]] if r.get("replacement") else [])
                                 for k, r in self.records.items()})
+        self.grants = tuple(self.ctx.grants)
 
     @staticmethod
-    def sources(path, *, ancestors=()):
+    def _sources_detailed(path, *, ancestors=()):
         path = path.resolve()
         if path in ancestors or len(ancestors) >= 32:
             raise Diagnostic("CYCLE", At(1, 1), "repeated or excessively deep catalogue base")
@@ -265,8 +454,11 @@ class Catalogue:
         if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
                 or not isinstance(data["component"], list)):
             raise ValueError("expected types, review and component entries")
-        types, sources, reviews = (Catalogue.sources(path.parent / parent, ancestors=(*ancestors, path))
-                                   if parent else ("", {}, {}))
+        types_batches, sources, reviews, owners = (
+            Catalogue._sources_detailed(path.parent / parent, ancestors=(*ancestors, path))
+            if parent else ([], {}, {}, {})
+        )
+        mod_owner = path.stem
         if reviews.keys() & data["review"].keys():
             raise ValueError("local decisions cannot override a base review")
         reviews.update(data["review"])
@@ -283,16 +475,101 @@ class Catalogue:
             require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
             body = read(path.parent / row["body"])
             sources[node.value] = ArraySource(spec, body) if array else (spec, body)
-        return types + read(path.parent / data["types"]) + "\n", sources, reviews
+            owners[node.value] = mod_owner
+        return [*types_batches, (mod_owner, read(path.parent / data["types"]) + "\n")], sources, reviews, owners
+
+    @staticmethod
+    def sources(path, *, ancestors=()):
+        types_batches, sources, reviews, _ = Catalogue._sources_detailed(path, ancestors=ancestors)
+        return "".join(chunk for _, chunk in types_batches), sources, reviews
 
     @classmethod
-    def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None):
-        declarations, sources, reviews = cls.sources(path)
+    def from_module(cls, source: str, *, module_name: str = "main", timeout_ms: int = 5000,
+                    pure=None, previous=None, base_catalogue: "Catalogue | None" = None,
+                    draft: bool = False) -> "Catalogue":
+        """Compile and verify a unified multi-item `.daj` module directly into a `Catalogue`."""
+        from fmt import format_source
+
+        ast = parse(source, "rust", fragment="module", domain=True)
+        type_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+        type_nodes = tuple(c for c in ast.children if c.tag in type_tags)
+        lemma_nodes = tuple(c for c in ast.children if c.tag == "lemma")
+        fn_nodes = [c for c in ast.children if c.tag == "fn"]
+
+        types_src = format_source(
+            "\n".join(
+                format_source(
+                    source_chunk,
+                    fragment="types",
+                )
+                for source_chunk in ()
+            ),
+            fragment="types",
+        ) if False else ""
+        if type_nodes:
+            from fmt import _Emitter, _brace_map
+            from parser import lex as _lex
+            em = _Emitter(_brace_map(_lex(source, domain=True)))
+            for tn in type_nodes:
+                em.emit_type_decl(tn)
+            types_src = "\n".join("  " * ln.indent + ln.text for ln in em.lines) + "\n"
+
+        sources_map = {}
+        decisions = {}
+        for t_node in type_nodes:
+            if t_node.tag in {"type", "adt", "opaque_type", "cap"} or (
+                t_node.tag == "refine" and t_node.children[0].tag != "size"
+            ):
+                decisions[t_node.value] = dict(decision="private", reason="local unified module type")
+
+        from fmt import _Emitter, _brace_map
+        from parser import lex as _lex
+        closing = _brace_map(_lex(source, domain=True))
+        for fn_n in fn_nodes:
+            require(fn_n, fn_n.children and fn_n.children[-1].tag == "block",
+                    f"function {fn_n.value} in unified module requires an implementation body", "FIXED")
+            header_n = replace(fn_n, children=fn_n.children[:-1])
+            em_spec = _Emitter(closing)
+            em_spec.emit_function(header_n)
+            spec_s = "\n".join("  " * ln.indent + ln.text for ln in em_spec.lines) + "\n"
+            em_body = _Emitter(closing)
+            em_body.emit_function(fn_n)
+            body_s = "\n".join("  " * ln.indent + ln.text for ln in em_body.lines) + "\n"
+            sources_map[fn_n.value] = (spec_s, body_s, module_name)
+            decisions[fn_n.value] = dict(decision="private", reason="local unified module function", parts="none")
+
+        return cls(
+            [(module_name, types_src)],
+            sources_map,
+            decisions,
+            timeout_ms=timeout_ms,
+            pure=pure,
+            previous=previous,
+            module_name=module_name,
+            base_catalogue=base_catalogue,
+            draft=draft,
+            lemmas_ast=lemma_nodes,
+        )
+
+    @classmethod
+    def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None, draft=False):
+        if Path(path).suffix == ".daj":
+            src = read(path)
+            return cls.from_module(
+                src,
+                module_name=Path(path).stem,
+                timeout_ms=timeout_ms,
+                pure=pure,
+                previous=previous,
+                draft=draft,
+            )
+        declarations, sources, reviews, owners = cls._sources_detailed(path)
         if override:
             name, body = override
             prior = sources[name]
             sources[name] = ArraySource(prior.spec, body) if isinstance(prior, ArraySource) else (prior[0], body)
-        return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous)
+        return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous,
+                   module_name=Path(path).stem, draft=draft, fn_owners=owners)
 
     def run(self, name, inputs):
         machine = Machine(self.types, self.functions)
@@ -323,10 +600,11 @@ def command(args):
         from library_io import load
         from unified import discover, index
         pure = load(args.library) if args.library else None
+        draft = getattr(args, "draft", False)
         prior = None
         for path in args.previous:
-            prior = Catalogue.load(path, pure=pure, previous=prior)
-        library = Catalogue.load(args.path, override=override, pure=pure, previous=prior)
+            prior = Catalogue.load(path, pure=pure, previous=prior, draft=draft)
+        library = Catalogue.load(args.path, override=override, pure=pure, previous=prior, draft=draft)
         code = 0
         if args.run:
             result = library.run(args.run, json.loads(read(args.inputs), object_pairs_hook=distinct))

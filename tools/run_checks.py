@@ -87,6 +87,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar7_stdlib_and_training"], TOOLS / "core"))
         checks.append(("self-hosted DAJ-in-DAJ bootstrap and 21-tool MCP server",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar8_bootstrap"], TOOLS / "core"))
+        checks.append(("unified front-end and VIR pipeline",
+                       [sys.executable, "-m", "unittest", "-q", "test_unified_pipeline"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

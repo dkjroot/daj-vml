@@ -4,7 +4,7 @@ import re
 
 from tree import At, Diagnostic, Node
 
-TOKEN = re.compile(r'"[^"\r\n]*"|[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|:=|->|=>|==|!=|<=|>=|\.\.|'
+TOKEN = re.compile(r'"[^"\r\n]*"|[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|::|:=|->|=>|==|!=|<=|>=|\.\.|'
                    r"@par\b|[!&?\\.,:;{}\[\]()+*/%=<>|-]|[ \t]+|#.*")
 NAME = re.compile("[a-z][a-z0-9_]*")
 TYPE = re.compile("[A-Z][a-zA-Z0-9_]*")
@@ -133,6 +133,14 @@ class Parser:
                 pol = self.typename()
                 self.need("]")
                 text = f"{text}[{pol}]"
+            elif self.domain and text == "Field" and self.accept("["):
+                inner = self.base().value
+                self.need("]")
+                text = f"Field[{inner}]"
+            elif self.domain and self.accept("["):
+                arg = self.take().text if self.text.isdigit() else self.name()
+                self.need("]")
+                text = f"{text}[{arg}]"
         if self.accept("!"):
             text += "!" + self.typename()
             if self.domain and text.endswith("!Invalid") and self.accept("["):
@@ -164,33 +172,199 @@ class Parser:
         self.need("model")
         return Node("cap", start.at, name, (self.named_type("model"),))
 
+    def _adt_field(self):
+        at = self.token.at
+        if NAME.fullmatch(self.text) and self.text not in KEYWORDS and self.tokens[self.i + 1].text == ":":
+            return self.named_type("field")
+        return Node("field", at, "val", (self.base(),))
+
+    def grant_decl(self):
+        start = self.take()
+        cap = self.name()
+        if self.accept("."):
+            cap = f"{cap}.{self.name()}"
+        if cap not in {"fs.read", "fs.write", "net.https", "clock", "gpu"}:
+            self.error(f"unknown host grant capability {cap!r}", code="E-GRANT-SYNTAX")
+        scope_children = ()
+        if self.text.startswith('"') and len(self.text) >= 2:
+            tok = self.take()
+            scope_val = tok.text[1:-1]
+            if cap in {"clock", "gpu"}:
+                raise Diagnostic("E-GRANT-SCOPE", tok.at, f"{cap} takes no scope string")
+            if not scope_val:
+                raise Diagnostic("E-GRANT-SCOPE", tok.at, f"{cap} requires a non-empty quoted scope")
+            scope_children = (Node("scope", tok.at, scope_val),)
+        elif cap in {"fs.read", "fs.write", "net.https"}:
+            self.error(f"{cap} requires an explicit quoted scope", code="E-GRANT-SCOPE")
+        self.newline()
+        return Node("grant", start.at, cap, scope_children)
+
+    def refine_decl(self):
+        start = self.take()
+        name = self.typename()
+        parts = []
+        if self.accept("["):
+            parts.append(Node("size", self.token.at, self.name()))
+            self.need("]")
+        self.need("=")
+        parts.append(self.base())
+        val_at = self.token.at
+        self.need("valid")
+        parts.append(Node("valid", val_at, "", (self.expr(),)))
+        return Node("refine", start.at, name, tuple(parts))
+
+    def opaque_decl(self):
+        start = self.take()
+        if self.text != "type":
+            self.error("expected 'type' after 'opaque'")
+        decl = self.declaration()
+        if decl.tag != "type" or (decl.children and decl.children[0].tag in {"variant", "include_error"}):
+            self.error("opaque type requires a scalar or record representation with a valid rule")
+        return Node("opaque_type", start.at, decl.value, decl.children)
+
+    def arena_decl(self):
+        start = self.take()
+        name = self.typename()
+        self.need("[")
+        cap_at = self.token.at
+        if not self.text.isdigit():
+            self.error("expected an integer arena capacity")
+        cap_tok = self.take().text
+        self.need("]")
+        self.need("of")
+        node_at = self.token.at
+        node_type = self.typename()
+        self.need("as")
+        id_at = self.token.at
+        id_type = self.typename()
+        return Node("arena", start.at, name, (
+            Node("number", cap_at, cap_tok),
+            Node("base", node_at, node_type),
+            Node("base", id_at, id_type),
+        ))
+
+    def lemma_decl(self):
+        start = self.take()
+        name = self.name()
+        parts = []
+        if self.accept("["):
+            parts.append(Node("size", self.token.at, self.name()))
+            self.need("]")
+        self.need("(")
+        parts.extend(self.comma_list(")", lambda: self.named_type("param")))
+        if self.accept("->"):
+            parts.append(self.named_type("result"))
+        for clause in ("pre", "post"):
+            while self.text == clause:
+                parts.append(self.clause())
+        if not any(p.tag == "post" for p in parts):
+            self.error("lemma requires at least one post clause")
+        parts.append(self.block())
+        return Node("lemma", start.at, name, tuple(parts))
+
+    def _is_type_item(self):
+        if self.text in {"type", "cap", "@transactional", "refine", "arena"}:
+            return True
+        return self.text == "opaque" and self.tokens[self.i + 1].text == "type"
+
+    def _read_type_item(self):
+        if self.text == "@transactional":
+            marker = self.take()
+            self.need("spec")
+            return Node("provider", marker.at, self.typename())
+        if self.text == "cap":
+            return self.capability()
+        if self.text == "refine":
+            return self.refine_decl()
+        if self.text == "opaque":
+            return self.opaque_decl()
+        if self.text == "arena":
+            return self.arena_decl()
+        return self.declaration()
+
     def declaration(self):
         start = self.take()
         name = self.typename()
         self.need("=")
         if self.accept("{"):
             parts = self.comma_list("}", lambda: self.named_type("field"))
+        elif self.domain and TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "|":
+            parts = []
+            while True:
+                v_at = self.token.at
+                if TYPE.fullmatch(self.text):
+                    parts.append(Node("include_error", v_at, self.typename()))
+                else:
+                    parts.append(Node("variant", v_at, self.name()))
+                if not self.accept("|"):
+                    break
+            return Node("type", start.at, name, tuple(parts))
         elif (self.text in ("u8", "u32", "i32", "bool", "?", "[") or TYPE.fullmatch(self.text)
               or (self.domain and self.text == "u64")):
             parts = (self.base(),)
         else:
-            parts = [Node("variant", self.token.at, self.name())]
-            while self.accept("|"):
-                parts.append(Node("variant", self.token.at, self.name()))
-            return Node("type", start.at, name, tuple(parts))
+            if not self.domain:
+                parts = [Node("variant", self.token.at, self.name())]
+                while self.accept("|"):
+                    parts.append(Node("variant", self.token.at, self.name()))
+                return Node("type", start.at, name, tuple(parts))
+            raw_variants = []
+            has_payload = False
+            while True:
+                v_at = self.token.at
+                if TYPE.fullmatch(self.text):
+                    raw_variants.append(Node("include_error", v_at, self.typename()))
+                else:
+                    v_name = self.name()
+                    if self.accept("("):
+                        has_payload = True
+                        v_fields = self.comma_list(")", self._adt_field)
+                        raw_variants.append(Node("adt_variant", v_at, v_name, v_fields))
+                    else:
+                        raw_variants.append(Node("variant", v_at, v_name))
+                if not self.accept("|"):
+                    break
+            if not has_payload:
+                return Node("type", start.at, name, tuple(raw_variants))
+            if any(p.tag == "include_error" for p in raw_variants):
+                self.error("payload sum types cannot include error-set names")
+            adt_variants = tuple(
+                p if p.tag == "adt_variant" else Node("adt_variant", p.at, p.value)
+                for p in raw_variants
+            )
+            val_at = self.token.at
+            self.need("valid")
+            return Node("adt", start.at, name, (*adt_variants, Node("valid", val_at, "", (self.expr(),))))
+        val_at = self.token.at
         self.need("valid")
-        return Node("type", start.at, name, (*parts, Node("valid", self.token.at, "", (self.expr(),))))
+        return Node("type", start.at, name, (*parts, Node("valid", val_at, "", (self.expr(),))))
 
     def module(self):
         at = self.token.at
         items = []
-        while self.text == "type":
-            items.append(self.declaration())
-        while True:
-            fn = self.function()
-            items.append(fn)
-            if not self.text or fn.children[-1].tag == "block":
-                break
+        if not self.domain:
+            while self.text == "type":
+                items.append(self.declaration())
+            while True:
+                fn = self.function()
+                items.append(fn)
+                if not self.text or fn.children[-1].tag == "block":
+                    break
+            self.end()
+            return Node("module", at, "", tuple(items))
+        while self.text == "grant":
+            items.append(self.grant_decl())
+        while self.text:
+            if self.text == "grant":
+                self.error("grant declarations belong at the top of the module", code="E-GRANT-SYNTAX")
+            elif self._is_type_item():
+                items.append(self._read_type_item())
+            elif self.text == "lemma":
+                items.append(self.lemma_decl())
+            else:
+                items.append(self.function())
+        if not items or not any(n.tag in {"fn", "kernel", "lemma"} for n in items):
+            self.error("expected at least one function, kernel or lemma")
         self.end()
         return Node("module", at, "", tuple(items))
 
@@ -314,9 +488,21 @@ class Parser:
             elif self.accept("return" if self.rust else "ret"):
                 item = Node("return", pos, "", (self.expr(),))
                 self.finish()
+            elif self.domain and self.text == "ghost" and self.tokens[self.i + 1].text == "let":
+                g_at = self.take().at
+                if self.tokens[self.i + 1].text == "mut":
+                    self.error("ghost bindings are immutable; omit mut")
+                b = self.binding()
+                item = Node("ghost_let", g_at, b.value, b.children)
             elif self.rust and self.accept("assert"):
-                item = Node("assert", pos, "", (self.expr(),))
-                self.finish()
+                claim = self.expr()
+                if self.domain and self.accept("by"):
+                    proof_blk = self.block()
+                    self.finish()
+                    item = Node("assert_by", pos, "", (claim, proof_blk))
+                else:
+                    self.finish()
+                    item = Node("assert", pos, "", (claim,))
             elif (self.text == ("let" if self.rust else "var") or
                   (not self.rust and NAME.fullmatch(self.text) and
                    self.tokens[self.i + 1].text in (":", ":="))):
@@ -328,7 +514,7 @@ class Parser:
                         self.error("expected a variable or an element on the left of =")
                     item = Node("set", pos, "", (value, self.expr()))
                     self.finish()
-                elif value.tag == "call" and value.value == "atomic_add":
+                elif value.tag == "call" and (value.value == "atomic_add" or (self.domain and self.text == ";")):
                     self.finish()
                     item = Node("do", pos, "", (value,))
                 elif value.tag == "if" and len(value.children) == 2:
@@ -367,7 +553,20 @@ class Parser:
                     and NAME.fullmatch(self.tokens[self.i + 1].text)):
                 self.take()
                 return Node("unary", start.at, "&read", (self.expr(9),))
-            return Node("unary", start.at, start.text, (self.expr(4 if start.text == "not" else 9),))
+            operand = self.expr(4 if start.text == "not" else 9)
+            if self.domain and start.text == "try" and self.accept("else"):
+                self.need("{")
+                arms = []
+                while not self.accept("}"):
+                    m_at, src_v = self.token.at, self.name()
+                    self.need("=>")
+                    dst_at, dst_v = self.token.at, self.name()
+                    self.need(",")
+                    arms.append(Node("err_map", m_at, src_v, (Node("name", dst_at, dst_v),)))
+                if not arms:
+                    self.error("empty try-else error mapping", code="ERROR")
+                return Node("try_else", start.at, "", (operand, *arms))
+            return Node("unary", start.at, start.text, (operand,))
         if self.text in ("all", "any"):
             self.take()
             name = self.name()
@@ -399,15 +598,29 @@ class Parser:
 
     def pattern(self):
         at = self.token.at
+        if self.domain and self.text == "_":
+            self.error("wildcard '_' is forbidden in match", code="MATCH")
         if self.accept("none"):
             return Node("pattern", at, "none")
-        if self.text not in ("some", "ok", "err"):
+        if self.text in ("some", "ok", "err"):
+            variant = self.take()
+            self.need("(")
+            args = [Node("name", self.token.at, self.name())]
+            while self.domain and variant.text == "err" and self.accept("|"):
+                args.append(Node("name", self.token.at, self.name()))
+            self.need(")")
+            return Node("pattern", at, variant.text, tuple(args))
+        if not self.domain:
             self.error("expected a variant pattern")
-        variant = self.take()
-        self.need("(")
-        arg = Node("name", self.token.at, self.name())
-        self.need(")")
-        return Node("pattern", at, variant.text, (arg,))
+        if TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "::":
+            prefix = self.typename()
+            self.take()
+            pat_name = f"{prefix}::{self.name()}"
+        else:
+            pat_name = self.name()
+        binders = (self.comma_list(")", lambda: Node("name", self.token.at, self.name()))
+                   if self.accept("(") else ())
+        return Node("pattern", at, pat_name, binders)
 
     def selection(self):
         at = self.take().at
@@ -482,6 +695,55 @@ class Parser:
         if self.accept("none"):
             return Node("none", start.at)
         name = self.typename() if TYPE.fullmatch(self.text) else self.name()
+        if self.domain and TYPE.fullmatch(name):
+            if name == "Field" and self.tokens[self.i].text == "[":
+                self.take()
+                inner_t = self.base().value
+                self.need("]")
+                self.need("::")
+                vname = self.name()
+                args = self.comma_list(")", self.expr) if self.accept("(") else ()
+                return Node("adt_construct", start.at, f"Field[{inner_t}]::{vname}", args)
+            if self.accept("::"):
+                vname = self.name()
+                args = self.comma_list(")", self.expr) if self.accept("(") else ()
+                return Node("adt_construct", start.at, f"{name}::{vname}", args)
+        if self.domain and name == "match_adt" and self.accept("["):
+            adt_name = self.typename()
+            self.need("]")
+            self.need("(")
+            subj = self.expr()
+            self.need(")")
+            self.need("{")
+            arms = []
+            while self.text != "}":
+                pat = self.pattern()
+                self.need("=>")
+                val = self.block() if self.text == "{" else self.expr()
+                self.need(",")
+                arms.append(Node("arm", pat.at, "", (pat, val)))
+            if not arms:
+                self.error("empty selection")
+            self.need("}")
+            return Node("match", start.at, adt_name, (subj, *arms))
+        if self.domain and name == "val" and self.accept("["):
+            err_t = self.typename()
+            self.need("]")
+            self.need("(")
+            inner = self.expr()
+            self.need(")")
+            return Node("val_unwrap", start.at, err_t, (inner,))
+        if self.domain and name == "try_map" and self.accept("["):
+            err_t = self.typename()
+            self.need("]")
+            self.need("(")
+            inner = self.expr()
+            self.need(",")
+            pairs = self.comma_list(")", self.pair)
+            if not pairs:
+                self.error("try_map requires error variant mappings", code="ERROR")
+            arms = tuple(Node("err_map", p.at, p.value, p.children) for p in pairs)
+            return Node("try_else", start.at, err_t, (inner, *arms))
         if (self.domain and name in {"guard", "decide", "decide_durable",
                                      "release", "release_durable", "release_aggregate"}
                 and self.accept("[")):
@@ -522,27 +784,24 @@ def parse(source, style="rust", *, fragment="module", domain=False):
             root = p.module()
         elif fragment == "types" and domain:
             declarations = []
-            while p.text in {"type", "cap", "@transactional"}:
-                if p.text == "@transactional":
-                    marker = p.take()
-                    p.need("spec")
-                    declarations.append(Node("provider", marker.at, p.typename()))
-                else:
-                    declarations.append(p.capability() if p.text == "cap" else p.declaration())
+            while p.text == "grant":
+                declarations.append(p.grant_decl())
+            while p._is_type_item():
+                declarations.append(p._read_type_item())
             root = Node("types", p.token.at, "", tuple(declarations))
         elif fragment == "tests" and domain:
             items = []
-            while p.text in {"type", "cap", "@transactional"}:
-                if p.text == "@transactional":
-                    marker = p.take()
-                    p.need("spec")
-                    items.append(Node("provider", marker.at, p.typename()))
+            while p.text == "grant":
+                items.append(p.grant_decl())
+            while p.text:
+                if p._is_type_item():
+                    items.append(p._read_type_item())
+                elif p.text == "lemma":
+                    items.append(p.lemma_decl())
+                elif p.text == "test":
+                    items.append(p.test_case())
                 else:
-                    items.append(p.capability() if p.text == "cap" else p.declaration())
-            while p.text in {"fn", "@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking"}:
-                items.append(p.function())
-            while p.text == "test":
-                items.append(p.test_case())
+                    items.append(p.function())
             if not any(n.tag == "test" for n in items):
                 p.error("expected at least one test block")
             root = Node("tests", p.token.at, "", tuple(items))

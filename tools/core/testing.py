@@ -23,9 +23,25 @@ from tree import At, Diagnostic, Node
 _CMP = {"==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
 
 
-def _eval_value_literal(node: Node, expected_kind: str, types: dict) -> object:
+def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None) -> object:
     """Evaluate a pure literal/constructor expression for example clauses."""
     tag, val, ch = node.tag, node.value, node.children
+    if tag == "adt_construct" and ctx is not None:
+        adt_name, _, v_name = val.partition("::")
+        from unified_frontend import ensure_field_types_in_kind
+        ensure_field_types_in_kind(adt_name, types, ctx)
+        adt_info = ctx.adts.get(adt_name)
+        require(node, adt_info is not None and adt_name == expected_kind,
+                f"expected {expected_kind}, got {adt_name}", "EXAMPLE")
+        hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
+        require(node, hit is not None and len(ch) == len(hit[1].fields),
+                f"invalid variant constructor {val} in example", "EXAMPLE")
+        v_idx, v_info = hit
+        raw = {"tag": v_idx, **adt_info.inactive_defaults}
+        for arg_n, (f_name, f_type) in zip(ch, v_info.fields):
+            raw[f"{v_name}_{f_name}"] = _eval_value_literal(arg_n, f_type, types, ctx=ctx)
+        Machine(types, {}).admit(node, expected_kind, raw, expected_kind)
+        return raw
     if "!" in expected_kind:
         ok_kind = expected_kind.split("!")[0]
         require(node, tag == "call" and val in ("ok", "err") and len(ch) == 1,
@@ -100,16 +116,45 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
     else:
         ast = parse(source, "rust", fragment="module", domain=True)
 
-    types = _base_types(catalogue)
-    for child in ast.children:
-        if child.tag == "type":
-            t = typed_domain(child, types)
-            validate_rule(t, types)
-            Proof(types, 5000).check_type(t)
-            types[t.name] = t
+    from unified_frontend import (
+        UnifiedContext,
+        register_adt_node,
+        register_arena_node,
+        register_lemma_node,
+        register_opaque_node,
+        register_refine_node,
+    )
 
+    types = _base_types(catalogue)
+    ctx = catalogue.ctx.clone() if (catalogue is not None and hasattr(catalogue, "ctx")) else UnifiedContext()
     functions = dict(catalogue.functions) if catalogue is not None else {}
     headers = {k: replace(f, body=None) for k, f in functions.items()}
+
+    for child in ast.children:
+        if child.tag == "grant":
+            continue
+        if child.tag == "provider":
+            model = types.get(child.value)
+            require(child, model and model.size and not model.transactional,
+                    "@transactional spec needs an existing capability", "ATOMIC")
+            types[child.value] = replace(model, transactional=True)
+        elif child.tag == "adt":
+            register_adt_node(child, types, ctx)
+        elif child.tag == "refine":
+            register_refine_node(child, types, ctx)
+        elif child.tag == "opaque_type":
+            register_opaque_node(child, types, ctx)
+        elif child.tag == "arena":
+            register_arena_node(child, types, headers, functions, ctx)
+        elif child.tag == "lemma":
+            register_lemma_node(child, types, headers, functions, ctx)
+        elif child.tag in ("type", "cap"):
+            t = typed_domain(child, types, ctx=ctx)
+            validate_rule(t, types)
+            if not t.size:
+                Proof(types, 5000).check_type(t)
+            types[t.name] = t
+
     checked = []
 
     for fn_node in (c for c in ast.children if c.tag == "fn"):
@@ -169,30 +214,33 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
             continue
 
         # One Core / domain checking
-        header_fn = Checker(types, {}).function(header_node)
+        header_fn = Checker(types, {}, ctx=ctx).function(header_node)
         validate(header_fn, types, {}, declaration=True)
         full_fn = None
         wasm_img = None
         if has_body:
-            chk = Checker(types, headers)
+            chk = Checker(types, headers, ctx=ctx)
             full_fn = chk.function(fn_node)
             validate(full_fn, types, {k: headers[k] for k in chk.calls})
+            functions[full_fn.name] = full_fn
+            headers[full_fn.name] = replace(full_fn, body=None)
             if wasm:
                 from one_wasm import Image as OneImage
                 shim = type("_Shim", (), {
                     "types": types,
-                    "functions": {**functions, full_fn.name: full_fn},
-                    "records": {**(catalogue.records if catalogue else {}), full_fn.name: {"replacement": None}},
+                    "functions": dict(functions),
+                    "records": {**(catalogue.records if catalogue else {}),
+                                **{k: {"replacement": None} for k in functions}},
                     "snapshot": catalogue.snapshot if catalogue else "",
                 })()
                 wasm_img = OneImage(shim, full_fn.name)
         for ex in example_nodes:
             call, exp_node = ex.children[0].children
             inputs = {
-                name: _eval_value_literal(arg, kind, types)
+                name: _eval_value_literal(arg, kind, types, ctx=ctx)
                 for (name, kind), arg in zip(header_fn.params, call.children, strict=True)
             }
-            expected = _eval_value_literal(exp_node, header_fn.kind, types)
+            expected = _eval_value_literal(exp_node, header_fn.kind, types, ctx=ctx)
             guard = Machine(types, {})
             try:
                 guard.enter(header_fn, inputs)
@@ -224,11 +272,13 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
 class _TestRunner:
     """Deterministic interpreter for `test` blocks with simulated capabilities."""
 
-    def __init__(self, types: dict, functions: dict, *, wasm: bool = False, snapshot: str = ""):
+    def __init__(self, types: dict, functions: dict, *, wasm: bool = False, snapshot: str = "", ctx=None):
+        from unified_frontend import UnifiedContext
         self.types = types
         self.functions = functions
         self.wasm = wasm
         self.snapshot = snapshot
+        self.ctx = UnifiedContext() if ctx is None else ctx
         self._wasm_cache = {}
 
     def _wasm_image(self, fn):
@@ -310,6 +360,22 @@ class _TestRunner:
         if tag == "none":
             require(node, expected and expected.startswith("?"), "type-annotate none in test")
             return expected, None
+        if tag == "adt_construct":
+            adt_name, _, v_name = val.partition("::")
+            from unified_frontend import ensure_field_types_in_kind
+            ensure_field_types_in_kind(adt_name, self.types, self.ctx)
+            adt_info = self.ctx.adts.get(adt_name)
+            require(node, adt_info is not None, f"unknown ADT {adt_name} in test", "TYPE")
+            hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
+            require(node, hit is not None and len(ch) == len(hit[1].fields),
+                    f"invalid variant constructor {val} in test", "TYPE")
+            v_idx, v_info = hit
+            raw = {"tag": v_idx, **adt_info.inactive_defaults}
+            for arg_n, (f_name, f_type) in zip(ch, v_info.fields):
+                _, f_val = self._eval_expr(arg_n, env, expected=f_type)
+                raw[f"{v_name}_{f_name}"] = f_val
+            Machine(self.types, {}).admit(node, adt_name, raw, adt_name)
+            return adt_name, raw
         if tag == "name":
             require(node, val in env, f"unknown variable {val}", "NAME")
             return env[val][0], env[val][1]
@@ -373,6 +439,12 @@ class _TestRunner:
         if tag == "is":
             s_kind, subj = self._eval_expr(ch[0], env, expected=None)
             pat = ch[1]
+            if s_kind in self.ctx.adts:
+                adt_info = self.ctx.adts[s_kind]
+                raw_v = pat.value.partition("::")[2] if "::" in pat.value else pat.value
+                hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
+                require(pat, hit is not None and not pat.children, f"unknown 0-arg variant {raw_v} on {s_kind}", "MATCH")
+                return "bool", (isinstance(subj, dict) and subj.get("tag") == hit[0])
             if pat.value == "none":
                 require(node, s_kind.startswith("?"), "none pattern requires option")
                 return "bool", (subj is None)
@@ -537,33 +609,65 @@ class _TestRunner:
 
 def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict:
     """Verify any local functions and execute all simulated-capability test blocks."""
+    from unified_frontend import (
+        UnifiedContext,
+        register_adt_node,
+        register_arena_node,
+        register_lemma_node,
+        register_opaque_node,
+        register_refine_node,
+    )
+
     ast = parse(source, "rust", fragment="tests", domain=True)
     types = _base_types(catalogue)
+    ctx = catalogue.ctx.clone() if (catalogue is not None and hasattr(catalogue, "ctx")) else UnifiedContext()
     functions = dict(catalogue.functions) if catalogue is not None else {}
     headers = {k: replace(f, body=None) for k, f in functions.items()}
 
     for child in ast.children:
+        if child.tag == "grant":
+            continue
         if child.tag == "provider":
             model = types.get(child.value)
             require(child, model and model.size and not model.transactional,
                     "@transactional spec needs an existing capability", "ATOMIC")
             types[child.value] = replace(model, transactional=True)
+        elif child.tag == "adt":
+            register_adt_node(child, types, ctx)
+        elif child.tag == "refine":
+            register_refine_node(child, types, ctx)
+        elif child.tag == "opaque_type":
+            register_opaque_node(child, types, ctx)
+        elif child.tag == "arena":
+            register_arena_node(child, types, headers, functions, ctx)
+        elif child.tag == "lemma":
+            register_lemma_node(child, types, headers, functions, ctx)
         elif child.tag in ("type", "cap"):
-            t = typed_domain(child, types)
+            t = typed_domain(child, types, ctx=ctx)
             validate_rule(t, types)
-            Proof(types, 5000).check_type(t)
+            if not t.size:
+                Proof(types, 5000).check_type(t)
             types[t.name] = t
         elif child.tag == "fn":
-            chk = Checker(types, headers)
+            chk = Checker(types, headers, ctx=ctx)
             fn = chk.function(child)
             used = {k: headers[k] for k in chk.calls}
             validate(fn, types, used)
-            verify_domain(fn, types, used, 5000, implementations=functions)
+            all_h = {**headers, **ctx.lemmas}
+            if chk.proof_function is not fn:
+                validate(chk.proof_function, types, {k: all_h[k] for k in chk.proof_calls})
+            verify_domain(
+                chk.proof_function,
+                types,
+                {k: all_h[k] for k in chk.proof_calls},
+                5000,
+                implementations={**functions, **ctx.lemma_impls},
+            )
             functions[fn.name] = fn
             headers[fn.name] = replace(fn, body=None)
 
     runner = _TestRunner(types, functions, wasm=wasm,
-                         snapshot=catalogue.snapshot if catalogue else "")
+                         snapshot=catalogue.snapshot if catalogue else "", ctx=ctx)
     results = [runner.run_test(t) for t in ast.children if t.tag == "test"]
     return dict(
         kind="tests",

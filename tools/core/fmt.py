@@ -86,7 +86,8 @@ def _needs_parens(child: Node, min_prec: int, *, embedded: bool = True) -> bool:
 def _format_pattern(node: Node) -> str:
     if not node.children:
         return node.value
-    return f"{node.value}({node.children[0].value})"
+    sep = " | " if node.value == "err" and len(node.children) > 1 else ", "
+    return f"{node.value}(" + sep.join(c.value for c in node.children) + ")"
 
 
 def _simple_inline_block(block: Node) -> str | None:
@@ -109,8 +110,8 @@ def _simple_inline_block(block: Node) -> str | None:
 def _format_inline_block(block: Node) -> str:
     parts = []
     for item in block.children:
-        if item.tag in ("let", "var"):
-            kw = "let mut" if item.tag == "var" else "let"
+        if item.tag in ("let", "var", "ghost_let"):
+            kw = "ghost let" if item.tag == "ghost_let" else ("let mut" if item.tag == "var" else "let")
             if len(item.children) == 2:
                 ann = f": {_format_base(item.children[0].value)}"
                 init = _format_expr(item.children[1], single_line=True)
@@ -122,13 +123,16 @@ def _format_inline_block(block: Node) -> str:
             parts.append(f"return {_format_expr(item.children[0], single_line=True)};")
         elif item.tag == "assert":
             parts.append(f"assert {_format_expr(item.children[0], single_line=True)};")
+        elif item.tag == "assert_by":
+            parts.append(f"assert {_format_expr(item.children[0], single_line=True)} by "
+                         f"{_format_inline_block(item.children[1])};")
         elif item.tag == "set":
             parts.append(f"{_format_expr(item.children[0], single_line=True)} = "
                          f"{_format_expr(item.children[1], single_line=True)};")
         elif item.tag == "do":
             expr = item.children[0]
             rendered = _format_expr(expr, single_line=True)
-            parts.append(rendered + (";" if expr.tag == "call" and expr.value == "atomic_add" else ""))
+            parts.append(rendered + (";" if expr.tag == "call" else ""))
         elif item.tag == "tail":
             parts.append(_format_expr(item.children[0], single_line=True))
         elif item.tag == "while":
@@ -162,6 +166,19 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
         op, pol = val.split(":", 1)
         args_s = ", ".join(_format_expr(c, single_line=single_line) for c in ch)
         return f"{op}[{pol}]({args_s})"
+    if tag == "adt_construct":
+        if not ch:
+            return val
+        return f"{val}(" + ", ".join(_format_expr(c, single_line=single_line) for c in ch) + ")"
+    if tag == "val_unwrap":
+        return f"val[{val}]({_format_expr(ch[0], single_line=single_line)})"
+    if tag == "try_else":
+        inner_s = _format_expr(ch[0], single_line=single_line)
+        if val:
+            maps = ", ".join(f"{m.value}: {m.children[0].value}" for m in ch[1:])
+            return f"try_map[{val}]({inner_s}, {maps})"
+        maps = " ".join(f"{m.value} => {m.children[0].value}," for m in ch[1:])
+        return f"try {inner_s} else {{ {maps} }}"
     if tag in ("gen", "sum"):
         return f"{tag}[{_format_expr(ch[0], single_line=single_line)}]({_format_expr(ch[1], single_line=single_line)})"
     if tag == "call":
@@ -262,7 +279,8 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
                    if arm.children[1].tag == "block"
                    else _format_expr(arm.children[1], single_line=True))
             arms.append(f"{pat} => {rhs},")
-        return f"match {subj} {{ " + " ".join(arms) + " }"
+        head = f"match_adt[{val}]({subj})" if val else f"match {subj}"
+        return f"{head} {{ " + " ".join(arms) + " }"
     if tag == "atomic_block":
         return f"atomic &{val} {_format_inline_block(ch[0])}"
     raise ValueError(f"unsupported expression tag {tag!r}")
@@ -290,6 +308,12 @@ class _Emitter:
 
     def emit_type_decl(self, node: Node, indent: int = 0):
         end = _max_line(node, self.closing)
+        if node.tag == "grant":
+            if node.children:
+                self.add(indent, f'grant {node.value} "{node.children[0].value}"', node.at.line, end)
+            else:
+                self.add(indent, f"grant {node.value}", node.at.line, end)
+            return
         if node.tag == "provider":
             self.add(indent, f"@transactional spec {node.value}", node.at.line, end)
             return
@@ -297,10 +321,36 @@ class _Emitter:
             model = node.children[0]
             self.add(indent, f"cap {node.value} model {self.emit_named_type(model)}", node.at.line, end)
             return
+        if node.tag == "arena":
+            cap_n, node_t, id_t = node.children
+            self.add(indent, f"arena {node.value}[{cap_n.value}] of {node_t.value} as {id_t.value}",
+                     node.at.line, end)
+            return
+        if node.tag == "refine":
+            parts = list(node.children)
+            valid = parts.pop()
+            size_s = f"[{parts.pop(0).value}]" if parts and parts[0].tag == "size" else ""
+            rep = _format_base(parts[0].value)
+            rule = _format_expr(valid.children[0], single_line=True)
+            self.add(indent, f"refine {node.value}{size_s} = {rep} valid {rule}", node.at.line, end)
+            return
+        if node.tag == "adt":
+            valid = node.children[-1]
+            rule = _format_expr(valid.children[0], single_line=True)
+            var_strs = []
+            for v in node.children[:-1]:
+                if v.children:
+                    fs = ", ".join(self.emit_named_type(f) for f in v.children)
+                    var_strs.append(f"{v.value}({fs})")
+                else:
+                    var_strs.append(v.value)
+            self.add(indent, f"type {node.value} = {' | '.join(var_strs)} valid {rule}", node.at.line, end)
+            return
+        kw_prefix = "opaque type" if node.tag == "opaque_type" else "type"
         children = node.children
-        if children and children[0].tag == "variant":
+        if children and children[0].tag in {"variant", "include_error"}:
             variants = " | ".join(v.value for v in children)
-            self.add(indent, f"type {node.value} = {variants}", node.at.line, end)
+            self.add(indent, f"{kw_prefix} {node.value} = {variants}", node.at.line, end)
             return
         valid = children[-1]
         rule = _format_expr(valid.children[0], single_line=True)
@@ -310,7 +360,24 @@ class _Emitter:
         else:
             fields = ", ".join(self.emit_named_type(f) for f in body_parts)
             rep = "{" + fields + "}"
-        self.add(indent, f"type {node.value} = {rep} valid {rule}", node.at.line, end)
+        self.add(indent, f"{kw_prefix} {node.value} = {rep} valid {rule}", node.at.line, end)
+
+    def emit_lemma(self, node: Node, indent: int = 0):
+        parts = list(node.children)
+        block = parts.pop()
+        size = next((p for p in parts if p.tag == "size"), None)
+        params = [p for p in parts if p.tag == "param"]
+        result = next((p for p in parts if p.tag == "result"), None)
+        size_s = f"[{size.value}]" if size else ""
+        params_s = ", ".join(self.emit_named_type(p) for p in params)
+        ret_s = f" -> {self.emit_named_type(result)}" if result else ""
+        end_sig = result.at.line if result else (params[-1].at.line if params else node.at.line)
+        self.add(indent, f"lemma {node.value}{size_s}({params_s}){ret_s}", node.at.line, end_sig)
+        for p in parts:
+            if p.tag in ("pre", "post"):
+                self.add(indent + 1, f"{p.tag} {_format_expr(p.children[0], single_line=True)}",
+                         p.at.line, _max_line(p, self.closing))
+        self.emit_block(block, indent, standalone_open=True)
 
     def emit_function(self, node: Node, indent: int = 0):
         parts = list(node.children)
@@ -397,7 +464,8 @@ class _Emitter:
 
     def emit_match_lines(self, node: Node, indent: int, *, prefix: str = "", suffix: str = ""):
         subj = _format_expr(node.children[0], single_line=True)
-        self.add(indent, f"{prefix}match {subj} {{", node.at.line, node.children[0].at.line)
+        head = f"match_adt[{node.value}]({subj})" if node.value else f"match {subj}"
+        self.add(indent, f"{prefix}{head} {{", node.at.line, node.children[0].at.line)
         for arm in node.children[1:]:
             pat = _format_pattern(arm.children[0])
             rhs = arm.children[1]
@@ -423,8 +491,8 @@ class _Emitter:
 
     def emit_stmt(self, item: Node, indent: int):
         tag = item.tag
-        if tag in ("let", "var"):
-            kw = "let mut" if tag == "var" else "let"
+        if tag in ("let", "var", "ghost_let"):
+            kw = "ghost let" if tag == "ghost_let" else ("let mut" if tag == "var" else "let")
             if len(item.children) == 2:
                 ann = f": {_format_base(item.children[0].value)}"
                 init = item.children[1]
@@ -465,6 +533,18 @@ class _Emitter:
             self.add(indent, f"assert {_format_expr(item.children[0], single_line=True)};",
                      item.at.line, _max_line(item, self.closing))
             return
+        if tag == "assert_by":
+            claim_s = _format_expr(item.children[0], single_line=True)
+            proof_blk = item.children[1]
+            if not proof_blk.children:
+                self.add(indent, f"assert {claim_s} by {{}};", item.at.line, _max_line(item, self.closing))
+            else:
+                self.add(indent, f"assert {claim_s} by {{", item.at.line, proof_blk.at.line)
+                for sub in proof_blk.children:
+                    self.emit_stmt(sub, indent + 1)
+                close = self.closing.get(proof_blk.at.line, _max_line(proof_blk, self.closing))
+                self.add(indent, "};", close, close, close_brace=True)
+            return
         if tag == "while":
             guard = _format_expr(item.children[0], single_line=True)
             self.add(indent, f"while {guard}", item.at.line, _max_line(item.children[0], self.closing))
@@ -497,7 +577,7 @@ class _Emitter:
                 close = self.closing.get(inner.at.line, _max_line(inner, self.closing))
                 self.add(indent, "}", close, close, close_brace=True)
             else:
-                semi = ";" if (tag == "do" and expr.tag == "call" and expr.value == "atomic_add") else ""
+                semi = ";" if (tag == "do" and expr.tag == "call") else ""
                 self.add(indent, _format_expr(expr, single_line=True) + semi,
                          item.at.line, _max_line(item, self.closing))
             return
@@ -767,10 +847,9 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "spec", tokens
     if first == "test" or any(tok.text == "test" for tok in tokens):
         return "tests", tokens
-    if first in {"", "cap", "@transactional"}:
-        return "types", tokens
-    if first == "type":
-        # Could be standalone types file or types followed by fn/kernel in a module.
+    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "grant"}:
+        if first == "":
+            return "types", tokens
         try:
             parse(source, "rust", fragment="types", domain=True)
             return "types", tokens
@@ -829,19 +908,24 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
     else:
         ast = parse(source, "rust", fragment="types", domain=True)
 
+    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
     em = _Emitter(closing)
     if kind == "tests":
         for child in ast.children:
-            if child.tag in {"type", "cap", "provider"}:
+            if child.tag in _TYPE_TAGS:
                 em.emit_type_decl(child)
+            elif child.tag == "lemma":
+                em.emit_lemma(child)
             elif child.tag == "test":
                 em.emit_test(child)
             else:
                 em.emit_function(child)
     elif kind == "module":
         for child in ast.children:
-            if child.tag == "type":
+            if child.tag in _TYPE_TAGS:
                 em.emit_type_decl(child)
+            elif child.tag == "lemma":
+                em.emit_lemma(child)
             else:
                 em.emit_function(child)
     elif kind == "types":

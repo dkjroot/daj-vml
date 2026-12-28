@@ -116,6 +116,11 @@ class Check:
                 need(s, args[0].op == "cell" and key == args[0].value)
                 self.expr(args[0], env, False, s.kind)
                 self.expr(args[1], env, False, s.kind)
+            elif op == "assert_fact":
+                need(s, key in {"ASSERT", "E-ASSERT-BY"} and len(args) == 2 and s.kind == "unit")
+                self.block(args[0], env, mutable)
+                need(s, args[0].kind in {"unit", "never"})
+                self.expr(args[1], env, True, "bool")
             elif op == "return":
                 need(s, len(args) == 1 and s.kind == "never")
                 self.expr(args[0], env, False, self.fn.kind)
@@ -128,10 +133,10 @@ class Check:
         op, k, v, a = e.op, e.kind, e.value, e.args
         need(e, type(e) is Expr and (want is None or k == want), f"expected {want}, got {k}")
         if op not in {"int", "bool", "var", "call", "builtin", "all", "any", "gen", "sum", "construct", "get", "cell",
-                      "old", "when_ok", "when_some", "is_err", "err", "chain"}:
+                      "old", "when_ok", "when_some", "is_err", "err", "chain", "assert_fact"}:
             need(e, not v, f"unexpected name on {op}")
         if logic:
-            need(e, op not in {"call", "block", "if", "try", "match", "ok", "err", "construct", "gen",
+            need(e, op not in {"call", "block", "if", "try", "val_unwrap", "match", "ok", "err", "construct", "gen",
                                "some", "none", "zeros"}, "code in logic")
         else:
             need(e, op not in {"=>", "when_ok", "when_some", "is_err", "old",
@@ -234,6 +239,10 @@ class Check:
             else:
                 need(e, len(a) == 1)
                 read(a[0], k.partition("!")[0])
+        elif op == "val_unwrap":
+            need(e, len(a) == 1)
+            t = read(a[0])
+            need(e, "!" in t and k == t.partition("!")[0])
         elif op in {"when_ok", "when_some", "is_err", "try", "match"}:
             need(e, a)
             t = read(a[0])

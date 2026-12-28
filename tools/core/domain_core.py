@@ -18,7 +18,10 @@ def require(node, condition, message, code="TYPE"):
         raise Diagnostic(code, node.at, message)
 
 
-def check_kind(node, kind, types, *, result=False, size=""):
+def check_kind(node, kind, types, *, result=False, size="", ctx=None):
+    if ctx is not None:
+        from unified_frontend import ensure_field_types_in_kind
+        ensure_field_types_in_kind(kind, types, ctx)
     base, sep, errors = kind.partition("!")
     if base.startswith("["):
         require(node, size and base.startswith(f"[{size}]"), "array needs the declared size")
@@ -39,7 +42,7 @@ def bind(env, node, name, kind):
     env[name] = kind
 
 
-def typed_domain(node, types):
+def typed_domain(node, types, *, ctx=None):
     name, parts = node.value, node.children
     require(node, name not in types and name != "Invalid", f"duplicate or reserved type {name}", "NAME")
     require(node, parts, "empty type")
@@ -50,10 +53,22 @@ def typed_domain(node, types):
         row = types.get(model[2])
         require(table, row and row.fields and not row.size, "the model row must be a value record")
         return Domain(name, fields=((table.value, row.name),), size=int(model[1]))
-    if parts[0].tag == "variant":
-        errors = tuple(p.value for p in parts)
-        require(node, len(set(errors)) == len(errors), "duplicate error variant")
-        return Domain(name, errors=errors)
+    if parts[0].tag in {"variant", "include_error"}:
+        expanded = []
+        explicit_seen = set()
+        for p in parts:
+            if p.tag == "include_error":
+                dom = types.get(p.value)
+                require(p, dom is not None and dom.errors, f"unknown included error set {p.value}", "ERROR")
+                for v in dom.errors:
+                    if v not in expanded:
+                        expanded.append(v)
+            else:
+                require(node, p.value not in explicit_seen and p.value not in expanded,
+                        f"duplicate error variant {p.value}", "ERROR" if any(x.tag == "include_error" for x in parts) else "TYPE")
+                explicit_seen.add(p.value)
+                expanded.append(p.value)
+        return Domain(name, errors=tuple(expanded))
     env = {}
     for p in parts[:-1]:
         if p.tag == "base":
@@ -61,25 +76,53 @@ def typed_domain(node, types):
             env["it"] = p.value
         else:
             kind = p.children[0].value
-            check_kind(p, kind, types)
+            check_kind(p, kind, types, ctx=ctx)
             bind(env, p, p.value, kind)
     require(node, env, "records need at least one field")
-    rule = Checker(types, {}).expr(parts[-1].children[0], env, "bool", logic=True)
+    rule = Checker(types, {}, ctx=ctx).expr(parts[-1].children[0], env, "bool", logic=True)
     if parts[0].tag == "base":
         return Domain(name, base=env["it"], rule=rule)
     return Domain(name, fields=tuple(env.items()), rule=rule)
 
 
 class Checker:
-    def __init__(self, types, functions):
+    def __init__(self, types, functions, *, ctx=None, caller_module=None, ghost_mode=False):
+        from unified_frontend import UnifiedContext
         self.types = types
         self.functions = functions
+        self.ctx = UnifiedContext() if ctx is None else ctx
+        self.caller_module = self.ctx.module_name if caller_module is None else caller_module
+        self.ghost_mode = ghost_mode
+        self.ghost_vars = set()
+        self.explicit_checks = 0
+        self.proof_function = None
+        self.proof_calls = set()
+        self._temp_seq = 0
         self.output = ""
         self.calls = set()
         self.loan = None
         self.in_post = False
         self.size = ""
         self.root = None
+
+    def _fresh_local(self, prefix: str, env: dict) -> str:
+        while True:
+            self._temp_seq += 1
+            cand = f"{prefix}{self._temp_seq}"
+            if cand not in env and cand not in self.functions and cand not in BUILTINS:
+                return cand
+
+    def _is_hidden_opaque(self, kind: str) -> bool:
+        op_info = self.ctx.opaques.get(kind)
+        return op_info is not None and self.caller_module != op_info.owner_module
+
+    def _coerce_refine(self, expr_obj: Expr, want: str | None = None) -> Expr:
+        r_info = self.ctx.refines.get(expr_obj.kind)
+        if r_info is None or r_info.sized_dim:
+            return expr_obj
+        if want is None or want == r_info.underlying_base:
+            return Expr("cast", r_info.underlying_base, expr_obj.at, args=(expr_obj,))
+        return expr_obj
 
     def cell(self, node, env, *, writing=False):
         """Only entry parameters and constants may select rows, even in code."""
@@ -120,23 +163,45 @@ class Checker:
         atomic = ""
         key = annotations.get("idempotent")
         effects = set()
+        has_ghost_items = any(sub.tag in {"ghost_let", "assert_by", "assert"} for sub in walk_ast(fn))
+        if not self.ghost_mode and has_ghost_items:
+            self.ghost_vars = {sub.value for sub in walk_ast(fn) if sub.tag == "ghost_let"}
+        synth_pre_nodes = []
         for p in fn.children:
             if p.tag == "size":
                 self.size = p.value
                 bind(env, p, p.value, "u32")
             elif p.tag == "param":
                 kind = p.children[0].value
+                if "[" in kind and not kind.startswith(("[", "?", "&", "Secret[", "Guarded[", "Decision[", "DurableDecision[", "Field[")):
+                    r_base, _, r_dim = kind.partition("[")
+                    r_dim = r_dim.rstrip("]")
+                    r_info = self.ctx.refines.get(r_base)
+                    require(p, r_info is not None and r_info.sized_dim and r_dim == self.size,
+                            f"unknown or mismatched sized refine {kind}")
+                    kind = f"[{self.size}]{r_info.underlying_base}"
+                    from dataclasses import replace as _replace
+                    def _subst_refine(ast_n, _dim=r_info.sized_dim, _sz=self.size, _pname=p.value):
+                        if ast_n.tag == "name":
+                            if ast_n.value == _dim:
+                                return _replace(ast_n, value=_sz)
+                            if ast_n.value == "it":
+                                return _replace(ast_n, value=_pname)
+                        return _replace(ast_n, children=tuple(_subst_refine(c) for c in ast_n.children))
+                    synth_pre_nodes.append(_subst_refine(r_info.rule_ast))
                 if kind.startswith("&"):
                     model = self.types.get(type_name(kind))
                     require(p, not params and model and model.size,
                             "a single capability loan may appear as the first parameter", "CAPABILITY")
                     self.loan = p.value, kind
                 else:
-                    check_kind(p, kind, self.types, size=self.size)
+                    check_kind(p, kind, self.types, size=self.size, ctx=self.ctx)
                 bind(env, p, p.value, kind)
                 params.append((p.value, kind))
             elif p.tag == "result":
                 self.params = dict(params)
+                for sp_ast in synth_pre_nodes:
+                    pre.append(self.expr(sp_ast, env, "bool", logic=True))
                 if "atomic" in annotations:
                     require(p, self.loan and not self.loan[1].startswith("&read ")
                             and annotations["atomic"] in {"", self.loan[0]}
@@ -148,7 +213,7 @@ class Checker:
                     require(p, atomic and identity and identity.base == "u64",
                             "keyed @idempotent needs @atomic and a nominal u64 request parameter", "IDEMPOTENT")
                 result, self.output = p.value, p.children[0].value
-                check_kind(p, self.output, self.types, result=True, size=self.size)
+                check_kind(p, self.output, self.types, result=True, size=self.size, ctx=self.ctx)
                 if self.size:
                     require(p, any(k.startswith("[") for _, k in params), "size needs an input array")
                     require(p, not self.loan and key is None and not {"concurrent", "nonblocking"} & annotations.keys(),
@@ -197,8 +262,17 @@ class Checker:
                 "@guaranteed cannot declare checked failures or a fallible store protocol", "GUARANTEE")
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
-        return Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
-                        body, changes, atomic, key, self.size)
+        runtime_fn = Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
+                              body, changes, atomic, key, self.size)
+        if not self.ghost_mode and body is not None and has_ghost_items:
+            p_chk = Checker(self.types, {**self.functions, **self.ctx.lemmas},
+                            ctx=self.ctx, caller_module=self.caller_module, ghost_mode=True)
+            self.proof_function = p_chk.function(fn)
+            self.proof_calls = set(p_chk.calls)
+        else:
+            self.proof_function = runtime_fn
+            self.proof_calls = set(self.calls)
+        return runtime_fn
 
     def check_example(self, fn, node, params, output):
         require(node, not self.loan, "stateful capability operations use test blocks rather than example clauses", "EXAMPLE")
@@ -355,33 +429,122 @@ class Checker:
     def selection(self, node, env, mutable, expected=None, *, operand=False):
         args = node.children
         subject = self.expr(args[0], env)
+        if subject.kind in self.ctx.adts:
+            return self._adt_selection(node, subject, args[1:], env, mutable, expected, operand=operand)
+        require(node, not node.value, f"expected ADT {node.value}, got {subject.kind}")
         errors = variants(self.types, subject.kind)
-        require(node, errors, "match needs a checked result")
+        require(node, errors, "match needs a checked result or payload sum type")
         remaining = {None, *errors}
         arms, kind = [], expected
         for arm in args[1:]:
             pattern, value = arm.children
             require(pattern, pattern.value in {"ok", "err"}, "use ok and err patterns")
-            key = pattern.children[0].value
-            variant = None if pattern.value == "ok" else key
-            require(arm, variant in remaining, "unknown or repeated match arm", "ERROR")
-            remaining.remove(variant)
+            pat_keys = [c.value for c in pattern.children]
+            pat_variants = [None] if pattern.value == "ok" else pat_keys
+            require(pattern, pattern.value != "ok" or len(pat_keys) == 1, "ok pattern binds one value")
+            for variant in pat_variants:
+                require(arm, variant in remaining, "unknown or repeated match arm", "ERROR")
+                remaining.remove(variant)
             local = env.copy()
-            if variant is None:
-                bind(local, pattern, key, subject.kind.split("!")[0])
+            if pattern.value == "ok":
+                bind(local, pattern, pat_keys[0], subject.kind.split("!")[0])
             if value.tag == "block":
                 branch = self.block(value, local, mutable, kind, operand=operand)
             else:
                 branch = self.expr(value, local, kind)
             if branch.kind != "never":
                 kind = branch.kind
-            arms.append(Expr(pattern.value, branch.kind, arm.at, key, (branch,)))
+            for k_name in pat_keys:
+                arms.append(Expr(pattern.value, branch.kind, arm.at, k_name, (branch,)))
         require(node, not remaining, "match must handle success and every error", "ERROR")
         result_kind = kind if kind is not None else "never"
         require(node, not operand or result_kind not in {"unit", "never"}, "operand match needs a value")
         if expected and result_kind != "never":
             self.check_expected(node, result_kind, expected)
         return Expr("match", result_kind, node.at, args=(subject, *arms))
+
+    def _adt_selection(self, node, subject: Expr, arm_nodes, env, mutable, expected=None, *, operand=False) -> Expr:
+        adt_name = subject.kind
+        require(node, not self._is_hidden_opaque(adt_name),
+                f"external module '{self.caller_module}' cannot pattern-match opaque type {adt_name}", "E-OPAQUE")
+        if node.value:
+            require(node, node.value == adt_name, f"match_adt[{node.value}] applied to {adt_name}", "TYPE")
+        adt_info = self.ctx.adts[adt_name]
+        by_variant = {v.name: (idx, v) for idx, v in enumerate(adt_info.variants)}
+        seen_arms = {}
+        arm_branches = {}
+        kind = expected
+
+        subj_var = self._fresh_local("adtsubj", env)
+        base_env = {**env, subj_var: adt_name}
+        subj_ref = Expr("var", adt_name, node.at, subj_var)
+
+        for arm in arm_nodes:
+            pat, rhs = arm.children
+            raw_v = pat.value
+            if "::" in raw_v:
+                p_type, _, v_name = raw_v.partition("::")
+                require(pat, p_type == adt_name, f"pattern {raw_v} does not belong to {adt_name}", "MATCH")
+            else:
+                v_name = raw_v
+            require(pat, v_name != "_", f"wildcard '_' is forbidden in ADT match on {adt_name}", "MATCH")
+            require(pat, v_name in by_variant, f"unknown variant '{v_name}' on {adt_name}", "MATCH")
+            require(pat, v_name not in seen_arms, f"duplicate variant arm '{v_name}' in match on {adt_name}", "MATCH")
+            seen_arms[v_name] = arm
+            _, v_info = by_variant[v_name]
+            require(pat, len(pat.children) == len(v_info.fields),
+                    f"variant {v_name} has {len(v_info.fields)} field(s), pattern bound {len(pat.children)}", "MATCH")
+            arm_env = base_env.copy()
+            binder_lets = []
+            for b_node, (f_name, f_type) in zip(pat.children, v_info.fields):
+                bind(arm_env, b_node, b_node.value, f_type)
+                proj = Expr("get", f_type, b_node.at, f"{v_name}_{f_name}", (subj_ref,))
+                binder_lets.append(Expr("let", f_type, b_node.at, b_node.value, (proj,)))
+            if rhs.tag == "block":
+                branch_e = self.block(rhs, arm_env, mutable, kind, operand=operand)
+            else:
+                branch_e = self.expr(rhs, arm_env, kind)
+            if branch_e.kind != "never":
+                kind = branch_e.kind
+            used_in_arm = {x.value for x in walk(branch_e) if x.op == "var"}
+            kept_lets = [lt for lt in binder_lets if lt.value in used_in_arm]
+            if branch_e.op == "block":
+                arm_block = Expr("block", branch_e.kind, arm.at, args=(*kept_lets, *branch_e.args))
+            else:
+                arm_block = Expr("block", branch_e.kind, arm.at, args=(*kept_lets, branch_e))
+            arm_branches[v_name] = arm_block
+
+        expected_v = {v.name for v in adt_info.variants}
+        if set(seen_arms) != expected_v:
+            missing = sorted(expected_v - set(seen_arms))
+            raise Diagnostic("MATCH", node.at, f"non-exhaustive match on {adt_name}: missing {missing}")
+
+        result_kind = kind if kind is not None else "never"
+        require(node, not operand or result_kind not in {"unit", "never"}, "operand match needs a value")
+        if expected and result_kind != "never":
+            self.check_expected(node, result_kind, expected)
+
+        def build_if_chain(pos: int) -> Expr:
+            v_info = adt_info.variants[pos]
+            yes_blk = arm_branches[v_info.name]
+            if pos == len(adt_info.variants) - 1:
+                return yes_blk
+            no_e = build_if_chain(pos + 1)
+            no_blk = no_e if no_e.op == "block" else Expr("block", no_e.kind, node.at, args=(no_e,))
+            cond = Expr("==", "bool", yes_blk.at, "", (
+                Expr("get", "u8", yes_blk.at, "tag", (subj_ref,)),
+                Expr("int", "u8", yes_blk.at, str(pos)),
+            ))
+            joined = no_blk.kind if yes_blk.kind == "never" else (
+                yes_blk.kind if no_blk.kind in {yes_blk.kind, "never"} else result_kind
+            )
+            return Expr("if", joined, yes_blk.at, args=(cond, yes_blk, no_blk))
+
+        chain_e = build_if_chain(0)
+        subj_let = Expr("let", adt_name, node.at, subj_var, (subject,))
+        if chain_e.op == "block":
+            return Expr("block", chain_e.kind, node.at, args=(subj_let, *chain_e.args))
+        return Expr("block", chain_e.kind, node.at, args=(subj_let, chain_e))
 
     def block(self, node, env, mutable, expected=None, *, operand=False):
         local = env.copy()
@@ -390,13 +553,38 @@ class Checker:
         kind = "unit"
         for item in node.children:
             require(item, kind == "unit", "unreachable code after return", "UNREACHABLE")
-            if item.tag in {"let", "var"}:
+            if item.tag == "ghost_let":
+                require(item, not operand, "ghost bindings cannot appear inside an operand")
+                if not self.ghost_mode:
+                    continue
+                ann = None
+                if len(item.children) == 2:
+                    ann = item.children[0].value
+                    check_kind(item.children[0], ann, self.types, size=self.size, ctx=self.ctx)
+                value = self.expr(item.children[-1], local, ann)
+                require(item, "!" not in value.kind and value.kind not in {"unit", "never"},
+                        "ghost binding needs a pure value")
+                bind(local, item, item.value, value.kind)
+                steps.append(Expr("let", value.kind, item.at, item.value, (value,)))
+            elif item.tag in {"assert", "assert_by"}:
+                require(item, not operand, "assertions cannot appear inside an operand")
+                if not self.ghost_mode:
+                    continue
+                claim_e = self.expr(item.children[0], local, "bool", logic=True)
+                if item.tag == "assert_by":
+                    hints_blk = self.block(item.children[1], local, {}, "unit")
+                    code_tag = "E-ASSERT-BY"
+                else:
+                    hints_blk = Expr("block", "unit", item.at)
+                    code_tag = "ASSERT"
+                steps.append(Expr("assert_fact", "unit", item.at, code_tag, (hints_blk, claim_e)))
+            elif item.tag in {"let", "var"}:
                 var = item.tag == "var"
                 require(item, not (var and operand), "use immutable bindings inside an operand")
                 ann = None
                 if len(item.children) == 2:
                     ann = item.children[0].value
-                    check_kind(item.children[0], ann, self.types, size=self.size)
+                    check_kind(item.children[0], ann, self.types, size=self.size, ctx=self.ctx)
                 value = self.expr(item.children[-1], local, ann)
                 require(item, "!" not in value.kind,
                         "handle checked results immediately with try or match", "ERROR")
@@ -445,6 +633,21 @@ class Checker:
                     step = self.branch(child, local, writable, "unit")
                 elif child.tag == "match":
                     step = self.selection(child, local, writable, "unit")
+                elif child.tag == "call":
+                    if child.value == "check" and child.value not in local and child.value not in self.functions:
+                        chk_e = self.expr(child, local, "bool")
+                        empty_b = Expr("block", "unit", item.at)
+                        step = Expr("if", "unit", item.at, args=(chk_e, empty_b, empty_b))
+                    elif self.ghost_mode and child.value in self.ctx.lemmas:
+                        lem_e = self.expr(child, local, "bool")
+                        empty_b = Expr("block", "unit", item.at)
+                        step = Expr("if", "unit", item.at, args=(lem_e, empty_b, empty_b))
+                    elif not self.ghost_mode and child.value in self.ctx.lemmas:
+                        raise Diagnostic("E-GHOST-LEAK", child.at,
+                                         f"lemma '{child.value}' is erased at compile time and cannot be called in runtime code")
+                    else:
+                        raise Diagnostic("ERROR", child.at,
+                                         f"results cannot be ignored; bind, try or match '{child.value}(...)'")
                 else:
                     raise Diagnostic("UNSUPPORTED", child.at, f"unsupported statement {child.tag}")
                 steps.append(step)
@@ -478,10 +681,16 @@ class Checker:
             return self.expr(n, env, want, logic=logic)
 
         def make(op, kind, value="", children=()):
-            self.check_expected(node, kind, expected)
-            return Expr(op, kind, node.at, value, tuple(children))
+            res = Expr(op, kind, node.at, value, tuple(children))
+            if expected and kind != expected and kind in self.ctx.refines:
+                res = self._coerce_refine(res, expected)
+            self.check_expected(node, res.kind, expected)
+            return res
 
         if tag == "name":
+            if not self.ghost_mode and name in self.ghost_vars:
+                raise Diagnostic("E-GHOST-LEAK", node.at,
+                                 f"ghost binding '{name}' cannot be used in executable runtime code")
             require(node, env.get(name), f"unbound name {name}", "NAME")
             require(node, not env[name].startswith("&"), "loans cannot be copied or escape", "CAPABILITY")
             return make("var", env[name], name)
@@ -574,25 +783,45 @@ class Checker:
             return make("old", cell.kind, cell.value, cell.args)
         if tag == "get":
             base = read(args[0])
+            require(node, not self._is_hidden_opaque(base.kind),
+                    f"external module '{self.caller_module}' cannot access private field '{name}' of opaque type {base.kind}",
+                    "E-OPAQUE")
             domain = self.types.get(base.kind)
             require(node, domain and name in dict(domain.fields), f"no field {name} on {base.kind}")
             return make("get", dict(domain.fields)[name], name, [base])
         if tag == "unary" and name == "not":
             return make("not", "bool", children=[read(args[0], "bool")])
         if tag == "unary" and name == "-":
-            operand = read(args[0], expected)
+            operand = self._coerce_refine(read(args[0], expected))
             require(node, operand.kind == "i32" or (logic and operand.kind in RANGES),
                     "negation requires i32 in code or an integer in a clause")
             return make("neg", operand.kind, children=[operand])
         if tag == "is":
             subject, pattern = args
             value = read(subject)
+            if value.kind in self.ctx.adts:
+                require(node, not self._is_hidden_opaque(value.kind),
+                        f"external module '{self.caller_module}' cannot inspect opaque type {value.kind}", "E-OPAQUE")
+                adt_info = self.ctx.adts[value.kind]
+                raw_v = pattern.value.partition("::")[2] if "::" in pattern.value else pattern.value
+                hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
+                require(pattern, hit is not None, f"unknown variant {raw_v} on {value.kind}", "MATCH")
+                v_idx, v_info = hit
+                require(pattern, len(pattern.children) == 0,
+                        f"use 'match' or '{subject.value if subject.tag == 'name' else '...'} is {raw_v}(...) => ...' to bind payload fields",
+                        "MATCH")
+                require(pattern, len(v_info.fields) == 0,
+                        f"variant {raw_v} carries {len(v_info.fields)} field(s); bind them in match or '=>'", "MATCH")
+                return make("==", "bool", children=[
+                    Expr("get", "u8", node.at, "tag", (value,)),
+                    Expr("int", "u8", node.at, str(v_idx)),
+                ])
             if value.kind.startswith("?") and "!" not in value.kind:
                 require(node, pattern.value in {"none", "some"}, "expected an option pattern")
                 if pattern.children:
                     bind(env.copy(), pattern.children[0], pattern.children[0].value, value.kind[1:])
                 return make("is_" + pattern.value, "bool", children=[value])
-            require(node, logic and "!" in value.kind and pattern.value == "err",
+            require(node, logic and "!" in value.kind and pattern.value == "err" and len(pattern.children) == 1,
                     "use match in code or 'r is ok(v) => ...' in a postcondition")
             error = pattern.children[0].value
             require(node, error in variants(self.types, value.kind), f"undeclared error {error}")
@@ -600,6 +829,32 @@ class Checker:
         if tag == "binary" and name in {"=>", "and", "or"}:
             left, right = args
             require(node, logic or name != "=>", "implication belongs in a clause")
+            if name == "=>" and left.tag == "is":
+                subject, pattern = left.children
+                subj_val = read(subject)
+                if subj_val.kind in self.ctx.adts and pattern.children:
+                    adt_info = self.ctx.adts[subj_val.kind]
+                    raw_v = pattern.value.partition("::")[2] if "::" in pattern.value else pattern.value
+                    hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
+                    require(pattern, hit is not None, f"unknown variant {raw_v} on {subj_val.kind}", "MATCH")
+                    v_idx, v_info = hit
+                    require(pattern, len(pattern.children) == len(v_info.fields),
+                            f"variant {raw_v} has {len(v_info.fields)} field(s)", "MATCH")
+                    local = env.copy()
+                    subst_map = {}
+                    for b_node, (f_name, f_type) in zip(pattern.children, v_info.fields):
+                        bind(local, b_node, b_node.value, f_type)
+                        subst_map[b_node.value] = Expr("get", f_type, b_node.at, f"{raw_v}_{f_name}", (subj_val,))
+                    rhs_checked = self.expr(right, local, "bool", logic=True)
+                    def _subst_core(ce: Expr) -> Expr:
+                        if ce.op == "var" and ce.value in subst_map:
+                            return subst_map[ce.value]
+                        return Expr(ce.op, ce.kind, ce.at, ce.value, tuple(_subst_core(c) for c in ce.args))
+                    tag_cond = Expr("==", "bool", left.at, "", (
+                        Expr("get", "u8", left.at, "tag", (subj_val,)),
+                        Expr("int", "u8", left.at, str(v_idx)),
+                    ))
+                    return make("=>", "bool", children=[tag_cond, _subst_core(rhs_checked)])
             if name == "=>" and left.tag == "is" and left.children[1].value in {"ok", "some"}:
                 subject, pattern = left.children
                 value = read(subject)
@@ -612,23 +867,23 @@ class Checker:
                             [value, self.expr(right, local, "bool", logic=True)])
             return make(name, "bool", children=[read(a, "bool") for a in args])
         if tag == "compare" and len(args) > 2:
-            anchor = next((read(a) for a in args if not integer_literal(a)), None)
+            anchor = next((self._coerce_refine(read(a)) for a in args if not integer_literal(a)), None)
             require(node, anchor is not None, "an integer literal needs a primitive numeric context")
             ops = name.split()
             require(node, anchor.kind in RANGES or (anchor.kind == "bool" and set(ops) <= {"==", "!="}),
                     f"project {anchor.kind} explicitly before arithmetic or comparison")
-            return make("chain", "bool", name, [read(a, anchor.kind) for a in args])
+            return make("chain", "bool", name, [self._coerce_refine(read(a, anchor.kind), anchor.kind) for a in args])
         if tag in {"compare", "binary"}:
             compare = tag == "compare"
             require(node, compare or name in {"+", "-", "*", "/", "%"}, "unsupported operator")
             # Infer from a typed operand even when the first operand is a literal.
             want = None if compare else expected
             if integer_literal(args[0]) and not want:
-                b = read(args[1])
-                a = read(args[0], b.kind)
+                b = self._coerce_refine(read(args[1]))
+                a = self._coerce_refine(read(args[0], b.kind), b.kind)
             else:
-                a = read(args[0], want)
-                b = read(args[1], a.kind)
+                a = self._coerce_refine(read(args[0], want))
+                b = self._coerce_refine(read(args[1], a.kind), a.kind)
             require(node, a.kind in RANGES or (a.kind == "bool" and name in {"==", "!="}),
                     f"project {a.kind} explicitly before arithmetic or comparison")
             return make(name, "bool" if compare else a.kind, children=[a, b])
@@ -639,6 +894,12 @@ class Checker:
                 literal = self.expr(args[0], env, name)
                 return make("int", name, literal.value)
             operand = read(args[0])
+            require(node, not self._is_hidden_opaque(operand.kind),
+                    f"external module '{self.caller_module}' cannot project opaque type {operand.kind}", "E-OPAQUE")
+            if operand.kind in self.ctx.refines and not self.ctx.refines[operand.kind].sized_dim:
+                operand = self._coerce_refine(operand)
+                if operand.kind == name:
+                    return make(operand.op, operand.kind, operand.value, operand.args)
             domain = self.types.get(operand.kind)
             require(node, (domain and domain.base == name) or (operand.kind in RANGES and operand.kind != name),
                     f"cannot convert {operand.kind} to {name}")
@@ -666,8 +927,79 @@ class Checker:
             require(node, args[0].tag == "name" and args[0].value in variants(self.types, expected),
                     "undeclared error variant", "ERROR")
             return make("err", expected, args[0].value)
+        if tag == "adt_construct":
+            adt_name, _, v_name = name.partition("::")
+            from unified_frontend import default_core_expr, ensure_field_types_in_kind
+            ensure_field_types_in_kind(adt_name, self.types, self.ctx)
+            require(node, not self._is_hidden_opaque(adt_name),
+                    f"external module '{self.caller_module}' cannot construct opaque type {adt_name}", "E-OPAQUE")
+            adt_info = self.ctx.adts.get(adt_name)
+            require(node, adt_info is not None, f"unknown payload sum type {adt_name}")
+            hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
+            require(node, hit is not None, f"unknown variant {v_name} on {adt_name}", "TYPE")
+            v_idx, v_info = hit
+            require(node, len(args) == len(v_info.fields),
+                    f"{adt_name}::{v_name} expects {len(v_info.fields)} argument(s), got {len(args)}")
+            field_exprs = [Expr("field", "u8", node.at, "tag", (Expr("int", "u8", node.at, str(v_idx)),))]
+            active_vals = {
+                f"{v_name}_{f_name}": read(arg_n, f_type)
+                for arg_n, (f_name, f_type) in zip(args, v_info.fields)
+            }
+            for v2 in adt_info.variants:
+                for fn2, ft2 in v2.fields:
+                    col = f"{v2.name}_{fn2}"
+                    val_e = active_vals[col] if col in active_vals else default_core_expr(
+                        ft2, adt_info.inactive_defaults[col], node.at, self.types
+                    )
+                    field_exprs.append(Expr("field", ft2, node.at, col, (val_e,)))
+            return make("construct", adt_name, adt_name, field_exprs)
+        if tag == "val_unwrap" or (tag == "call" and name == "val" and name not in env and name not in self.functions):
+            require(node, len(args) == 1, "val(...) takes one checked result argument")
+            inner = read(args[0])
+            src_errs = variants(self.types, inner.kind)
+            require(node, src_errs, "val(...) expects a checked result T ! E", "ERROR")
+            if tag == "val_unwrap":
+                dom = self.types.get(name)
+                require(node, dom is not None and dom.errors == src_errs,
+                        f"val[{name}] expected error set {name}, got {inner.kind}", "ERROR")
+            return make("val_unwrap", inner.kind.split("!")[0], children=[inner])
+        if tag == "try_else":
+            inner = read(args[0])
+            src_errs = variants(self.types, inner.kind)
+            require(node, src_errs, "try-else expects a checked result T ! E", "ERROR")
+            if name:
+                dom = self.types.get(name)
+                require(node, dom is not None and dom.errors == src_errs,
+                        f"try_map[{name}] expected error set {name}, got {inner.kind}", "ERROR")
+            dst_errs = set(variants(self.types, self.output))
+            require(node, dst_errs, "try-else needs a caller declaring a checked result", "ERROR")
+            mapping = {}
+            for m_node in args[1:]:
+                src_v = m_node.value
+                require(m_node, m_node.children[0].tag == "name", "expected destination error variant name", "ERROR")
+                dst_v = m_node.children[0].value
+                require(m_node, src_v not in mapping, f"duplicate mapped error variant {src_v}", "ERROR")
+                require(m_node, dst_v in dst_errs, f"undeclared caller error variant {dst_v}", "ERROR")
+                mapping[src_v] = (m_node.at, dst_v)
+            if set(mapping) != set(src_errs):
+                raise Diagnostic("ERROR", node.at,
+                                 f"error mapping must cover exact variants {src_errs}, got {sorted(mapping)}")
+            payload_k = inner.kind.split("!")[0]
+            ok_var = self._fresh_local("tryok", env)
+            ok_arm = Expr("ok", payload_k, node.at, ok_var, (Expr("var", payload_k, node.at, ok_var),))
+            err_arms = []
+            for sv in src_errs:
+                m_at, dv = mapping[sv]
+                ret_blk = Expr("block", "never", m_at, args=(
+                    Expr("return", "never", m_at, args=(Expr("err", self.output, m_at, dv),)),
+                ))
+                err_arms.append(Expr("err", "never", m_at, sv, (ret_blk,)))
+            return make("match", payload_k, children=[inner, ok_arm, *err_arms])
         if tag in {"record", "update"} or tag == "validate" or (tag == "call" and name in self.types):
             kind = expected if tag == "record" else env.get(name) if tag == "update" else name
+            require(node, not self._is_hidden_opaque(kind),
+                    f"external module '{self.caller_module}' cannot construct or decode opaque type {kind}",
+                    "E-OPAQUE")
             domain = self.types.get(kind)
             require(node, domain and not domain.errors and not domain.size, "expected a validated value type")
             if tag in {"validate", "call"}:
@@ -693,6 +1025,9 @@ class Checker:
             result = f"{kind}!Invalid[{kind}]" if tag == "validate" else kind
             return make("construct", result, kind, values)
         if tag == "call":
+            if not self.ghost_mode and name in self.ctx.lemmas:
+                raise Diagnostic("E-GHOST-LEAK", node.at,
+                                 f"lemma '{name}' is erased at compile time and cannot be called in runtime code")
             fn = self.functions.get(name)
             require(node, fn is not None, f"unknown component {name}", "LINK")
             require(node, not fn.size or self.size, "sized helpers must share the caller's size")

@@ -505,6 +505,11 @@ class Proof:
                 self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
             elif op == "while":
                 self.loop(step, local, guard, mutable)
+            elif op == "assert_fact":
+                self.block(step.args[0], local, guard, mutable)
+                claim = self.clause(step.args[1], local, guard, assuming=False)
+                self.prove(step, guard, claim, step.value, f"could not prove asserted claim in {self.fn.name}")
+                self.path = z3.And(self.path, z3.Implies(guard, claim))
             elif op == "return":
                 val = self.expr(step.args[0], local, guard)
                 self.finish(guard, val)
@@ -688,6 +693,16 @@ class Proof:
             placeholder, _ = self.fresh(self.fn.kind.split("!")[0])
             self.finish(z3.And(guard, a.tag != 0), Result(a.tag, placeholder))
             # Subsequent expressions execute only on the continuing paths.
+            self.path = z3.And(self.path, z3.Implies(guard, a.tag == 0))
+            return a.payload
+        if op == "val_unwrap":
+            self.prove(
+                e,
+                guard,
+                a.tag == 0,
+                "E-UNPROVED-VAL",
+                f"val(...) cannot prove error variant unreachable in {self.fn.name}",
+            )
             self.path = z3.And(self.path, z3.Implies(guard, a.tag == 0))
             return a.payload
         if op == "is_err":

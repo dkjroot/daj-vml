@@ -113,11 +113,13 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "description": "Complete DAJ function or kernel implementation."},
-                "against": {"type": "string", "description": "Approved standalone declaration (optional for standalone catalogue functions)."},
-                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "source": {"type": "string", "description": "Complete DAJ function, kernel, or unified multi-item module implementation."},
+                "against": {"type": "string", "description": "Approved standalone declaration (optional for standalone catalogue functions or unified modules)."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml or unified .daj path."},
                 "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
                 "replace": {"type": "string", "description": "Existing catalogue entry name to test-replace without editing files."},
+                "draft": {"type": "boolean", "default": False, "description": "Allow unproved runtime check(...) obligations in draft mode."},
+                "include_vir": {"type": "boolean", "default": False, "description": "Include VIR Perceus reuse summaries for verified functions."},
                 "timeout_ms": {"type": "integer", "default": 5000},
             },
             "required": ["source"],
@@ -130,11 +132,13 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "inputs": {"type": "object", "description": "Parameter name -> value mapping."},
-                "source": {"type": "string", "description": "Standalone DAJ function source (when not running a catalogue entry)."},
-                "name": {"type": "string", "description": "Catalogue function name to execute."},
-                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "source": {"type": "string", "description": "Standalone DAJ function or unified multi-item module source."},
+                "name": {"type": "string", "description": "Function name to execute from catalogue or unified module."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml or unified .daj path."},
                 "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
-                "wasm": {"type": "boolean", "default": False, "description": "Compile and execute in a fresh Wasmtime instance."},
+                "wasm": {"type": "boolean", "default": False, "description": "Compile via VIR and execute in a fresh Wasmtime instance."},
+                "c99": {"type": "boolean", "default": False, "description": "Emit and audit VIR-lowered ISO C99 alongside execution."},
+                "draft": {"type": "boolean", "default": False, "description": "Run in draft mode with runtime check(...) traps enabled."},
                 "grant": {"type": "string", "description": "Capability type name granted for Wasm execution of an @atomic entry."},
             },
             "required": ["inputs"],
@@ -374,7 +378,7 @@ class ToolServer:
         return self._pure_cache[key]
 
     def _load_catalogue(self, raw_cat: str | None, raw_lib: str | None) -> Catalogue | None:
-        cat_path = self._check_manifest_path(raw_cat, self.default_catalogue, (".toml",))
+        cat_path = self._check_manifest_path(raw_cat, self.default_catalogue, (".toml", ".daj"))
         if cat_path is None:
             return None
         lib_path = self._check_manifest_path(raw_lib, self.default_library, (".dajlib", ".toml"))
@@ -698,6 +702,63 @@ class ToolServer:
                             reason=str(exc))
 
         cat = self._load_catalogue(cat_arg, args.get("library")) if (cat_arg or self.default_catalogue) else None
+        draft = bool(args.get("draft", False))
+        include_vir = bool(args.get("include_vir", False))
+
+        # Check if `source` is a unified One Core module (with domain declarations/multiple functions/lemmas/ADTs/etc.)
+        if not against and not replace_name:
+            try:
+                ast_probe = parse(source, "rust", fragment="module", domain=True)
+                has_domain_items = (
+                    len(ast_probe.children) > 1
+                    or any(c.tag in {"grant", "adt", "refine", "opaque_type", "cap", "provider", "arena", "lemma"}
+                           for c in ast_probe.children)
+                    or draft
+                )
+            except Diagnostic:
+                has_domain_items = False
+            if has_domain_items:
+                try:
+                    pure = self._load_pure(args.get("library"))
+                    mod_cat = Catalogue.from_module(
+                        source,
+                        timeout_ms=timeout_ms,
+                        pure=pure,
+                        base_catalogue=cat,
+                        draft=draft,
+                    )
+                    fn_summaries = {
+                        fname: {
+                            "status": mod_cat.records[fname].get("status", "verified"),
+                            "plane": mod_cat.records[fname].get("plane", "host"),
+                            "may_trap": mod_cat.records[fname].get("may_trap", False),
+                            "guaranteed": mod_cat.records[fname].get("guaranteed", False),
+                            "checks": mod_cat.records[fname].get("checks", 0),
+                        }
+                        for fname in mod_cat.functions
+                    }
+                    out = dict(
+                        status="draft" if draft else "verified",
+                        profile="unified_module",
+                        snapshot=mod_cat.snapshot,
+                        grants=[{"capability": g.capability, "scope": g.scope} for g in mod_cat.grants],
+                        functions=fn_summaries,
+                    )
+                    if include_vir:
+                        from vir import lower_function_to_vir
+                        out["vir_perceus"] = {
+                            fname: lower_function_to_vir(
+                                fobj, mod_cat.types, verified=not draft,
+                                plane=mod_cat.records[fname].get("plane", "host"),
+                            ).perceus_stats
+                            for fname, fobj in mod_cat.functions.items()
+                        }
+                    return out
+                except Diagnostic as exc:
+                    return dict(status="rejected", profile="unified_module", issue=diagnostic_dict(exc))
+                except Inconclusive as exc:
+                    return dict(status="inconclusive", profile="unified_module", reason=str(exc))
+
         if cat is not None:
             try:
                 node = parse_domain_fn(source, body=True)
@@ -710,16 +771,26 @@ class ToolServer:
                     for k, fn in cat.functions.items()
                     if cat.records[k].get("mixed_callable", True)
                 }
-                checker = Checker(cat.types, headers)
+                checker = Checker(cat.types, headers, ctx=cat.ctx)
                 fn = checker.function(node)
                 for dep in sorted(checker.calls):
                     if target := cat.records[dep].get("replacement"):
                         raise Diagnostic("DEPRECATED", fn.at, upgrade(fn.name, dep, target, cat.functions))
                 used_headers = {k: headers[k] for k in checker.calls}
                 validate(fn, cat.types, used_headers)
-                proof = verify_domain_fn(fn, cat.types, used_headers, timeout_ms,
-                                         implementations=cat.functions)
-                return dict(profile="one_core", name=fn.name, **proof)
+                all_h = {**headers, **cat.ctx.lemmas}
+                proof = verify_domain_fn(
+                    checker.proof_function,
+                    cat.types,
+                    {k: all_h[k] for k in checker.proof_calls},
+                    timeout_ms,
+                    implementations={**cat.functions, **cat.ctx.lemma_impls},
+                )
+                res_out = dict(profile="one_core", name=fn.name, **proof)
+                if include_vir:
+                    from vir import lower_function_to_vir
+                    res_out["vir_perceus"] = lower_function_to_vir(fn, cat.types, verified=True).perceus_stats
+                return res_out
             except Diagnostic as exc:
                 # Fall through to pure verification only if source uses pure-only constructs outside domain syntax.
                 if cat_arg is not None or exc.code not in {"UNSUPPORTED", "SYNTAX"}:
@@ -753,20 +824,63 @@ class ToolServer:
         if not isinstance(inputs, dict):
             raise ValueError("'inputs' must be a JSON object")
         wasm = bool(args.get("wasm", False))
+        c99 = bool(args.get("c99", False))
+        draft = bool(args.get("draft", False))
         name = args.get("name")
-        if name:
+        source = args.get("source")
+        if name and not source:
             cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
             if cat is None:
-                raise ValueError("running by 'name' requires 'catalogue'")
+                raise ValueError("running by 'name' without 'source' requires 'catalogue'")
+            if c99:
+                from c_emit import qualify_c_backend
+                rep = qualify_c_backend("", [inputs], fn_name=name, catalogue=cat)
+                return dict(engine="c99", name=name, result=cat.run(name, inputs), audit=rep["audit"],
+                            vir_perceus=rep["vir_perceus"])
             if wasm:
                 from one_wasm import Image
                 image = Image(cat, name, grant=args.get("grant"))
-                return dict(engine="one_wasm", name=name, result=image.run(inputs))
+                return dict(engine="one_wasm", name=name, result=image.run(inputs), wasm=image.report())
             return dict(engine="one_core", name=name, result=cat.run(name, inputs))
 
-        source = args.get("source")
         if not source:
             raise ValueError("supply either 'name' (with 'catalogue') or 'source'")
+
+        # Unified multi-item / draft / C99 / named-entry `.daj` module path
+        try:
+            ast_probe = parse(source, "rust", fragment="module", domain=True)
+            use_unified = (
+                c99
+                or draft
+                or bool(name)
+                or len(ast_probe.children) > 1
+                or any(c.tag in {"grant", "adt", "refine", "opaque_type", "cap", "provider", "arena", "lemma"}
+                       for c in ast_probe.children)
+            )
+        except Diagnostic:
+            use_unified = False
+
+        if use_unified:
+            base_cat = self._load_catalogue(args.get("catalogue"), args.get("library")) if (
+                args.get("catalogue") or self.default_catalogue
+            ) else None
+            mod_cat = Catalogue.from_module(
+                source,
+                pure=self._load_pure(args.get("library")),
+                base_catalogue=base_cat,
+                draft=draft,
+            )
+            target = name or list(mod_cat.functions)[-1]
+            if c99:
+                from c_emit import qualify_c_backend
+                rep = qualify_c_backend("", [inputs], fn_name=target, catalogue=mod_cat)
+                return dict(engine="c99", name=target, result=mod_cat.run(target, inputs),
+                            audit=rep["audit"], vir_perceus=rep["vir_perceus"])
+            if wasm:
+                from one_wasm import Image
+                image = Image(mod_cat, target, grant=args.get("grant"))
+                return dict(engine="one_wasm", name=target, result=image.run(inputs), wasm=image.report())
+            return dict(engine="one_core", name=target, result=mod_cat.run(target, inputs))
         if wasm:
             cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
             if cat is not None:

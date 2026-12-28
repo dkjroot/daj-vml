@@ -57,6 +57,9 @@ def _render_type(text: str, types: dict | None = None) -> str:
     if text.startswith("DurableDecision[") and text.endswith("]"):
         pol = text[16:-1]
         return f"version-pinned single-use (once) decision DurableDecision[{pol}]"
+    if text.startswith("Field[") and text.endswith("]"):
+        inner = text[6:-1]
+        return f"three-state Field[{inner}] (unset | empty | set(val: {inner}))"
     if text.startswith("?"):
         return f"optional {text[1:]} ({text}: some(value) or none)"
     if text.startswith("["):
@@ -173,6 +176,11 @@ def explain_postcondition(expr: Node, result_name: str) -> str:
 
 
 def _type_node_summary(node: Node) -> dict:
+    if node.tag == "grant":
+        scope = node.children[0].value if node.children else ""
+        detail = f' scoped to "{scope}"' if scope else ""
+        return dict(kind="host_grant", capability=node.value, scope=scope,
+                    summary=f"Requests host capability {node.value}{detail}.")
     if node.tag == "provider":
         return dict(kind="transactional_provider", name=node.value,
                     summary=f"Marks capability {node.value} as backed by an atomic transactional store provider.")
@@ -181,8 +189,35 @@ def _type_node_summary(node: Node) -> dict:
         m_type = _format_base(model.children[0].value)
         return dict(kind="capability", name=node.value, model_field=model.value, model_type=m_type,
                     summary=f"Capability {node.value} modelled by {model.value}: {m_type}.")
+    if node.tag == "arena":
+        cap_n, node_t, id_t = node.children
+        return dict(kind="arena", name=node.value, capacity=int(cap_n.value),
+                    node_type=node_t.value, handle_type=id_t.value,
+                    summary=f"Typed value-semantic arena {node.value}[{cap_n.value}] storing {node_t.value} nodes with nominal handle {id_t.value}.")
+    if node.tag == "refine":
+        parts = list(node.children)
+        valid = parts.pop().children[0]
+        size_s = f"[{parts.pop(0).value}]" if parts and parts[0].tag == "size" else ""
+        rep = _format_base(parts[0].value)
+        rule_code = _format_expr(valid, single_line=True)
+        rule_en = "unrestricted (always valid)" if (valid.tag == "bool" and valid.value == "true") else explain_expr(valid)
+        return dict(kind="transparent_refine", name=node.value + size_s, base=rep, rule=rule_code, rule_english=rule_en,
+                    summary=f"Transparent refinement {node.value}{size_s} over {rep}, valid when {rule_en}.")
+    if node.tag == "adt":
+        valid = node.children[-1].children[0]
+        rule_code = _format_expr(valid, single_line=True)
+        rule_en = "unrestricted (always valid)" if (valid.tag == "bool" and valid.value == "true") else explain_expr(valid)
+        v_descs = []
+        for v in node.children[:-1]:
+            if v.children:
+                fs = ", ".join(f"{f.value}: {_format_base(f.children[0].value)}" for f in v.children)
+                v_descs.append(f"{v.value}({fs})")
+            else:
+                v_descs.append(v.value)
+        return dict(kind="payload_adt", name=node.value, variants=v_descs, rule=rule_code, rule_english=rule_en,
+                    summary=f"Payload sum type {node.value} = {' | '.join(v_descs)}, valid when {rule_en}.")
     children = node.children
-    if children and children[0].tag == "variant":
+    if children and children[0].tag in {"variant", "include_error"}:
         variants = [v.value for v in children]
         return dict(kind="error_set", name=node.value, variants=variants,
                     summary=f"Closed variant set {node.value} with case(s): {', '.join(variants)}.")
@@ -190,14 +225,18 @@ def _type_node_summary(node: Node) -> dict:
     rule_code = _format_expr(valid, single_line=True)
     rule_en = "unrestricted (always valid)" if (valid.tag == "bool" and valid.value == "true") else explain_expr(valid)
     body = children[:-1]
+    prefix_label = "Module-encapsulated opaque" if node.tag == "opaque_type" else "Refined"
+    rec_label = "Module-encapsulated opaque record" if node.tag == "opaque_type" else "Record"
     if len(body) == 1 and body[0].tag == "base":
         rep = _format_base(body[0].value)
-        return dict(kind="refinement_type", name=node.value, base=rep, rule=rule_code, rule_english=rule_en,
-                    summary=f"Refined type {node.value} over {rep}, valid when {rule_en}.")
+        return dict(kind="opaque_type" if node.tag == "opaque_type" else "refinement_type",
+                    name=node.value, base=rep, rule=rule_code, rule_english=rule_en,
+                    summary=f"{prefix_label} type {node.value} over {rep}, valid when {rule_en}.")
     fields = [(f.value, _format_base(f.children[0].value)) for f in body]
     fields_s = ", ".join(f"{k}: {v}" for k, v in fields)
-    return dict(kind="record_type", name=node.value, fields=fields, rule=rule_code, rule_english=rule_en,
-                summary=f"Record {node.value} {{{fields_s}}}, valid when {rule_en}.")
+    return dict(kind="opaque_type" if node.tag == "opaque_type" else "record_type",
+                name=node.value, fields=fields, rule=rule_code, rule_english=rule_en,
+                summary=f"{rec_label} {node.value} {{{fields_s}}}, valid when {rule_en}.")
 
 
 def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, with_review: bool = False,
@@ -522,9 +561,10 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
             return dict(kind="types", declarations=[_type_node_summary(c) for c in ast.children])
         if kind == "tests":
             ast = parse(source, "rust", fragment="tests", domain=True)
+            _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
             return dict(
                 kind="tests",
-                types=[_type_node_summary(c) for c in ast.children if c.tag in ("type", "cap", "provider")],
+                types=[_type_node_summary(c) for c in ast.children if c.tag in _decl_tags],
                 functions=[_function_summary(c, [], catalogue=catalogue) for c in ast.children if c.tag in ("fn", "kernel")],
                 tests=[dict(name=c.value, assertions=sum(1 for s in c.children[0].children if s.tag == "assert"))
                        for c in ast.children if c.tag == "test"],
@@ -537,7 +577,8 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
             raise
         ast = parse(source, "rust", fragment="module", domain=True)
 
-    type_items = [_type_node_summary(c) for c in ast.children if c.tag == "type"]
+    _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+    type_items = [_type_node_summary(c) for c in ast.children if c.tag in _decl_tags]
     fns = [c for c in ast.children if c.tag in ("fn", "kernel")]
     if len(fns) == 1:
         return _function_summary(fns[0], type_items, catalogue=catalogue,

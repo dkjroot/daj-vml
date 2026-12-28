@@ -129,9 +129,11 @@ def main(argv=None):
     edit_cmd.add_argument("--benchmark", action="store_true")
     vir_cmd = sub.add_parser("vir", help="lower verified DAJ to SSA VIR with Perceus reuse and validated optimization")
     vir_cmd.add_argument("path", type=Path)
+    vir_cmd.add_argument("--name", help="optional target function name in a unified .daj module or .toml catalogue")
     vir_cmd.add_argument("--optimize", action="store_true")
     c_cmd = sub.add_parser("c-emit", help="emit and qualify deterministic UB-free ISO C99 from verified DAJ")
     c_cmd.add_argument("path", type=Path)
+    c_cmd.add_argument("--name", help="optional target function name in a unified .daj module or .toml catalogue")
     c_cmd.add_argument("--out", type=Path)
     c_cmd.add_argument("--inputs", type=Path)
     cert_cmd = sub.add_parser("certify", help="generate or solver-free verify a .dajcert proof certificate")
@@ -182,6 +184,8 @@ def main(argv=None):
     domain.add_argument("--inputs", type=Path)
     domain.add_argument("--body", type=Path)
     domain.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
+    domain.add_argument("--draft", action="store_true",
+                        help="allow unproved runtime checks as safe task traps during iteration")
     storage = sub.add_parser("persist", help="prove a versioned mapping and inspect generated SQLite access")
     storage.add_argument("path", type=Path)
     storage.add_argument("--catalogue", type=Path, required=True)
@@ -208,6 +212,10 @@ def main(argv=None):
     mixed.add_argument("--inputs", type=Path)
     mixed.add_argument("--keep-checks", action="store_true",
                        help="retain proven internal helper preconditions and nominal construction checks")
+    mixed.add_argument("--draft", action="store_true",
+                       help="compile in draft mode with runtime check(...) traps active")
+    mixed.add_argument("--optimize", action="store_true",
+                       help="run translation-validated VIR optimizations prior to Wasm emission")
     domain.add_argument("--previous", type=Path, action="append", default=[],
                         help="check prior One Core manifests, oldest first")
     mode.add_argument("--index", action="store_true", help="list local interfaces without bodies")

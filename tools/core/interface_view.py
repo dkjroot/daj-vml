@@ -140,16 +140,25 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
     valid_true_types: list[str] = []
     full_source_chunks: list[str] = []
 
+    grants_out: list[str] = []
     if source is None and catalogue is not None:
         callee_planes: dict[str, str] = {}
+        for gr in getattr(catalogue, "grants", ()):
+            g_line = f'grant {gr.capability} "{gr.scope}"' if gr.scope else f"grant {gr.capability}"
+            grants_out.append(g_line)
+            type_lines.append(g_line)
+        opaques = getattr(getattr(catalogue, "ctx", None), "opaques", {})
         for tname, dom in catalogue.types.items():
             rec = catalogue.records.get(tname)
             if not rec:
                 continue
             full_source_chunks.append(rec["spec"])
-            type_lines.append(rec["spec"].strip())
-            if dom.rule is not None and dom.rule.op == "bool" and dom.rule.value == "true":
-                valid_true_types.append(tname)
+            if tname in opaques:
+                type_lines.append(f"opaque type {tname}")
+            else:
+                type_lines.append(rec["spec"].strip())
+                if dom.rule is not None and dom.rule.op == "bool" and dom.rule.value == "true":
+                    valid_true_types.append(tname)
         for fname, (spec_src, body_src) in catalogue.raw.items():
             full_source_chunks.append(spec_src + "\n" + body_src)
             ast = parse(body_src, "rust", fragment="module", domain=True)
@@ -174,8 +183,38 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
         callee_planes = {}
         types = catalogue.types if catalogue else None
         for child in ast.children:
-            if child.tag == "type":
-                if child.children and child.children[0].tag == "variant":
+            if child.tag == "grant":
+                g_line = f'grant {child.value} "{child.children[0].value}"' if child.children else f"grant {child.value}"
+                grants_out.append(g_line)
+                type_lines.append(g_line)
+            elif child.tag == "provider":
+                type_lines.append(f"@transactional spec {child.value}")
+            elif child.tag == "opaque_type":
+                type_lines.append(f"opaque type {child.value}")
+            elif child.tag == "arena":
+                cap_n, node_t, id_t = child.children
+                type_lines.append(f"arena {child.value}[{cap_n.value}] of {node_t.value} as {id_t.value}")
+            elif child.tag == "refine":
+                parts_r = list(child.children)
+                valid_r = parts_r.pop()
+                rule_r = _format_expr(valid_r.children[0], single_line=True)
+                size_s = f"[{parts_r.pop(0).value}]" if parts_r and parts_r[0].tag == "size" else ""
+                rep_r = _format_base(parts_r[0].value)
+                type_lines.append(f"refine {child.value}{size_s} = {rep_r} valid {rule_r}")
+            elif child.tag == "adt":
+                rule = _format_expr(child.children[-1].children[0], single_line=True)
+                if rule == "true":
+                    valid_true_types.append(child.value)
+                v_strs = []
+                for v in child.children[:-1]:
+                    if v.children:
+                        fs = ", ".join(f"{f.value}: {_format_base(f.children[0].value)}" for f in v.children)
+                        v_strs.append(f"{v.value}({fs})")
+                    else:
+                        v_strs.append(v.value)
+                type_lines.append(f"type {child.value} = {' | '.join(v_strs)} valid {rule}")
+            elif child.tag == "type":
+                if child.children and child.children[0].tag in {"variant", "include_error"}:
                     variants = " | ".join(v.value for v in child.children)
                     type_lines.append(f"type {child.value} = {variants}")
                 else:
@@ -210,6 +249,7 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
 
     return {
         "interface": interface_text,
+        "grants": grants_out,
         "functions": fn_metas,
         "unconstrained_valid_true_types": valid_true_types,
         "interface_tokens": iface_tokens,

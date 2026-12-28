@@ -1,0 +1,5 @@
+{
+  "s": {"tag": 1, "square_side": 5, "rect_w": 0, "rect_h": 0},
+  "patch": {"tag": 2, "set_val": 12},
+  "default_bonus": 10
+}

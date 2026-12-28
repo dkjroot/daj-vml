@@ -7,7 +7,7 @@ from tree import Diagnostic
 CROSS_PLANE_BUILTINS = {
     "popcnt", "clz", "ctz", "rotl",
     "wrap_add", "wrap_sub", "sat_add", "sat_sub",
-    "checked_add", "min", "max", "abs",
+    "checked_add", "min", "max", "abs", "check",
 }
 
 # Plane eligibility per language.md §3.2 & §3.4:
@@ -56,6 +56,14 @@ def typecheck_builtin(checker, node, name, args, env, expected, *, logic: bool) 
         checker.check_expected(node, "i32", expected)
         return Expr("builtin", "i32", node.at, name, (a,))
 
+    if name == "check":
+        _require(node, not logic, "check(...) is a runtime check, not a contract predicate")
+        _require(node, len(args) == 1, "check takes 1 bool condition")
+        a = read(args[0], "bool")
+        checker.explicit_checks += 1
+        checker.check_expected(node, "bool", expected)
+        return Expr("builtin", "bool", node.at, name, (a,))
+
     if name in {"min", "max"}:
         _require(node, len(args) == 2, f"{name} takes 2 numeric arguments")
         want = expected if expected in RANGES else None
@@ -81,6 +89,8 @@ def core_check_builtin(name: str, kind: str, arg_types: tuple[str, ...], logic: 
         return not logic and kind == "?u32" and arg_types == ("u32", "u32")
     if name == "abs":
         return kind == "i32" and arg_types == ("i32",)
+    if name == "check":
+        return not logic and kind == "bool" and arg_types == ("bool",)
     if name in {"min", "max"}:
         return kind in RANGES and arg_types == (kind, kind)
     return False
@@ -118,6 +128,10 @@ def eval_builtin(site, name: str, kind: str, vals: list, logic: bool):
         if not logic:
             _require(site, x > -2147483648, "-2147483648 overflows abs on i32", "OVERFLOW")
         return abs(x)
+    if name == "check":
+        if not vals[0]:
+            raise Diagnostic("TRAP_CHECK", site.at, "explicit check(...) trapped task safely")
+        return True
     raise Diagnostic("CORE", site.at, f"unknown builtin {name}")
 
 
@@ -198,6 +212,18 @@ def z3_builtin(proof, e: Expr, guard, vals_z3: list, logic: bool):
             proof.prove(e, guard, x > -2147483648, "OVERFLOW", "prove abs operand exceeds i32 minimum")
         return z3.If(x >= 0, x, -x)
 
+    if name == "check":
+        cond = vals_z3[0]
+        proof.prove(
+            e,
+            guard,
+            cond,
+            "E-UNPROVED-CHECK",
+            f"release build rejected unproved check(...) in {proof.fn.name}; prove condition or compile with --draft",
+        )
+        proof.path = z3.And(proof.path, z3.Implies(guard, cond))
+        return z3.BoolVal(True)
+
     raise Diagnostic("CORE", e.at, f"unknown builtin {name}")
 
 
@@ -247,6 +273,12 @@ def wasm_builtin(emitter, e: Expr, env: dict, rule: bool) -> str:
         neg = f"i64.const 0 local.get {t} i64.sub" + ("" if rule else " call $fit_i32")
         return (f"{args[0]} local.tee {t} i64.const 0 i64.ge_s "
                 f"if (result i64) local.get {t} else {neg} end")
+
+    if name == "check":
+        if not emitter.keep_checks and getattr(emitter, "elide_proved_checks", False):
+            emitter.omitted_checks[emitter.fn.name] = emitter.omitted_checks.get(emitter.fn.name, 0) + 1
+            return "i64.const 1"
+        return f"{args[0]} i64.eqz if i32.const 6 call $fail end i64.const 1"
 
     raise Diagnostic("UNSUPPORTED", e.at, f"no Wasm lowering for builtin {name}")
 
