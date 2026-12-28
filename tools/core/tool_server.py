@@ -241,6 +241,110 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "daj_planes",
+        "description": "Infer and verify @shared, @host, and @device execution planes for DAJ source or a verified catalogue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional DAJ module source."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+            },
+        },
+    },
+    {
+        "name": "daj_canon",
+        "description": "Enforce opinionated canonical DAJ discipline and near-miss vocabulary diagnostics, optionally returning mechanically fixed source.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ source text to lint."},
+                "file": {"type": "string", "default": "input.daj"},
+                "fix": {"type": "boolean", "default": False},
+                "catalogue": {"type": "string"},
+                "library": {"type": "string"},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_view",
+        "description": "Build a body-free interface view with planes, parameter modes (@value/@ref/@observe), trap risks, and <= 25% token-budget metrics.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional standalone DAJ module source."},
+                "catalogue": {"type": "string", "description": "Optional One Core catalogue .toml path."},
+                "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
+            },
+        },
+    },
+    {
+        "name": "daj_edit",
+        "description": "Apply an atomic compiler-assisted structured AST edit (replace_expr, insert_stmt, rename_local, add_invariant, apply_fix).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Original DAJ module source."},
+                "operation": {"type": "object", "description": "Structured AST edit operation object."},
+                "against": {"type": "string", "description": "Optional approved declaration to verify after edit."},
+                "catalogue": {"type": "string"},
+                "library": {"type": "string"},
+            },
+            "required": ["source", "operation"],
+        },
+    },
+    {
+        "name": "daj_certify",
+        "description": "Generate a .dajcert proof certificate and verify it with the 100% solver-free independent Farkas/refutation checker.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ function implementation source."},
+                "against": {"type": "string", "description": "Optional approved standalone spec source."},
+                "types_source": {"type": "string", "default": "", "description": "Optional nominal type definitions."},
+                "certificate": {"type": "object", "description": "Optional existing .dajcert JSON object to solver-free check."},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_proptest",
+        "description": "Run spec-derived property-based input generation, big/small-step differential checks, and deterministic counterexample shrinking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "DAJ function implementation source."},
+                "types_source": {"type": "string", "default": ""},
+                "count": {"type": "integer", "default": 12, "minimum": 1, "maximum": 64},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "daj_bootstrap",
+        "description": "Compile and optionally evaluate a DAJ expression through the Z3-verified self-hosted DAJ-in-DAJ Wasm compiler pipeline.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "expr": {"type": "string", "description": "DAJ expression source to compile via DAJ-in-DAJ."},
+                "params": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "default": [],
+                    "description": "Parameter list as 'name:u32' or 'name:bool' strings.",
+                },
+                "cases": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "default": [],
+                    "description": "Optional input objects for Stage1==Stage2==Reference differential execution.",
+                },
+            },
+            "required": ["expr"],
+        },
+    },
 ]
 
 
@@ -452,6 +556,102 @@ class ToolServer:
             if not args.get("include_records", False):
                 bundle = {k: v for k, v in bundle.items() if k != "records"}
             return bundle
+
+        if name == "daj_planes":
+            from planes import analyze_catalogue_planes, analyze_source_planes
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            if args.get("source"):
+                return analyze_source_planes(str(args["source"]), catalogue=cat)
+            if cat is None:
+                raise ValueError("daj_planes requires 'source' or 'catalogue'")
+            return analyze_catalogue_planes(cat)
+
+        if name == "daj_canon":
+            from canon_lint import apply_mechanical_fixes, check_canonical_source
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            raw = str(args["source"])
+            issues = check_canonical_source(raw, file=str(args.get("file", "input.daj")), catalogue=cat)
+            out = {"ok": not issues, "diagnostics": issues}
+            if args.get("fix") and issues:
+                fixed = apply_mechanical_fixes(raw, issues)
+                out["fixed_source"] = fixed
+                out["remaining"] = check_canonical_source(fixed, file=str(args.get("file", "input.daj")), catalogue=cat)
+            return out
+
+        if name == "daj_view":
+            from interface_view import build_interface_view
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            src = str(args["source"]) if args.get("source") is not None else None
+            if src is None and cat is None:
+                raise ValueError("daj_view requires 'source' or 'catalogue'")
+            return build_interface_view(src, catalogue=cat)
+
+        if name == "daj_edit":
+            from ast_edit import apply_structured_edit
+            cat = self._load_catalogue(args.get("catalogue"), args.get("library"))
+            return apply_structured_edit(
+                str(args["source"]),
+                args["operation"],
+                catalogue=cat,
+                verify_against=args.get("against"),
+            )
+
+        if name == "daj_certify":
+            from cert_checker import CertError, check_certificate
+            from certificates import generate_certificate
+            body_src = str(args["source"])
+            spec_src = str(args["against"]) if args.get("against") else None
+            types_src = str(args.get("types_source", ""))
+            try:
+                if args.get("certificate") is not None:
+                    return check_certificate(args["certificate"], body_src,
+                                             spec_source=spec_src, types_source=types_src)
+                cert = generate_certificate(body_src, spec_source=spec_src, types_source=types_src)
+                verdict = check_certificate(cert, body_src, spec_source=spec_src, types_source=types_src)
+                return {**verdict, "certificate": cert}
+            except CertError as exc:
+                return {"status": "rejected", "code": exc.code, "message": exc.message}
+
+        if name == "daj_proptest":
+            from core_check import validate_rule
+            from domain_core import typed_domain
+            from proptest import proptest_function
+            tmap = {}
+            types_src = str(args.get("types_source", ""))
+            if types_src.strip():
+                for tnode in parse(types_src, fragment="types", domain=True).children:
+                    if tnode.tag != "provider":
+                        dom = typed_domain(tnode, tmap)
+                        validate_rule(dom, tmap)
+                        tmap[dom.name] = dom
+            fn = Checker(tmap, {}).function(parse(str(args["source"]), domain=True).children[0])
+            validate(fn, tmap, {})
+            return proptest_function(fn, tmap, {}, count=int(args.get("count", 12)))
+
+        if name == "daj_bootstrap":
+            from bootstrap_host import BootstrapCompileError, compile_expr_in_daj, verify_self_hosting_fixed_point
+            params = []
+            for item in args.get("params", []):
+                pname, pty = str(item).split(":", 1)
+                params.append((pname.strip(), pty.strip()))
+            cases = list(args.get("cases", []))
+            try:
+                if cases:
+                    return verify_self_hosting_fixed_point(str(args["expr"]), params, cases)
+                art1 = compile_expr_in_daj(str(args["expr"]), params, stage_mode="core")
+                art2 = compile_expr_in_daj(str(args["expr"]), params, stage_mode="wasm")
+                return {
+                    "status": "compiled",
+                    "result_type": art2.result_type,
+                    "token_count": len(art2.tokens),
+                    "ast_nodes": len(art2.ast_arena),
+                    "wasm_size_bytes": len(art2.wasm_bytes),
+                    "stage1_sha256": art1.wasm_sha256,
+                    "stage2_sha256": art2.wasm_sha256,
+                    "byte_identical": art1.wasm_bytes == art2.wasm_bytes,
+                }
+            except BootstrapCompileError as exc:
+                return {"status": "rejected", "code": exc.code, "message": exc.message}
 
         raise KeyError(f"unknown tool {name!r}")
 

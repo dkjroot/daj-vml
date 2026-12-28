@@ -1,0 +1,64 @@
+fn tok_to_expr_op(tk: TokKind) -> r: ExprOp ! BootError
+  post r is ok(op) => 3 <= u8(op) <= 16
+  post u8(tk) == 9 => r is ok(op) => u8(op) == 3
+  post (u8(tk) < 6 or u8(tk) == 8 or u8(tk) > 20) == r is err(unexpected_token)
+{
+  let k: u8 = u8(tk);
+  if k == 9 {
+    ok(ExprOp(3))
+  } else {
+    if k == 10 {
+      ok(ExprOp(4))
+    } else {
+      if k == 11 {
+        ok(ExprOp(5))
+      } else {
+        if k == 12 {
+          ok(ExprOp(6))
+        } else {
+          if k == 13 {
+            ok(ExprOp(7))
+          } else {
+            if k == 14 {
+              ok(ExprOp(8))
+            } else {
+              if k == 15 {
+                ok(ExprOp(9))
+              } else {
+                if k == 16 {
+                  ok(ExprOp(10))
+                } else {
+                  if k == 17 {
+                    ok(ExprOp(11))
+                  } else {
+                    if k == 18 {
+                      ok(ExprOp(12))
+                    } else {
+                      if k == 19 {
+                        ok(ExprOp(13))
+                      } else {
+                        if k == 6 {
+                          ok(ExprOp(14))
+                        } else {
+                          if k == 7 {
+                            ok(ExprOp(15))
+                          } else {
+                            if k == 20 {
+                              ok(ExprOp(16))
+                            } else {
+                              err(unexpected_token)
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,53 @@
+fn check_node_type(node: AstNode, lhs_ty: ValType, rhs_ty: ValType, param_ty: ValType, param_count: u32) -> r: ValType ! BootError
+  post u8(node.op) == 0 => r is ok(vt) => u8(vt) == 0
+  post u8(node.op) == 1 => r is ok(vt) => u8(vt) == 1
+  post 3 <= u8(node.op) <= 7 and (u8(lhs_ty) != 0 or u8(rhs_ty) != 0) => r is err(type_mismatch)
+  post 14 <= u8(node.op) <= 16 and (u8(lhs_ty) != 1 or u8(rhs_ty) != 1) => r is err(type_mismatch)
+{
+  let op: u8 = u8(node.op);
+  if op == 0 {
+    ok(ValType(0))
+  } else {
+    if op == 1 {
+      ok(ValType(1))
+    } else {
+      if op == 2 {
+        if node.imm < param_count {
+          ok(param_ty)
+        } else {
+          err(type_mismatch)
+        }
+      } else {
+        if 3 <= op <= 7 {
+          if u8(lhs_ty) == 0 and u8(rhs_ty) == 0 {
+            ok(ValType(0))
+          } else {
+            err(type_mismatch)
+          }
+        } else {
+          if op == 8 or op == 9 {
+            if u8(lhs_ty) == u8(rhs_ty) {
+              ok(ValType(1))
+            } else {
+              err(type_mismatch)
+            }
+          } else {
+            if 10 <= op <= 13 {
+              if u8(lhs_ty) == 0 and u8(rhs_ty) == 0 {
+                ok(ValType(1))
+              } else {
+                err(type_mismatch)
+              }
+            } else {
+              if u8(lhs_ty) == 1 and u8(rhs_ty) == 1 {
+                ok(ValType(1))
+              } else {
+                err(type_mismatch)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

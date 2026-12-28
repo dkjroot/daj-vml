@@ -1,0 +1,4 @@
+@guaranteed
+fn encode_uleb128(x: u32) -> r: Leb128Word
+  post 1 <= r.size_bytes <= 5
+  post x < 128 => r.size_bytes == 1 and u32(r.b0) == x

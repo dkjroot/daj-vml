@@ -1,0 +1,6 @@
+@guaranteed
+fn emit_wasm_node(node: AstNode) -> r: WasmInstr
+  post 1 <= r.size_bytes <= 6
+  post u8(node.op) == 0 => r.b0 == 65
+  post u8(node.op) == 2 => r.b0 == 32
+  post u8(node.op) == 3 => r.size_bytes == 1 and r.b0 == 106

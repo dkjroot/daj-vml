@@ -1,0 +1,4 @@
+fn tok_to_expr_op(tk: TokKind) -> r: ExprOp ! BootError
+  post r is ok(op) => 3 <= u8(op) <= 16
+  post u8(tk) == 9 => r is ok(op) => u8(op) == 3
+  post (u8(tk) < 6 or u8(tk) == 8 or u8(tk) > 20) == r is err(unexpected_token)

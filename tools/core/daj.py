@@ -148,6 +148,13 @@ def main(argv=None):
     prop_cmd.add_argument("--fuzz", type=int, default=0, help="run differential fuzzer on N generated programs")
     prop_cmd.add_argument("--seed", type=int, default=2026)
     prop_cmd.add_argument("--json", action="store_true")
+    boot_cmd = sub.add_parser("bootstrap", help="compile DAJ expressions via the self-hosted DAJ-in-DAJ Wasm pipeline")
+    boot_cmd.add_argument("expr", help="DAJ expression source string")
+    boot_cmd.add_argument("--param", action="append", default=[], help="parameter binding name:u32 or name:bool")
+    boot_cmd.add_argument("--inputs", help="optional JSON object of inputs for differential execution")
+    boot_cmd.add_argument("--out", type=Path, help="optional fresh output path for emitted .wasm")
+    studio_cmd = sub.add_parser("studio", help="launch the local Designer-LLM Spec Studio & 2D Order Marker Workbench")
+    studio_cmd.add_argument("--port", type=int, default=8765)
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -328,6 +335,12 @@ def main(argv=None):
             return command(args)
         if args.command == "proptest":
             from proptest import command
+            return command(args)
+        if args.command == "bootstrap":
+            from bootstrap_host import command
+            return command(args)
+        if args.command == "studio":
+            from studio import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command

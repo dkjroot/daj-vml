@@ -1,0 +1,37 @@
+@guaranteed
+fn op_precedence(tk: TokKind) -> r: u8
+  post r <= 6
+  post u8(tk) == 11 or u8(tk) == 12 or u8(tk) == 13 => r == 6
+  post u8(tk) == 9 or u8(tk) == 10 => r == 5
+  post 14 <= u8(tk) <= 19 => r == 4
+  post u8(tk) == 6 => r == 3
+  post u8(tk) == 7 => r == 2
+  post u8(tk) == 20 => r == 1
+{
+  let k: u8 = u8(tk);
+  if k == 11 or k == 12 or k == 13 {
+    6
+  } else {
+    if k == 9 or k == 10 {
+      5
+    } else {
+      if 14 <= k <= 19 {
+        4
+      } else {
+        if k == 6 {
+          3
+        } else {
+          if k == 7 {
+            2
+          } else {
+            if k == 20 {
+              1
+            } else {
+              0
+            }
+          }
+        }
+      }
+    }
+  }
+}

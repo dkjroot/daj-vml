@@ -1,0 +1,5 @@
+@guaranteed
+fn lex_skip_ws[n](src: [n]u8, pos: u32) -> r: u32
+  pre pos <= n
+  post pos <= r <= n
+  post r < n => src[r] != 32 and src[r] != 9 and src[r] != 10 and src[r] != 13 and src[r] != 35

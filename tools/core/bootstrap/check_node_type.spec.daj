@@ -1,0 +1,5 @@
+fn check_node_type(node: AstNode, lhs_ty: ValType, rhs_ty: ValType, param_ty: ValType, param_count: u32) -> r: ValType ! BootError
+  post u8(node.op) == 0 => r is ok(vt) => u8(vt) == 0
+  post u8(node.op) == 1 => r is ok(vt) => u8(vt) == 1
+  post 3 <= u8(node.op) <= 7 and (u8(lhs_ty) != 0 or u8(rhs_ty) != 0) => r is err(type_mismatch)
+  post 14 <= u8(node.op) <= 16 and (u8(lhs_ty) != 1 or u8(rhs_ty) != 1) => r is err(type_mismatch)

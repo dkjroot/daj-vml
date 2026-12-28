@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DAJ Spec Studio &amp; 2D Order Marker Workbench</title>
+  <link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>DAJ Spec Studio &amp; Verified Order Marker Workbench</h1>
+      <p class="subtitle">Pure verified <code>app_update.wasm</code> + <code>app_view.wasm</code> · Zero-Z3 <code>.dajcert</code> checker · Self-hosted DAJ-in-DAJ</p>
+    </div>
+    <div class="badges">
+      <span id="studio-ready" class="badge">Connecting…</span>
+      <span id="latency-badge" class="badge mono">Wasm: -- ms</span>
+      <span id="mcp-badge" class="badge mono">MCP: -- tools</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="panel" aria-labelledby="marker-heading">
+      <div class="panel-head">
+        <h2 id="marker-heading">2D Free-Form Order Marker Surface</h2>
+        <span id="order-status" class="status-pill" aria-live="polite">Drafting proposal</span>
+      </div>
+
+      <div class="controls-row">
+        <label for="release-mode">Marker drop rule:</label>
+        <select id="release-mode" aria-label="Marker drop rule">
+          <option value="0">Propose only on drop (never auto-submit)</option>
+          <option value="1">Submit immediately on drop</option>
+        </select>
+
+        <label for="presentation-mode">Modality:</label>
+        <select id="presentation-mode" aria-label="Presentation modality">
+          <option value="0">Pointer (140 ms landing)</option>
+          <option value="1">Keyboard (140 ms landing)</option>
+          <option value="2">Screen reader (0 ms motion)</option>
+          <option value="3">Reduced motion (0 ms motion)</option>
+        </select>
+      </div>
+
+      <div id="marker-surface"
+           class="surface"
+           role="slider"
+           tabindex="0"
+           aria-label="Order discount proposal marker"
+           aria-valuemin="0"
+           aria-valuemax="100"
+           aria-valuenow="15"
+           aria-valuetext="15% proposed discount, committed 10%">
+        <div class="grid-lines" aria-hidden="true"></div>
+        <div id="committed-line" class="committed-line" aria-hidden="true">
+          <span class="line-tag">Committed <strong id="committed-label">10%</strong></span>
+        </div>
+        <div id="order-marker" class="marker" style="left: 15%;">
+          <span id="marker-pct">15%</span>
+        </div>
+      </div>
+
+      <div class="button-row">
+        <button id="confirm-submit" type="button" class="btn primary">Confirm &amp; Submit Order</button>
+        <button id="broker-ack" type="button" class="btn">Simulate Broker Ack</button>
+        <button id="cancel-proposal" type="button" class="btn subtle">Reset to Committed (Esc)</button>
+      </div>
+
+      <div class="a11y-box">
+        <h3>Cross-Modal Scene &amp; Accessibility Parity (<code>app_view.wasm</code>)</h3>
+        <dl id="a11y-inspector" class="kv-grid">
+          <dt>Visual / A11y %</dt><dd id="parity-pct">15% / 15%</dd>
+          <dt>Pending Parity</dt><dd id="parity-pending">false == false</dd>
+          <dt>Broker Accepted</dt><dd id="parity-accepted">false</dd>
+          <dt>Animation Budget</dt><dd id="parity-anim">140 ms</dd>
+          <dt>Submissions Emitted</dt><dd id="submit-count">0</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="studio-heading">
+      <div class="panel-head">
+        <h2 id="studio-heading">Designer–LLM Spec &amp; Proof Certificate Studio</h2>
+        <span id="token-badge" class="badge mono">Interface: --%</span>
+      </div>
+
+      <details class="iface-drawer">
+        <summary>Verified Layer-1 Stdlib Body-Free Interface (<code>daj view --interface</code>)</summary>
+        <pre id="interface-view" class="code-box"></pre>
+      </details>
+
+      <div class="editor-stack">
+        <label for="spec-editor">Approved Specification (<code>.spec.daj</code>)</label>
+        <textarea id="spec-editor" rows="5" spellcheck="false"></textarea>
+
+        <label for="impl-editor">Candidate Implementation (<code>.daj</code>)</label>
+        <textarea id="impl-editor" rows="8" spellcheck="false"></textarea>
+      </div>
+
+      <div class="button-row">
+        <button id="btn-explain" type="button" class="btn">Explain &amp; Check Planes</button>
+        <button id="btn-certify" type="button" class="btn primary">Verify &amp; Check .dajcert (Zero-Z3)</button>
+        <button id="btn-approve" type="button" class="btn">Approve Spec Revision</button>
+      </div>
+
+      <div id="studio-verdict" class="verdict-box" aria-live="polite">Ready for inspection.</div>
+      <div id="approval-badge" class="mono small-note">No revision pinned yet.</div>
+
+      <div class="boot-box">
+        <h3>Self-Hosted DAJ-in-DAJ Expression Bootstrap</h3>
+        <div class="boot-row">
+          <input id="boot-expr" type="text" value="(x + 7) * 3" aria-label="DAJ bootstrap expression">
+          <button id="btn-bootstrap" type="button" class="btn">Compile via DAJ-in-DAJ Wasm</button>
+        </div>
+        <pre id="boot-output" class="code-box compact"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/studio.js"></script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+types = "types.daj"
+
+[review.BootError]
+decision = "candidate"
+reason = "Checked error variants for self-hosted DAJ front-end and Wasm emitter."
+
+[review.TokKind]
+decision = "candidate"
+reason = "Validated token tag domain 0..22."
+
+[review.ExprOp]
+decision = "candidate"
+reason = "Validated Core expression operator domain 0..16."
+
+[review.ValType]
+decision = "candidate"
+reason = "Validated Core expression value type tag (0=u32, 1=bool)."
+
+[review.LexStep]
+decision = "candidate"
+reason = "Validated lexer token step proving strict cursor advance."
+
+[review.AstNode]
+decision = "candidate"
+reason = "Flat arena expression AST node."
+
+[review.Leb128Word]
+decision = "candidate"
+reason = "Bounded 1..5 byte unsigned LEB128 word."
+
+[review.WasmInstr]
+decision = "candidate"
+reason = "Bounded 1..6 byte WebAssembly instruction encoding."
+
+[review.lex_skip_ws]
+decision = "candidate"
+reason = "Total DAJ whitespace and line-comment skipper."
+parts = "Nested comment scan with strict cursor descent."
+
+[review.lex_next_token]
+decision = "candidate"
+reason = "Verified DAJ token scanner proving strict progress on non-EOF tokens."
+parts = "Identifier, keyword, decimal u32 and 1/2-byte operator scanner."
+
+[review.op_precedence]
+decision = "candidate"
+reason = "Canonical DAJ binary operator precedence table."
+parts = "Pure TokKind-to-level mapping."
+
+[review.tok_to_expr_op]
+decision = "candidate"
+reason = "Checked binary operator token-to-AST-op translator."
+parts = "Exhaustive operator tag dispatch."
+
+[review.check_node_type]
+decision = "candidate"
+reason = "Strict no-coercion DAJ Core expression type checker."
+parts = "Operator signature and parameter-bound checks."
+
+[review.encode_uleb128]
+decision = "candidate"
+reason = "Verified 32-bit unsigned LEB128 encoder."
+parts = "Five-band byte decomposition."
+
+[review.emit_wasm_node]
+decision = "candidate"
+reason = "Verified WebAssembly bytecode instruction encoder."
+parts = "SLEB128 i32.const, ULEB128 local.get and Wasm numeric/logical opcodes."
+
+[[component]]
+spec = "lex_skip_ws.spec.daj"
+body = "lex_skip_ws.daj"
+
+[[component]]
+spec = "lex_next_token.spec.daj"
+body = "lex_next_token.daj"
+
+[[component]]
+spec = "op_precedence.spec.daj"
+body = "op_precedence.daj"
+
+[[component]]
+spec = "tok_to_expr_op.spec.daj"
+body = "tok_to_expr_op.daj"
+
+[[component]]
+spec = "check_node_type.spec.daj"
+body = "check_node_type.daj"
+
+[[component]]
+spec = "encode_uleb128.spec.daj"
+body = "encode_uleb128.daj"
+
+[[component]]
+spec = "emit_wasm_node.spec.daj"
+body = "emit_wasm_node.daj"

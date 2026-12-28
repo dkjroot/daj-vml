@@ -223,8 +223,8 @@ class ToolServerTests(unittest.TestCase):
         plan = self.server.call_tool("daj_persist", {"source": storage_src})
         self.assertIn("returned version", plan["obligations"])
 
-        # 9-14. Milestone 23-28 compiler MCP tools
-        self.assertEqual(len(TOOLS), 14)
+        # 9-21. Milestone 23-51 compiler MCP tools
+        self.assertEqual(len(TOOLS), 21)
 
         # 9. daj_test (inline examples + Wasmtime)
         scrub_src = (EXAMPLES / "desk" / "ui_scrub.daj").read_text("utf-8")

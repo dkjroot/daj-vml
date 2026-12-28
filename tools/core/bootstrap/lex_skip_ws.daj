@@ -1,0 +1,37 @@
+@guaranteed
+fn lex_skip_ws[n](src: [n]u8, pos: u32) -> r: u32
+  pre pos <= n
+  post pos <= r <= n
+  post r < n => src[r] != 32 and src[r] != 9 and src[r] != 10 and src[r] != 13 and src[r] != 35
+{
+  let mut cur: u32 = pos;
+  let mut in_comment: bool = false;
+  let mut active: u32 = 1;
+  while cur < len(src) and active == 1
+    inv pos <= cur <= n
+    inv active <= 1
+    inv active == 0 and cur < n => src[cur] != 32 and src[cur] != 9 and src[cur] != 10 and src[cur] != 13 and src[cur] != 35
+    measure n - cur + active
+  {
+    let ch: u8 = src[cur];
+    if in_comment {
+      if ch == 10 {
+        in_comment = false;
+      } else {
+      }
+      cur = cur + 1;
+    } else {
+      if ch == 32 or ch == 9 or ch == 10 or ch == 13 {
+        cur = cur + 1;
+      } else {
+        if ch == 35 {
+          in_comment = true;
+          cur = cur + 1;
+        } else {
+          active = 0;
+        }
+      }
+    }
+  }
+  cur
+}

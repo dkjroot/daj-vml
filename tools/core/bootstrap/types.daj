@@ -1,0 +1,8 @@
+type BootError = bad_char | unexpected_token | type_mismatch | uleb_overflow
+type TokKind = u8 valid it <= 22
+type ExprOp = u8 valid it <= 16
+type ValType = u8 valid it <= 1
+type LexStep = {kind: TokKind, start: u32, end_pos: u32, num_val: u32} valid start <= end_pos and (u8(kind) != 0 => start < end_pos)
+type AstNode = {op: ExprOp, lhs: u32, rhs: u32, imm: u32} valid true
+type Leb128Word = {size_bytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8} valid 1 <= size_bytes <= 5
+type WasmInstr = {size_bytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8} valid 1 <= size_bytes <= 6

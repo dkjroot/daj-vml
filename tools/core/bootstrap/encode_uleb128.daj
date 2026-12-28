@@ -1,0 +1,23 @@
+@guaranteed
+fn encode_uleb128(x: u32) -> r: Leb128Word
+  post 1 <= r.size_bytes <= 5
+  post x < 128 => r.size_bytes == 1 and u32(r.b0) == x
+{
+  if x < 128 {
+    {size_bytes: 1, b0: u8(x), b1: 0, b2: 0, b3: 0, b4: 0}
+  } else {
+    if x < 16384 {
+      {size_bytes: 2, b0: u8(x % 128 + 128), b1: u8(x / 128), b2: 0, b3: 0, b4: 0}
+    } else {
+      if x < 2097152 {
+        {size_bytes: 3, b0: u8(x % 128 + 128), b1: u8(x / 128 % 128 + 128), b2: u8(x / 16384), b3: 0, b4: 0}
+      } else {
+        if x < 268435456 {
+          {size_bytes: 4, b0: u8(x % 128 + 128), b1: u8(x / 128 % 128 + 128), b2: u8(x / 16384 % 128 + 128), b3: u8(x / 2097152), b4: 0}
+        } else {
+          {size_bytes: 5, b0: u8(x % 128 + 128), b1: u8(x / 128 % 128 + 128), b2: u8(x / 16384 % 128 + 128), b3: u8(x / 2097152 % 128 + 128), b4: u8(x / 268435456)}
+        }
+      }
+    }
+  }
+}

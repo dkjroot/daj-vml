@@ -1,0 +1,162 @@
+fn lex_next_token[n](src: [n]u8, pos: u32) -> r: LexStep ! BootError
+  pre pos <= n
+  post r is ok(tok) => pos <= tok.start and tok.start <= tok.end_pos and tok.end_pos <= n
+  post r is ok(tok) => (u8(tok.kind) == 0) == (tok.start == n)
+  post r is ok(tok) => u8(tok.kind) != 0 => tok.start < tok.end_pos
+{
+  let start: u32 = lex_skip_ws(src, pos);
+  if start == len(src) {
+    ok({kind: TokKind(0), start: start, end_pos: start, num_val: 0})
+  } else {
+    let b: u8 = src[start];
+    if 97 <= b <= 122 {
+      let mut cur: u32 = start + 1;
+      let mut more: u32 = 1;
+      while cur < len(src) and more == 1
+        inv start < cur <= n
+        inv more <= 1
+        measure n - cur + more
+      {
+        let c: u8 = src[cur];
+        if 97 <= c <= 122 or 48 <= c <= 57 or c == 95 {
+          cur = cur + 1;
+        } else {
+          more = 0;
+        }
+      }
+      let span: u32 = cur - start;
+      let k: TokKind = if span == 2 and src[start] == 111 and src[start + 1] == 114 {
+        TokKind(7)
+      } else {
+        if span == 3 and src[start] == 97 and src[start + 1] == 110 and src[start + 2] == 100 {
+          TokKind(6)
+        } else {
+          if span == 3 and src[start] == 110 and src[start + 1] == 111 and src[start + 2] == 116 {
+            TokKind(8)
+          } else {
+            if span == 4 and src[start] == 116 and src[start + 1] == 114 and src[start + 2] == 117 and src[start + 3] == 101 {
+              TokKind(4)
+            } else {
+              if span == 5 and src[start] == 102 and src[start + 1] == 97 and src[start + 2] == 108 and src[start + 3] == 115 and src[start + 4] == 101 {
+                TokKind(5)
+              } else {
+                TokKind(1)
+              }
+            }
+          }
+        }
+      };
+      ok({kind: k, start: start, end_pos: cur, num_val: 0})
+    } else {
+      if 65 <= b <= 90 {
+        let mut cur: u32 = start + 1;
+        let mut more: u32 = 1;
+        while cur < len(src) and more == 1
+          inv start < cur <= n
+          inv more <= 1
+          measure n - cur + more
+        {
+          let c: u8 = src[cur];
+          if 65 <= c <= 90 or 97 <= c <= 122 or 48 <= c <= 57 or c == 95 {
+            cur = cur + 1;
+          } else {
+            more = 0;
+          }
+        }
+        ok({kind: TokKind(2), start: start, end_pos: cur, num_val: 0})
+      } else {
+        if 48 <= b <= 57 {
+          let mut cur: u32 = start + 1;
+          let mut acc: u64 = u64(b - 48);
+          let mut more: u32 = 1;
+          while cur < len(src) and more == 1
+            inv start < cur <= n
+            inv acc <= 4294967295
+            inv more <= 1
+            measure n - cur + more
+          {
+            let c: u8 = src[cur];
+            if 48 <= c <= 57 {
+              let next_acc: u64 = acc * 10 + u64(c - 48);
+              if next_acc > 4294967295 {
+                return err(uleb_overflow);
+              } else {
+                acc = next_acc;
+                cur = cur + 1;
+              }
+            } else {
+              more = 0;
+            }
+          }
+          ok({kind: TokKind(3), start: start, end_pos: cur, num_val: u32(acc)})
+        } else {
+          if b == 43 {
+            ok({kind: TokKind(9), start: start, end_pos: start + 1, num_val: 0})
+          } else {
+            if b == 45 {
+              ok({kind: TokKind(10), start: start, end_pos: start + 1, num_val: 0})
+            } else {
+              if b == 42 {
+                ok({kind: TokKind(11), start: start, end_pos: start + 1, num_val: 0})
+              } else {
+                if b == 47 {
+                  ok({kind: TokKind(12), start: start, end_pos: start + 1, num_val: 0})
+                } else {
+                  if b == 37 {
+                    ok({kind: TokKind(13), start: start, end_pos: start + 1, num_val: 0})
+                  } else {
+                    if b == 40 {
+                      ok({kind: TokKind(21), start: start, end_pos: start + 1, num_val: 0})
+                    } else {
+                      if b == 41 {
+                        ok({kind: TokKind(22), start: start, end_pos: start + 1, num_val: 0})
+                      } else {
+                        if b == 61 {
+                          if len(src) - start >= 2 and src[start + 1] == 61 {
+                            ok({kind: TokKind(14), start: start, end_pos: start + 2, num_val: 0})
+                          } else {
+                            if len(src) - start >= 2 and src[start + 1] == 62 {
+                              ok({kind: TokKind(20), start: start, end_pos: start + 2, num_val: 0})
+                            } else {
+                              err(bad_char)
+                            }
+                          }
+                        } else {
+                          if b == 33 {
+                            if len(src) - start >= 2 and src[start + 1] == 61 {
+                              ok({kind: TokKind(15), start: start, end_pos: start + 2, num_val: 0})
+                            } else {
+                              err(bad_char)
+                            }
+                          } else {
+                            if b == 60 {
+                              if len(src) - start >= 2 and src[start + 1] == 61 {
+                                ok({kind: TokKind(17), start: start, end_pos: start + 2, num_val: 0})
+                              } else {
+                                ok({kind: TokKind(16), start: start, end_pos: start + 1, num_val: 0})
+                              }
+                            } else {
+                              if b == 62 {
+                                if len(src) - start >= 2 and src[start + 1] == 61 {
+                                  ok({kind: TokKind(19), start: start, end_pos: start + 2, num_val: 0})
+                                } else {
+                                  ok({kind: TokKind(18), start: start, end_pos: start + 1, num_val: 0})
+                                }
+                              } else {
+                                err(bad_char)
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

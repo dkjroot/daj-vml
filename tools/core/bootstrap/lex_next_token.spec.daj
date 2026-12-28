@@ -1,0 +1,5 @@
+fn lex_next_token[n](src: [n]u8, pos: u32) -> r: LexStep ! BootError
+  pre pos <= n
+  post r is ok(tok) => pos <= tok.start and tok.start <= tok.end_pos and tok.end_pos <= n
+  post r is ok(tok) => (u8(tok.kind) == 0) == (tok.start == n)
+  post r is ok(tok) => u8(tok.kind) != 0 => tok.start < tok.end_pos
