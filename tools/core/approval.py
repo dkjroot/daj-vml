@@ -70,22 +70,44 @@ def approve_spec(source: str, *, catalogue=None, library=None, note: str = "",
     pins = {}
 
     if profile == "one_core":
-        types = catalogue.types if catalogue is not None else {}
+        from unified_frontend import (
+            UnifiedContext,
+            register_adt_node,
+            register_opaque_node,
+            register_refine_node,
+        )
+        types = dict(catalogue.types) if catalogue is not None else {}
         if not types:
             from testing import _base_types
             types = dict(_base_types(None))
+        ctx = catalogue.ctx.clone() if (catalogue is not None and hasattr(catalogue, "ctx")) else UnifiedContext()
         ast = parse(canonical, "rust", fragment="module", domain=True)
         from core_check import validate_rule
         from domain_core import typed_domain
         from domain_proof import Proof
         for child in ast.children:
+            if child.tag == "grant":
+                continue
             if child.tag == "type":
-                t = typed_domain(child, types)
+                t = typed_domain(child, types, ctx=ctx)
                 validate_rule(t, types)
-                Proof(types, timeout_ms).check_type(t)
+                if not t.size:
+                    Proof(types, timeout_ms).check_type(t)
                 types[t.name] = t
+            elif child.tag == "adt":
+                register_adt_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "refine":
+                register_refine_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "opaque_type":
+                register_opaque_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "provider":
+                model = types.get(child.value)
+                require(child, model and model.size and not model.transactional,
+                        "@transactional spec needs an existing capability", "ATOMIC")
+                types[child.value] = replace(model, transactional=True)
         fn_node = next(c for c in ast.children if c.tag == "fn")
-        header = Checker(types, {}).function(fn_node)
+        headers = {k: replace(f, body=None) for k, f in catalogue.functions.items()} if catalogue is not None else {}
+        header = Checker(types, headers, ctx=ctx).function(fn_node)
         validate(header, types, {}, declaration=True)
         core_rev = revision(header)
         pins = _type_pins(header, catalogue)
@@ -151,30 +173,53 @@ def verify_against_approval(impl_source: str, approval: dict, *, catalogue=None,
 
     profile = approval["profile"]
     if catalogue is not None or profile == "one_core":
+        from unified_frontend import (
+            UnifiedContext,
+            register_adt_node,
+            register_lemma_node,
+            register_opaque_node,
+            register_refine_node,
+        )
         types = dict(catalogue.types) if catalogue is not None else {}
         if not types:
             from testing import _base_types
             types = dict(_base_types(None))
+        ctx = catalogue.ctx.clone() if (catalogue is not None and hasattr(catalogue, "ctx")) else UnifiedContext()
         ast = parse(format_source(impl_source), "rust", fragment="module", domain=True)
         from core_check import validate_rule
         from domain_core import typed_domain
+        functions = dict(catalogue.functions) if catalogue is not None else {}
+        headers = {k: replace(f, body=None) for k, f in functions.items()
+                   if (catalogue is None or catalogue.records[k].get("mixed_callable", True))}
         for child in ast.children:
+            if child.tag == "grant":
+                continue
             if child.tag == "type":
-                t = typed_domain(child, types)
+                t = typed_domain(child, types, ctx=ctx)
                 validate_rule(t, types)
                 types[t.name] = t
+            elif child.tag == "adt":
+                register_adt_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "refine":
+                register_refine_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "opaque_type":
+                register_opaque_node(child, types, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "lemma":
+                register_lemma_node(child, types, headers, functions, ctx, timeout_ms=timeout_ms)
+            elif child.tag == "provider":
+                model = types.get(child.value)
+                require(child, model and model.size and not model.transactional,
+                        "@transactional spec needs an existing capability", "ATOMIC")
+                types[child.value] = replace(model, transactional=True)
         fn_node = next(c for c in ast.children if c.tag == "fn")
         require(fn_node, fn_node.children and fn_node.children[-1].tag == "block",
                 "expected an implementation body", "FIXED")
-        header_only = Checker(types, {}).function(replace(fn_node, children=fn_node.children[:-1]))
+        header_only = Checker(types, headers, ctx=ctx).function(replace(fn_node, children=fn_node.children[:-1]))
         current_pins = _type_pins(header_only, catalogue)
         if approval.get("type_pins") and current_pins != approval["type_pins"]:
             raise Diagnostic("APPROVAL_DRIFT", fn_node.at,
                              "referenced catalogue type definitions changed since spec approval")
-        functions = dict(catalogue.functions) if catalogue is not None else {}
-        headers = {k: replace(f, body=None) for k, f in functions.items()
-                   if (catalogue is None or catalogue.records[k].get("mixed_callable", True))}
-        chk = Checker(types, headers)
+        chk = Checker(types, headers, ctx=ctx)
         fn = chk.function(fn_node)
         if catalogue is not None:
             for dep in sorted(chk.calls):
@@ -182,7 +227,14 @@ def verify_against_approval(impl_source: str, approval: dict, *, catalogue=None,
                     raise Diagnostic("DEPRECATED", fn.at, upgrade(fn.name, dep, target, catalogue.functions))
         used = {k: headers[k] for k in chk.calls}
         validate(fn, types, used)
-        proof = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        all_headers = {**headers, **ctx.lemmas}
+        proof = verify_domain_fn(
+            chk.proof_function,
+            types,
+            {k: all_headers[k] for k in chk.proof_calls},
+            timeout_ms,
+            implementations={**functions, **ctx.lemma_impls},
+        )
         ex = check_examples_source(impl_source, catalogue=catalogue, library=library)
         return dict(
             status="verified",

@@ -1,0 +1,15 @@
+types = "broker_auth_types.daj"
+
+[policy.LiveTradeAuth]
+capability = "TraderAcl"
+error = "TradeAuthError"
+finish_after_revocation = false
+allow_aggregate = false
+
+[[component]]
+spec = "release_broker_ticket.spec.daj"
+body = "release_broker_ticket.daj"
+
+[[component]]
+spec = "passthrough_api_key.spec.daj"
+body = "passthrough_api_key.daj"

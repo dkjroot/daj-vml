@@ -1,0 +1,10 @@
+fn release_broker_ticket(gate: &read TraderAcl, trader: u32, slot_id: u32, order_box: GuardedOrderCode) -> r: u32 ! TradeAuthError
+  pre slot_id < 2 and order_box.id == slot_id
+  post r is err(denied) == (not gate.rows[slot_id].active or gate.rows[slot_id].owner != trader and gate.rows[slot_id].grantee != trader)
+  post not (r is err(revoked)) and not (r is err(mismatch))
+  post r is ok(v) => v == inspect(order_box.payload)
+{
+  let dec = try decide[LiveTradeAuth](&read gate, trader, slot_id);
+  let code = try release[LiveTradeAuth](&read gate, trader, slot_id, order_box.payload, dec);
+  ok(code)
+}

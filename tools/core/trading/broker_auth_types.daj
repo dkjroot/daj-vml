@@ -1,0 +1,5 @@
+type TradeAuthError = denied | revoked | mismatch
+type TraderAclRow = {owner: u32, grantee: u32, active: bool, version: u32, auditor: u32, auditor_enabled: bool} valid true
+cap TraderAcl model rows: [2]TraderAclRow
+type GuardedOrderCode = {id: u32, version: u32, payload: Guarded[u32, LiveTradeAuth]} valid id < 2
+type BrokerKeyVault = {desk_id: u32, api_secret: Secret[u64]} valid true

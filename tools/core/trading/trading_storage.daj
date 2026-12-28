@@ -1,0 +1,10 @@
+persist TicketBook.rows via record_ticket_state(creating, expected) {
+  table trading_orders key id stamp created_at;
+  column stage = stage;
+  column sent_count = sent_count;
+  column fill_id = fill_id;
+  version version = version;
+  frozen notional = ticket_json.notional from notional;
+  requests trading_requests;
+  audit trading_audit;
+}

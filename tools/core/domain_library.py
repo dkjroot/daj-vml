@@ -551,25 +551,83 @@ class Catalogue:
             lemmas_ast=lemma_nodes,
         )
 
+    @staticmethod
+    def _replace_fn_in_module_source(src: str, fn_name: str, new_fn_src: str) -> tuple[str, bool]:
+        from fmt import _Emitter, _brace_map
+        from parser import lex as _lex
+        ast = parse(src, "rust", fragment="module", domain=True)
+        rep_node = function(new_fn_src, body=True)
+        require(rep_node, rep_node.value == fn_name,
+                f"replacement function {rep_node.value} does not match {fn_name}", "NAME")
+        found = False
+        new_children = []
+        for ch in ast.children:
+            if ch.tag == "fn" and ch.value == fn_name:
+                new_children.append(rep_node)
+                found = True
+            else:
+                new_children.append(ch)
+        if not found:
+            return src, False
+        combined = src + "\n" + new_fn_src
+        em = _Emitter(_brace_map(_lex(combined, domain=True)))
+        em.emit_module(replace(ast, children=tuple(new_children)), domain=True)
+        return "\n".join("  " * ln.indent + ln.text for ln in em.lines) + "\n", True
+
     @classmethod
     def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None, draft=False):
-        if Path(path).suffix == ".daj":
+        path = Path(path)
+        if path.suffix == ".daj":
             src = read(path)
+            if override:
+                src, ok = cls._replace_fn_in_module_source(src, override[0], override[1])
+                if not ok:
+                    raise KeyError(override[0])
             return cls.from_module(
                 src,
-                module_name=Path(path).stem,
+                module_name=path.stem,
                 timeout_ms=timeout_ms,
                 pure=pure,
                 previous=previous,
                 draft=draft,
             )
+        raw_toml = tomllib.loads(read(path))
+        if "modules" in raw_toml:
+            allowed_keys = {"modules", "base"}
+            if not set(raw_toml).issubset(allowed_keys) or not isinstance(raw_toml["modules"], list) or not raw_toml["modules"]:
+                raise ValueError("unified module manifest expects modules = [...] and optional base")
+            acc = (
+                cls.load(path.parent / raw_toml["base"], timeout_ms=timeout_ms, pure=pure, draft=draft)
+                if "base" in raw_toml else None
+            )
+            mod_list = raw_toml["modules"]
+            replaced_any = False
+            for idx, mod_rel in enumerate(mod_list):
+                mod_path = path.parent / mod_rel
+                mod_src = read(mod_path)
+                if override:
+                    mod_src, hit = cls._replace_fn_in_module_source(mod_src, override[0], override[1])
+                    replaced_any = replaced_any or hit
+                is_last = idx == len(mod_list) - 1
+                acc = cls.from_module(
+                    mod_src,
+                    module_name=mod_path.stem,
+                    timeout_ms=timeout_ms,
+                    pure=pure if acc is None else None,
+                    previous=previous if is_last else None,
+                    base_catalogue=acc,
+                    draft=draft,
+                )
+            if override and not replaced_any:
+                raise KeyError(override[0])
+            return acc
         declarations, sources, reviews, owners = cls._sources_detailed(path)
         if override:
             name, body = override
             prior = sources[name]
             sources[name] = ArraySource(prior.spec, body) if isinstance(prior, ArraySource) else (prior[0], body)
         return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous,
-                   module_name=Path(path).stem, draft=draft, fn_owners=owners)
+                   module_name=path.stem, draft=draft, fn_owners=owners)
 
     def run(self, name, inputs):
         machine = Machine(self.types, self.functions)
@@ -586,7 +644,7 @@ class Catalogue:
         if self.pure or any(row.get("replacement") for row in self.records.values()):
             from unified import discover
             return discover(self, spec)
-        wanted = Checker(self.types, {}).function(function(spec))
+        wanted = Checker(self.types, {}, ctx=self.ctx).function(function(spec))
         validate(wanted, self.types, {}, declaration=True)
         return [dict(name=k, **compare(self.types, wanted, fn, self.timeout_ms))
                 for k, fn in self.functions.items() if shape(wanted) == shape(fn)]

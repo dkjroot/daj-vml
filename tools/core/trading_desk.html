@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DAJ Verified Paper-Trading Desk</title>
+  <link rel="stylesheet" href="/trading_desk.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>DAJ Paper-Trading Bot</h1>
+      <p class="subtitle">Unified <code>.daj</code> risk gate · opaque <code>RiskTicket</code> · SQLite <code>outcome_unknown</code> recovery</p>
+    </div>
+    <div class="badges">
+      <span id="connection" class="badge">Connecting…</span>
+      <span id="snapshot-badge" class="badge mono">snapshot —</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="panel" aria-labelledby="stage-heading">
+      <h2 id="stage-heading">1. Risk-Gated Order Ticket</h2>
+      <div class="form-row">
+        <label>Instrument
+          <select id="instrument" aria-label="Instrument"></select>
+        </label>
+        <label>Side
+          <select id="side" aria-label="Side">
+            <option value="0">BUY</option>
+            <option value="1">SELL</option>
+          </select>
+        </label>
+        <label>Lots (1–200)
+          <input id="qty" type="number" min="1" max="200" value="2" aria-label="Lot quantity">
+        </label>
+      </div>
+
+      <div class="form-row">
+        <label>Pricing Mode
+          <select id="pricing-mode" aria-label="Pricing mode">
+            <option value="market">Market</option>
+            <option value="limit">Limit (cents)</option>
+            <option value="pegged">Pegged (bps)</option>
+          </select>
+        </label>
+        <label>Limit / Peg Value
+          <input id="price-value" type="number" min="0" max="10000000" value="6400000" aria-label="Price value">
+        </label>
+      </div>
+
+      <div class="collar-box">
+        <div class="collar-header">
+          <span>Price-Band Collar</span>
+          <strong id="collar-label">200 bps (2.00%)</strong>
+        </div>
+        <div id="collar-slider"
+             class="collar-slider"
+             tabindex="0"
+             role="slider"
+             aria-label="Price-band collar basis points"
+             aria-valuemin="0"
+             aria-valuemax="1000"
+             aria-valuenow="200"
+             aria-valuetext="200 bps collar"
+             data-motion="full">
+          <div id="collar-fill" class="collar-fill"></div>
+        </div>
+      </div>
+
+      <div class="preview-strip" id="wasm-preview" aria-live="polite">
+        Browser Wasm preview: calculating…
+      </div>
+
+      <div class="actions">
+        <button id="stage-btn" type="button" class="primary">Authorize &amp; Stage Ticket</button>
+      </div>
+      <p id="feedback" class="feedback" role="alert" aria-live="assertive"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="risk-heading">
+      <h2 id="risk-heading">2. Risk Limits, Guarded ACL &amp; Paper Broker</h2>
+      <dl class="metrics">
+        <div>
+          <dt>Gross Open Exposure</dt>
+          <dd id="metric-exposure">$0.00 / $500,000.00</dd>
+        </div>
+        <div>
+          <dt>Unrealized PnL (Wasm)</dt>
+          <dd id="metric-pnl">$0.00</dd>
+        </div>
+        <div>
+          <dt>Unconfirmed Replies</dt>
+          <dd id="metric-unknown">0</dd>
+        </div>
+        <div>
+          <dt>Broker Fills / Calls</dt>
+          <dd id="metric-broker">0 fills · 0 calls</dd>
+        </div>
+      </dl>
+
+      <div class="form-row">
+        <label>Simulated Broker Mode
+          <select id="broker-mode" aria-label="Simulated broker mode">
+            <option value="accept">Filled Ack (normal)</option>
+            <option value="accept_then_drop_reply">Execute then Drop Reply (outcome_unknown)</option>
+            <option value="drop_before_arrival">Drop Before Arrival (outcome_unknown)</option>
+            <option value="reject">Broker Reject</option>
+            <option value="query_timeout">Reconcile Query Timeout</option>
+          </select>
+        </label>
+        <label class="checkbox-label">
+          <input id="live-acl" type="checkbox" checked aria-label="Live trade ACL active">
+          <span>Guarded <code>LiveTradeAuth</code> ACL Active</span>
+        </label>
+      </div>
+
+      <div class="form-row">
+        <label>BTC-USD Mark (cents)
+          <input id="btc-mark" type="number" min="1" max="10000000" value="6400000" aria-label="BTC-USD mark cents">
+        </label>
+        <button id="update-mark-btn" type="button">Update BTC Mark</button>
+      </div>
+    </section>
+
+    <section class="panel full-width" aria-labelledby="book-heading">
+      <h2 id="book-heading">3. Durable Order Ledger</h2>
+      <table class="ledger" aria-label="Order ledger">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Symbol</th>
+            <th>Side</th>
+            <th>Lots</th>
+            <th>Exec Price</th>
+            <th>Notional</th>
+            <th>PnL</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="orders-body">
+          <tr><td colspan="9" class="empty">No staged or executed tickets yet.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/one_loader.js"></script>
+  <script src="/trading_desk.js"></script>
+</body>
+</html>

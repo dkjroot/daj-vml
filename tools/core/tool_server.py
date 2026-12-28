@@ -683,7 +683,7 @@ class ToolServer:
         cat_arg = args.get("catalogue")
         replace_name = args.get("replace")
         if replace_name:
-            cat_path = self._check_manifest_path(cat_arg, self.default_catalogue, (".toml",))
+            cat_path = self._check_manifest_path(cat_arg, self.default_catalogue, (".toml", ".daj"))
             if cat_path is None:
                 raise ValueError("'replace' requires 'catalogue'")
             base = self._load_catalogue(cat_arg, args.get("library"))

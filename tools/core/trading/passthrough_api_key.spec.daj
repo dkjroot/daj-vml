@@ -1,0 +1,3 @@
+@guaranteed
+fn passthrough_api_key(vault: BrokerKeyVault) -> r: Secret[u64]
+  post r == vault.api_secret

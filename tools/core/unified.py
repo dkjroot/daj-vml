@@ -115,7 +115,7 @@ def discover(lib, spec):
     from core_check import validate
     from library import declaration
     try:
-        wanted = Checker(lib.types, {}).function(function(spec))
+        wanted = Checker(lib.types, {}, ctx=getattr(lib, "ctx", None)).function(function(spec))
         validate(wanted, lib.types, {}, declaration=True)
     except Diagnostic:
         if not lib.pure:

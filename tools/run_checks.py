@@ -89,6 +89,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar8_bootstrap"], TOOLS / "core"))
         checks.append(("unified front-end and VIR pipeline",
                        [sys.executable, "-m", "unittest", "-q", "test_unified_pipeline"], TOOLS / "core"))
+        checks.append(("verified paper-trading bot and broker recovery",
+                       [sys.executable, "-m", "unittest", "-q", "test_trading_bot"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
@@ -115,6 +117,8 @@ def main() -> int:
                            [sys.executable, "-m", "unittest", "-q", "test_platform_ui"], TOOLS / "core"))
             checks.append(("Spec Studio and 2D order marker workbench",
                            [sys.executable, "-m", "unittest", "-q", "test_studio"], TOOLS / "core"))
+            checks.append(("paper-trading bot browser Wasm UI",
+                           [sys.executable, "-m", "unittest", "-q", "test_trading_ui"], TOOLS / "core"))
             checks.append(("browser WebGPU and reductions", [sys.executable, "-m", "unittest", "-q", "test_reduce"],
                            TOOLS / "core"))
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],

@@ -1,0 +1,18 @@
+{
+  "format": "daj.approval.v1",
+  "name": "check_price_collar",
+  "profile": "one_core",
+  "spec_revision": "19af5d79bddd15f91606d0bec3f76c362fde5121db356d09dde26c5b5963214c",
+  "core_revision": "8ffba211175c6f353fa183f015e5c4241f35bbcd77e30fb94089c87f0dd454cb",
+  "canonical_spec": "@notrap\nfn check_price_collar(side: Side, exec_cents: MarkCents, mark_cents: MarkCents, collar_bps: CollarBps) -> r: MarkCents ! CollarError\n  post r is ok(px) => u32(px) == u32(exec_cents)\n  post r is ok(px) => u8(side) == 0 => u64(u32(px)) <= u64(u32(mark_cents)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000\n  post r is ok(px) => u8(side) == 1 => u64(u32(px)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000 >= u64(u32(mark_cents))\n  example check_price_collar(Side(0), MarkCents(50400), MarkCents(50000), CollarBps(100)) == ok(MarkCents(50400))\n  example check_price_collar(Side(0), MarkCents(51000), MarkCents(50000), CollarBps(100)) == err(price_above_collar)\n  example check_price_collar(Side(1), MarkCents(49000), MarkCents(50000), CollarBps(100)) == err(price_below_collar)\n",
+  "type_pins": {
+    "CollarBps": "8f547c809278bf65b22d593ddb0c643b7b17719abcebc34c12a00f719e416ff3",
+    "MarkCents": "b3486abfea7ae73f9bbbec80ad6ffbf430b13d106575871495274277e1bb4a12",
+    "CollarError": "9550584dd6984f2827b7ed75c598d88b95565ee9bc2c8f9e9421840d49f852f4",
+    "Side": "a17988a0cce2de73ef282e6e19ead692463419b07ac71a432925cce5974ba4c0"
+  },
+  "examples_checked": 3,
+  "review_status": "consistent",
+  "english": "fn check_price_collar(side: Side, exec_cents: MarkCents, mark_cents: MarkCents, collar_bps: CollarBps) -> r: MarkCents ! CollarError\n  Catalogue: revision 89ebd329591d (private)\n  Inputs:\n    - 'side': Side (refined u8) [type Side = u8 valid it <= 1]\n    - 'exec_cents': MarkCents (refined u32) [refine MarkCents = u32 valid 1 <= it <= 10000000]\n    - 'mark_cents': MarkCents (refined u32) [refine MarkCents = u32 valid 1 <= it <= 10000000]\n    - 'collar_bps': CollarBps (refined u32) [refine CollarBps = u32 valid it <= 1000]\n  Returns: 'r' as checked result MarkCents ! CollarError (ok: MarkCents; err variants: price_above_collar, price_below_collar).\n  Frame: Pure value computation; modifies no capability or external state.\n  Properties:\n    - Marked @notrap.\n  Requires: any well-typed inputs (no extra precondition).\n  Guarantees:\n    - When result is ok(px): u32(px) equals u32(exec_cents).\n    - When result is ok(px): if u8(side) equals 0, then u64(u32(px)) is at most u64(u32(mark_cents)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000.\n    - When result is ok(px): if u8(side) equals 1, then u64(u32(px)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000 is at least u64(u32(mark_cents)).\n  Examples:\n    - check_price_collar(Side(0), MarkCents(50400), MarkCents(50000), CollarBps(100)) == ok(MarkCents(50400))\n    - check_price_collar(Side(0), MarkCents(51000), MarkCents(50000), CollarBps(100)) == err(price_above_collar)\n    - check_price_collar(Side(1), MarkCents(49000), MarkCents(50000), CollarBps(100)) == err(price_below_collar)",
+  "note": "Approved trading price-band collar contract"
+}

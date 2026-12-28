@@ -157,6 +157,15 @@ def main(argv=None):
     boot_cmd.add_argument("--out", type=Path, help="optional fresh output path for emitted .wasm")
     studio_cmd = sub.add_parser("studio", help="launch the local Designer-LLM Spec Studio & 2D Order Marker Workbench")
     studio_cmd.add_argument("--port", type=int, default=8765)
+    trading_cmd = sub.add_parser("trading", help="launch the verified local DAJ paper-trading bot & browser Wasm desk")
+    trading_cmd.add_argument("--db", type=Path, default=Path("trading_desk.sqlite"), help="SQLite ledger database path")
+    trading_cmd.add_argument("--port", type=int, default=8770, help="local loopback port (0 for ephemeral)")
+    trading_cmd.add_argument(
+        "--broker-mode",
+        choices=("accept", "reject", "accept_then_drop_reply", "drop_before_arrival", "query_timeout"),
+        default="accept",
+        help="simulated non-idempotent paper broker behaviour",
+    )
     wasm = sub.add_parser("wasm", help="verify pure Core and build an import-free Wasm module")
     wasm.add_argument("path", type=Path)
     wasm.add_argument("--against", required=True, type=Path, help="approved declaration")
@@ -349,6 +358,9 @@ def main(argv=None):
             return command(args)
         if args.command == "studio":
             from studio import command
+            return command(args)
+        if args.command == "trading":
+            from trading_desk import command
             return command(args)
         if args.command == "wasm":
             from wasm_build import command

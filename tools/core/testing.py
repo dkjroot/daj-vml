@@ -47,7 +47,7 @@ def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None
         require(node, tag == "call" and val in ("ok", "err") and len(ch) == 1,
                 f"expected ok(...) or err(...) for {expected_kind}", "EXAMPLE")
         if val == "ok":
-            return {"ok": _eval_value_literal(ch[0], ok_kind, types)}
+            return {"ok": _eval_value_literal(ch[0], ok_kind, types, ctx=ctx)}
         require(ch[0], ch[0].tag == "name" and ch[0].value in variants(types, expected_kind),
                 f"undeclared error variant in example for {expected_kind}", "EXAMPLE")
         return {"err": ch[0].value}
@@ -56,11 +56,11 @@ def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None
             return None
         require(node, tag == "call" and val == "some" and len(ch) == 1,
                 f"expected some(...) or none for {expected_kind}", "EXAMPLE")
-        return {"some": _eval_value_literal(ch[0], expected_kind[1:], types)}
+        return {"some": _eval_value_literal(ch[0], expected_kind[1:], types, ctx=ctx)}
     if expected_kind.startswith("["):
         require(node, tag == "array", f"expected array literal for {expected_kind}", "EXAMPLE")
         elem_kind = element(expected_kind)
-        return [_eval_value_literal(item, elem_kind, types) for item in ch]
+        return [_eval_value_literal(item, elem_kind, types, ctx=ctx) for item in ch]
     if expected_kind == "bool":
         require(node, tag == "bool", "expected true or false in example", "EXAMPLE")
         return val == "true"
@@ -79,7 +79,7 @@ def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None
     if dom.base:
         require(node, tag == "call" and val == expected_kind and len(ch) == 1,
                 f"construct nominal {expected_kind}(value) explicitly in example", "EXAMPLE")
-        raw = _eval_value_literal(ch[0], dom.base, types)
+        raw = _eval_value_literal(ch[0], dom.base, types, ctx=ctx)
     else:
         if tag == "call" and val == expected_kind and len(ch) == 1:
             node = ch[0]
@@ -88,7 +88,7 @@ def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None
         field_types = dict(dom.fields)
         require(node, {p.value for p in ch} == field_types.keys() and len(ch) == len(field_types),
                 f"expected exact fields of {expected_kind}", "EXAMPLE")
-        raw = {p.value: _eval_value_literal(p.children[0], field_types[p.value], types) for p in ch}
+        raw = {p.value: _eval_value_literal(p.children[0], field_types[p.value], types, ctx=ctx) for p in ch}
     Machine(types, {}).admit(node, expected_kind, raw, expected_kind)
     return raw
 
@@ -214,17 +214,17 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
             continue
 
         # One Core / domain checking
-        header_fn = Checker(types, {}, ctx=ctx).function(header_node)
+        header_fn = Checker(types, {}, ctx=ctx, caller_module=ctx.module_name).function(header_node)
         validate(header_fn, types, {}, declaration=True)
         full_fn = None
         wasm_img = None
         if has_body:
-            chk = Checker(types, headers, ctx=ctx)
+            chk = Checker(types, headers, ctx=ctx, caller_module=ctx.module_name)
             full_fn = chk.function(fn_node)
             validate(full_fn, types, {k: headers[k] for k in chk.calls})
             functions[full_fn.name] = full_fn
             headers[full_fn.name] = replace(full_fn, body=None)
-            if wasm:
+            if wasm and example_nodes and not full_fn.loan:
                 from one_wasm import Image as OneImage
                 shim = type("_Shim", (), {
                     "types": types,

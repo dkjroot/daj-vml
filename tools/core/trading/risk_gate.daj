@@ -1,0 +1,144 @@
+grant net.https "paper-broker.local"
+grant clock
+grant fs.write "data/trading.sqlite"
+type Instrument = u8 valid it <= 3
+type Side = u8 valid it <= 1
+refine LotQty = u32 valid 1 <= it <= 200
+refine MarkCents = u32 valid 1 <= it <= 10000000
+refine CollarBps = u32 valid it <= 1000
+refine MaxNotionalCents = u64 valid 100 <= it <= 5000000000
+refine MaxDrawdownCents = u32 valid it <= 50000000
+type CollarError = price_above_collar | price_below_collar
+type RiskError = CollarError | exposure_limit | drawdown_halted
+type OrderPricing = market | limit_px(limit_cents: MarkCents) | pegged_bps(offset_bps: CollarBps) valid true
+opaque type RiskTicket = {instrument: Instrument, side: Side, qty: LotQty, exec_cents: MarkCents, notional_cents: u64, approved_tag: u8} valid approved_tag == 1 and notional_cents >= 1
+lemma positive_notional_lemma(qty: u32, px: u32)
+  pre 1 <= qty <= 200 and 1 <= px <= 10000000
+  post u64(qty) * u64(px) >= u64(px) and u64(qty) * u64(px) <= 2000000000
+{
+  assert u64(qty) * u64(px) >= u64(px) and u64(qty) * u64(px) <= 2000000000 by {};
+}
+@shared
+fn apply_price_patch(pricing: OrderPricing, patch: Field[MarkCents]) -> r: OrderPricing
+  post patch is empty => r is market
+  example apply_price_patch(OrderPricing::limit_px(MarkCents(25000)), Field[MarkCents]::empty) == OrderPricing::market
+  example apply_price_patch(OrderPricing::market, Field[MarkCents]::set(MarkCents(24900))) == OrderPricing::limit_px(MarkCents(24900))
+  example apply_price_patch(OrderPricing::market, Field[MarkCents]::unset) == OrderPricing::market
+{
+  match patch {
+    unset => pricing,
+    empty => OrderPricing::market,
+    set(px) => OrderPricing::limit_px(px),
+  }
+}
+@shared
+fn resolve_exec_price(side: Side, pricing: OrderPricing, mark_cents: MarkCents) -> r: MarkCents
+  post pricing is market => u32(r) == u32(mark_cents)
+  example resolve_exec_price(Side(0), OrderPricing::market, MarkCents(50000)) == MarkCents(50000)
+  example resolve_exec_price(Side(0), OrderPricing::limit_px(MarkCents(49500)), MarkCents(50000)) == MarkCents(49500)
+  example resolve_exec_price(Side(0), OrderPricing::pegged_bps(CollarBps(100)), MarkCents(50000)) == MarkCents(50500)
+{
+  match pricing {
+    market => mark_cents,
+    limit_px(px) => px,
+    pegged_bps(bps) => {
+      let mark32: u32 = u32(mark_cents);
+      let bps32: u32 = u32(bps);
+      let delta: u32 = mark32 / 10000 * bps32 + mark32 % 10000 * bps32 / 10000;
+      if u8(side) == 0 {
+        MarkCents(min(10000000, mark32 + delta))
+      } else {
+        if mark32 > delta {
+          MarkCents(max(1, mark32 - delta))
+        } else {
+          MarkCents(1)
+        }
+      }
+    },
+  }
+}
+@notrap
+fn check_price_collar(side: Side, exec_cents: MarkCents, mark_cents: MarkCents, collar_bps: CollarBps) -> r: MarkCents ! CollarError
+  post r is ok(px) => u32(px) == u32(exec_cents)
+  post r is ok(px) => u8(side) == 0 => u64(u32(px)) <= u64(u32(mark_cents)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000
+  post r is ok(px) => u8(side) == 1 => u64(u32(px)) + u64(u32(mark_cents)) * u64(u32(collar_bps)) / 10000 >= u64(u32(mark_cents))
+  example check_price_collar(Side(0), MarkCents(50400), MarkCents(50000), CollarBps(100)) == ok(MarkCents(50400))
+  example check_price_collar(Side(0), MarkCents(51000), MarkCents(50000), CollarBps(100)) == err(price_above_collar)
+  example check_price_collar(Side(1), MarkCents(49000), MarkCents(50000), CollarBps(100)) == err(price_below_collar)
+{
+  let mark32: u32 = u32(mark_cents);
+  let exec32: u32 = u32(exec_cents);
+  let band: u32 = u32(u64(mark32) * u64(u32(collar_bps)) / 10000);
+  if u8(side) == 0 {
+    if exec32 > mark32 + band {
+      err(price_above_collar)
+    } else {
+      ok(exec_cents)
+    }
+  } else {
+    if exec32 + band < mark32 {
+      err(price_below_collar)
+    } else {
+      ok(exec_cents)
+    }
+  }
+}
+@notrap
+fn authorize_order(instrument: Instrument, side: Side, qty: LotQty, pricing: OrderPricing, mark_cents: MarkCents, collar_bps: CollarBps, open_exposure_cents: u64, max_notional: MaxNotionalCents, daily_loss_cents: u32, max_drawdown: MaxDrawdownCents) -> r: RiskTicket ! RiskError
+  post daily_loss_cents > u32(max_drawdown) => r is err(drawdown_halted) or r is err(price_above_collar) or r is err(price_below_collar)
+  post r is ok(t) => daily_loss_cents <= u32(max_drawdown) and open_exposure_cents < u64(max_notional)
+{
+  let candidate_px: MarkCents = resolve_exec_price(side, pricing, mark_cents);
+  let checked_px: MarkCents = try check_price_collar(side, candidate_px, mark_cents, collar_bps) else { price_above_collar => price_above_collar, price_below_collar => price_below_collar, };
+  if daily_loss_cents > u32(max_drawdown) {
+    err(drawdown_halted)
+  } else {
+    let raw_qty: u32 = u32(qty);
+    let raw_px: u32 = u32(checked_px);
+    ghost let bound_qty: u32 = raw_qty;
+    assert u64(bound_qty) * u64(raw_px) >= u64(raw_px) and u64(bound_qty) * u64(raw_px) <= 2000000000 by {
+      positive_notional_lemma(raw_qty, raw_px);
+    };
+    let notional: u64 = u64(raw_qty) * u64(raw_px);
+    let cap_cents: u64 = u64(max_notional);
+    if open_exposure_cents > cap_cents {
+      err(exposure_limit)
+    } else {
+      if notional > cap_cents - open_exposure_cents {
+        err(exposure_limit)
+      } else {
+        ok({instrument: instrument, side: side, qty: qty, exec_cents: checked_px, notional_cents: notional, approved_tag: 1})
+      }
+    }
+  }
+}
+@notrap
+fn ticket_notional(t: RiskTicket) -> r: u64
+  post r >= 1
+{
+  t.notional_cents
+}
+@notrap
+fn ticket_exec_cents(t: RiskTicket) -> r: MarkCents
+  post u32(r) >= 1
+{
+  t.exec_cents
+}
+@notrap
+fn ticket_qty(t: RiskTicket) -> r: LotQty
+  post u32(r) >= 1
+{
+  t.qty
+}
+@notrap
+fn ticket_side(t: RiskTicket) -> r: Side
+  post u8(r) <= 1
+{
+  t.side
+}
+@notrap
+fn ticket_instrument(t: RiskTicket) -> r: Instrument
+  post u8(r) <= 3
+{
+  t.instrument
+}
