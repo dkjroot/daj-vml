@@ -1,0 +1,5 @@
+fn mul_div_u32(a: u32, b: u32, d: u32) -> r: u32 ! ParseError
+  pre d > 0
+  post r is err(math_overflow) == (u64(a) * u64(b) / u64(d) > 4294967295)
+  post not (r is err(truncated)) and not (r is err(bad_magic)) and not (r is err(length_exceeds_slice))
+  post r is ok(v) => (u64(v) == u64(a) * u64(b) / u64(d))

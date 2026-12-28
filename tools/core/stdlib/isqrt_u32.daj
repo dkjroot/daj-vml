@@ -1,0 +1,23 @@
+@guaranteed
+fn isqrt_u32(x: u32) -> r: u32
+  post r <= 65535
+  post u64(r) * u64(r) <= u64(x)
+  post u64(x) < (u64(r) + 1) * (u64(r) + 1)
+{
+  let mut lo: u32 = 0;
+  let mut hi: u32 = 65536;
+  while lo + 1 < hi
+    inv lo < hi and hi <= 65536
+    inv u64(lo) * u64(lo) <= u64(x)
+    inv u64(x) < u64(hi) * u64(hi)
+    measure hi - lo
+  {
+    let mid: u32 = lo + (hi - lo) / 2;
+    if u64(mid) * u64(mid) <= u64(x) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  lo
+}

@@ -1,0 +1,5 @@
+@guaranteed
+fn isqrt_u32(x: u32) -> r: u32
+  post r <= 65535
+  post u64(r) * u64(r) <= u64(x)
+  post u64(x) < (u64(r) + 1) * (u64(r) + 1)

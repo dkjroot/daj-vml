@@ -99,6 +99,8 @@ def main(argv=None):
     corpus_cmd = sub.add_parser("corpus", help="generate a Core-deduplicated verified training and repair corpus")
     corpus_cmd.add_argument("--out", type=Path, help="fresh destination for the .jsonl corpus")
     corpus_cmd.add_argument("--no-repairs", action="store_true")
+    train_cmd = sub.add_parser("train-kit", help="build the 7-kind Core training kit, leakage audit and 24GB QLoRA bundle")
+    train_cmd.add_argument("--out", type=Path, help="fresh output directory for train.jsonl, val.jsonl, GBNF and QLoRA config")
     planes_cmd = sub.add_parser("planes", help="infer and verify @shared, @host and @device execution planes")
     planes_cmd.add_argument("path", nargs="?", type=Path)
     planes_cmd.add_argument("--catalogue", type=Path)
@@ -299,6 +301,9 @@ def main(argv=None):
             return command(args)
         if args.command == "corpus":
             from corpus import command
+            return command(args)
+        if args.command == "train-kit":
+            from training_pipeline import command
             return command(args)
         if args.command == "planes":
             from planes import command

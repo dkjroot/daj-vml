@@ -1,0 +1,25 @@
+@guaranteed
+fn bitor16(a: u32, b: u32) -> r: u32
+  pre a <= 65535 and b <= 65535
+  post r <= 65535
+  post a == 0 and b == 0 => r == 0
+  post a == 65535 or b == 65535 => r == 65535
+{
+  let d0: u32 = if a % 2 == 1 or b % 2 == 1 { 1 } else { 0 };
+  let d1: u32 = if a / 2 % 2 == 1 or b / 2 % 2 == 1 { 2 } else { 0 };
+  let d2: u32 = if a / 4 % 2 == 1 or b / 4 % 2 == 1 { 4 } else { 0 };
+  let d3: u32 = if a / 8 % 2 == 1 or b / 8 % 2 == 1 { 8 } else { 0 };
+  let d4: u32 = if a / 16 % 2 == 1 or b / 16 % 2 == 1 { 16 } else { 0 };
+  let d5: u32 = if a / 32 % 2 == 1 or b / 32 % 2 == 1 { 32 } else { 0 };
+  let d6: u32 = if a / 64 % 2 == 1 or b / 64 % 2 == 1 { 64 } else { 0 };
+  let d7: u32 = if a / 128 % 2 == 1 or b / 128 % 2 == 1 { 128 } else { 0 };
+  let d8: u32 = if a / 256 % 2 == 1 or b / 256 % 2 == 1 { 256 } else { 0 };
+  let d9: u32 = if a / 512 % 2 == 1 or b / 512 % 2 == 1 { 512 } else { 0 };
+  let d10: u32 = if a / 1024 % 2 == 1 or b / 1024 % 2 == 1 { 1024 } else { 0 };
+  let d11: u32 = if a / 2048 % 2 == 1 or b / 2048 % 2 == 1 { 2048 } else { 0 };
+  let d12: u32 = if a / 4096 % 2 == 1 or b / 4096 % 2 == 1 { 4096 } else { 0 };
+  let d13: u32 = if a / 8192 % 2 == 1 or b / 8192 % 2 == 1 { 8192 } else { 0 };
+  let d14: u32 = if a / 16384 % 2 == 1 or b / 16384 % 2 == 1 { 16384 } else { 0 };
+  let d15: u32 = if a / 32768 % 2 == 1 or b / 32768 % 2 == 1 { 32768 } else { 0 };
+  d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15
+}

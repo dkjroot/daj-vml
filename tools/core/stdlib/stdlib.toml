@@ -1,0 +1,129 @@
+types = "types.daj"
+
+[review.ParseError]
+decision = "candidate"
+reason = "Standard cursor and safe-arithmetic checked error set."
+
+[review.U16Read]
+decision = "candidate"
+reason = "Validated 16-bit unsigned cursor read result."
+
+[review.U32Read]
+decision = "candidate"
+reason = "Validated 32-bit unsigned cursor read result."
+
+[review.LvHeader]
+decision = "candidate"
+reason = "Validated length-value frame header with exact payload bounds."
+
+[review.NfaTable16]
+decision = "candidate"
+reason = "Validated 16-position Glushkov NFA transition table."
+
+[review.clamp_u32]
+decision = "candidate"
+reason = "Total interval clamping over u32."
+parts = "Pure branch-only scalar leaf."
+
+[review.midpoint_u32]
+decision = "candidate"
+reason = "Overflow-free midpoint over the full u32 range."
+parts = "Pure difference-halving scalar leaf."
+
+[review.gcd_u32]
+decision = "candidate"
+reason = "Total Euclidean greatest common divisor with proven descent."
+parts = "Single remainder loop with measure b."
+
+[review.isqrt_u32]
+decision = "candidate"
+reason = "Total integer square root over all u32 values."
+parts = "Binary search over 0..65536 using u64 products."
+
+[review.mul_div_u32]
+decision = "candidate"
+reason = "Checked 64-bit intermediate multiply-divide."
+parts = "Widened u64 product and checked u32 narrowing."
+
+[review.cursor_remaining]
+decision = "candidate"
+reason = "Bounds-checked remaining byte count for cursor parsers."
+parts = "Single subtraction from slice length."
+
+[review.read_u16_le]
+decision = "candidate"
+reason = "Wuffs-style little-endian u16 reader with cursor advance proof."
+parts = "Two guarded byte reads and validated U16Read record."
+
+[review.read_u32_le]
+decision = "candidate"
+reason = "Wuffs-style little-endian u32 reader with cursor advance proof."
+parts = "Four guarded byte reads and validated U32Read record."
+
+[review.read_lv_header]
+decision = "candidate"
+reason = "Untrusted packet header parser proving payload slice containment."
+parts = "Magic check, u16 length decode and overflow-free remaining-bytes guard."
+
+[review.bitor16]
+decision = "candidate"
+reason = "Verified 16-bit bitmask union."
+parts = "Sixteen bit-lane projections."
+
+[review.bitand16]
+decision = "candidate"
+reason = "Verified 16-bit bitmask intersection."
+parts = "Sixteen bit-lane projections."
+
+[review.nfa_glushkov16]
+decision = "candidate"
+reason = "Linear-time ReDoS-immune Glushkov NFA bitmask engine."
+parts = "Single O(n) counted loop over input symbol masks."
+
+[[component]]
+spec = "clamp_u32.spec.daj"
+body = "clamp_u32.daj"
+
+[[component]]
+spec = "midpoint_u32.spec.daj"
+body = "midpoint_u32.daj"
+
+[[component]]
+spec = "gcd_u32.spec.daj"
+body = "gcd_u32.daj"
+
+[[component]]
+spec = "isqrt_u32.spec.daj"
+body = "isqrt_u32.daj"
+
+[[component]]
+spec = "mul_div_u32.spec.daj"
+body = "mul_div_u32.daj"
+
+[[component]]
+spec = "cursor_remaining.spec.daj"
+body = "cursor_remaining.daj"
+
+[[component]]
+spec = "read_u16_le.spec.daj"
+body = "read_u16_le.daj"
+
+[[component]]
+spec = "read_u32_le.spec.daj"
+body = "read_u32_le.daj"
+
+[[component]]
+spec = "read_lv_header.spec.daj"
+body = "read_lv_header.daj"
+
+[[component]]
+spec = "bitor16.spec.daj"
+body = "bitor16.daj"
+
+[[component]]
+spec = "bitand16.spec.daj"
+body = "bitand16.daj"
+
+[[component]]
+spec = "nfa_glushkov16.spec.daj"
+body = "nfa_glushkov16.daj"

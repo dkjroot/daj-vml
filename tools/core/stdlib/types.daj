@@ -1,0 +1,5 @@
+type ParseError = truncated | bad_magic | length_exceeds_slice | math_overflow
+type U16Read = {val: u32, next_pos: u32} valid val <= 65535 and next_pos >= 2
+type U32Read = {val: u32, next_pos: u32} valid next_pos >= 4
+type LvHeader = {payload_pos: u32, payload_len: u32, next_pos: u32} valid payload_len <= 65535 and next_pos >= 3 and payload_pos + payload_len == next_pos
+type NfaTable16 = {init_mask: u32, accept_mask: u32, accept_empty: bool, f0: u32, f1: u32, f2: u32, f3: u32, f4: u32, f5: u32, f6: u32, f7: u32, f8: u32, f9: u32, f10: u32, f11: u32, f12: u32, f13: u32, f14: u32, f15: u32} valid init_mask <= 65535 and accept_mask <= 65535 and f0 <= 65535 and f1 <= 65535 and f2 <= 65535 and f3 <= 65535 and f4 <= 65535 and f5 <= 65535 and f6 <= 65535 and f7 <= 65535 and f8 <= 65535 and f9 <= 65535 and f10 <= 65535 and f11 <= 65535 and f12 <= 65535 and f13 <= 65535 and f14 <= 65535 and f15 <= 65535

@@ -1,0 +1,4 @@
+@guaranteed
+fn midpoint_u32(a: u32, b: u32) -> r: u32
+  post a <= b => a <= r <= b and r == a + (b - a) / 2
+  post b < a => b <= r <= a and r == b + (a - b) / 2

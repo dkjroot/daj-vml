@@ -1,0 +1,6 @@
+fn read_lv_header[n](buf: [n]u8, pos: u32, expected_magic: u8) -> r: LvHeader ! ParseError
+  pre pos <= n
+  post r is err(truncated) == (n - pos < 3)
+  post r is err(bad_magic) == (n - pos >= 3 and buf[pos] != expected_magic)
+  post not (r is err(math_overflow))
+  post r is ok(h) => h.payload_pos == pos + 3 and h.next_pos == h.payload_pos + h.payload_len and h.next_pos <= n

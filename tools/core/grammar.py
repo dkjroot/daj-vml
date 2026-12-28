@@ -26,7 +26,7 @@ provider-decl   ::= "@transactional" ws1 "spec" ws1 type-id
 fn-decl         ::= (annotation nl)* "fn" ws1 ident size-param? "(" ws param-list? ws ")" ws "->" ws ident ws ":" ws result-type clauses (nl block)?
 kernel-decl     ::= "kernel" ws1 ident "[" ident "]" "(" ws param-list ws ")" ws "->" ws ident ws ":" ws base-type nl indent "each" ws1 ident ws1 "in" ws1 single-expr ".." single-expr clauses (nl block)?
 
-annotation      ::= "@guaranteed" | ("@atomic" ("(" ident ")")?) | ("@idempotent" ("(" ident ")")?) | "@concurrent" | "@nonblocking"
+annotation      ::= "@guaranteed" | ("@atomic" ("(" ident ")")?) | ("@idempotent" ("(" ident ")")?) | "@concurrent" | "@nonblocking" | "@shared" | "@host" | "@device" | "@notrap" | "@ghost"
 size-param      ::= "[" ident "]"
 param-list      ::= param-decl (ws "," ws param-decl)*
 param-decl      ::= ident ws ":" ws param-type
@@ -45,7 +45,7 @@ post-clause     ::= "post" ws1 single-expr
 example-clause  ::= "example" ws1 single-expr
 
 block           ::= "{" (ws stmt)* (ws expr)? ws "}"
-stmt            ::= let-stmt | set-stmt | return-stmt | assert-stmt | while-stmt | atomic-stmt | if-expr | match-expr | call-stmt
+stmt            ::= let-stmt | set-stmt | return-stmt | assert-stmt | while-stmt | for-stmt | atomic-stmt | if-expr | match-expr | call-stmt
 let-stmt        ::= "let" (ws1 "mut")? ws1 ident (ws ":" ws base-type)? ws "=" ws expr ";"
 set-stmt        ::= postfix-expr ws "=" ws expr ";"
 return-stmt     ::= "return" ws1 expr ";"
@@ -53,6 +53,7 @@ assert-stmt     ::= "assert" ws1 expr ";"
 call-stmt       ::= "atomic_add(" ws "&" postfix-expr ws "," ws expr ws ");"
 atomic-stmt     ::= "atomic" ws1 "&" ident ws block
 while-stmt      ::= "while" ws1 single-expr (nl indent "inv" ws1 single-expr)+ nl indent "measure" ws1 single-expr nl block
+for-stmt        ::= "for" ws1 ident ws1 "in" ws1 single-expr ".." single-expr (nl indent "inv" ws1 single-expr)* nl block
 
 test-decl       ::= "test" ws1 string-lit ws block
 

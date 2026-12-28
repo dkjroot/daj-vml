@@ -1,0 +1,6 @@
+@guaranteed
+fn bitand16(a: u32, b: u32) -> r: u32
+  pre a <= 65535 and b <= 65535
+  post r <= 65535
+  post a == 0 or b == 0 => r == 0
+  post a == 65535 and b == 65535 => r == 65535

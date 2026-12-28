@@ -1,0 +1,4 @@
+@guaranteed
+fn nfa_glushkov16[n](sym_masks: [n]u32, tbl: NfaTable16) -> r: bool
+  pre all k < n: sym_masks[k] <= 65535
+  post n == 0 => r == tbl.accept_empty

@@ -1,0 +1,6 @@
+@guaranteed
+fn gcd_u32(x: u32, y: u32) -> r: u32
+  post x == 0 => r == y
+  post y == 0 => r == x
+  post x > 0 or y > 0 => r > 0
+  post x == 0 and y == 0 => r == 0

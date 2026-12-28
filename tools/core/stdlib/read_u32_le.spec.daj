@@ -1,0 +1,5 @@
+fn read_u32_le[n](buf: [n]u8, pos: u32) -> r: U32Read ! ParseError
+  pre pos <= n
+  post r is err(truncated) == (n - pos < 4)
+  post not (r is err(bad_magic)) and not (r is err(length_exceeds_slice)) and not (r is err(math_overflow))
+  post r is ok(v) => v.next_pos == pos + 4 and v.next_pos <= n and v.val == u32(buf[pos]) + 256 * u32(buf[pos + 1]) + 65536 * u32(buf[pos + 2]) + 16777216 * u32(buf[pos + 3])

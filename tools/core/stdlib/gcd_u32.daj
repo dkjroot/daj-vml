@@ -1,0 +1,27 @@
+@guaranteed
+fn gcd_u32(x: u32, y: u32) -> r: u32
+  post x == 0 => r == y
+  post y == 0 => r == x
+  post x > 0 or y > 0 => r > 0
+  post x == 0 and y == 0 => r == 0
+{
+  if x == 0 {
+    y
+  } else {
+    if y == 0 {
+      x
+    } else {
+      let mut a: u32 = x;
+      let mut b: u32 = y;
+      while b > 0
+        inv a > 0
+        measure b
+      {
+        let rem: u32 = a % b;
+        a = b;
+        b = rem;
+      }
+      a
+    }
+  }
+}

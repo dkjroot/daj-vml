@@ -1,0 +1,8 @@
+@guaranteed
+fn cursor_remaining[n](buf: [n]u8, pos: u32) -> r: u32
+  pre pos <= n
+  post r == n - pos
+  post pos + r == n
+{
+  len(buf) - pos
+}

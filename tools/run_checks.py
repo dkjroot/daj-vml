@@ -83,6 +83,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_pillar5_concurrency_and_platform"], TOOLS / "core"))
         checks.append(("proof certificates, small-step semantics, proof cache and fuzzer",
                        [sys.executable, "-m", "unittest", "-q", "test_pillar6_hardening"], TOOLS / "core"))
+        checks.append(("verified Layer-1 DAJ stdlib and 7-kind training pipeline",
+                       [sys.executable, "-m", "unittest", "-q", "test_pillar7_stdlib_and_training"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],
