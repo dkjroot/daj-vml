@@ -614,6 +614,121 @@ now exposes fourteen offline MCP compiler tools (`daj_test`,
 `daj_approve`, `daj_guard`, `daj_migrate`, `daj_grammar` and
 `daj_corpus` alongside the original eight).
 
+### Milestones 29 to 31 — Planes, builtins, canonical lint, interface views and structured edits
+
+[planes.py](../tools/core/planes.py) infers `@shared`, `@host` and
+`@device` execution planes and enforces explicit plane annotations.
+Counted `for i in lo..hi` loops desugar to verified `while` loops with
+automatic bound invariants and descent measures, and
+[builtins_lib.py](../tools/core/builtins_lib.py) supplies twelve
+cross-plane operations (`popcnt`, `clz`, `ctz`, `rotl`, `wrap_add`,
+`wrap_sub`, `sat_add`, `sat_sub`, `checked_add`, `min`, `max`, `abs`)
+across Core, Z3, Wasm and WGSL. [canon_lint.py](../tools/core/canon_lint.py)
+enforces canonical discipline and near-miss vocabulary fixes,
+[interface_view.py](../tools/core/interface_view.py) emits body-free
+interfaces within the quarter-token budget, and
+[ast_edit.py](../tools/core/ast_edit.py) applies atomic AST edits with
+a paired text-versus-structured edit benchmark.
+
+### Milestones 32 to 34 — Payload sum types, refinement boundaries, safe templates, arenas and lemmas
+
+[adt.py](../tools/core/adt.py) checks payload sum types (including
+three-state `Field[T]`), exhaustive `match_adt`, transparent `refine`
+aliases, module-encapsulated `opaque type` boundaries, `try_map` error
+conversions and Z3-proved `val` extraction.
+[runtime_checks.py](../tools/core/runtime_checks.py) separates explicit
+runtime `check(...)` obligations from transitive `@notrap` call graphs,
+[templates.py](../tools/core/templates.py) provides injection-safe SQL,
+HTML, URL and handle-relative path builders,
+[arena.py](../tools/core/arena.py) proves `Id[T]` arena handle validity,
+and [lemmas.py](../tools/core/lemmas.py) erases Z3-checked `lemma` and
+`ghost` proofs to zero runtime Wasm bytes.
+
+### Milestones 35 to 37 — SSA VIR with Perceus reuse, host grant manifests and qualified C99
+
+[vir.py](../tools/core/vir.py) lowers verified Core to an SSA Verified
+IR carrying discharged proof facts, Koka-style Perceus reference
+counting with in-place unique-slot reuse and a Z3 translation-validated
+optimiser that falls back cleanly when a rewrite proof stays open.
+[host_grants.py](../tools/core/host_grants.py) enforces `grant`
+manifests, attenuable `once` directory handles, `Revocable` cut-offs,
+splittable resource budgets, WIT exports and reproducible `.dajpack`
+bundles. [c_emit.py](../tools/core/c_emit.py) emits deterministic,
+statically audited UB-free ISO C99 and qualifies it differentially
+against Core and Wasmtime.
+
+### Milestones 38 to 40 — Parallel GPU combinators, workgroup race proofs, finite floats and SIMD
+
+[combinators.py](../tools/core/combinators.py) gates WebGPU `reduce` and
+`scan` on Z3 associativity proofs and `scatter` on Z3 index injectivity,
+alongside `keep`, 1D `window`, 2D matrix multiplication and
+single-upload device-resident dispatch chains.
+[workgroup_verify.py](../tools/core/workgroup_verify.py) checks barrier
+uniformity and proves phase-by-phase workgroup shared-memory race
+freedom before dispatching `var<workgroup>` WGSL on hardware WebGPU.
+[floats_and_simd.py](../tools/core/floats_and_simd.py) adds mandatory
+`ieee32` NaN canonicalisation, outward-rounded finite `f32` interval
+proofs, balanced-tree reductions and 128-bit `i32x4`/`u8x16` SIMD across
+Wasmtime `v128` and WebGPU `vec4<i32>`.
+
+### Milestones 41 to 43 — Task pipelines, two-store sagas, migration chains and verified UI views
+
+[pipeline_scope.py](../tools/core/pipeline_scope.py) verifies acyclic
+stage wait orders and closed-sender drains for bounded multi-stage
+channel pipelines, sequence-ordered collectors and `par` evaluation.
+[multi_store.py](../tools/core/multi_store.py) implements two-store
+crash-recoverable SQLite sagas with single-use `PendingTxHandle` tokens
+and retention-window expiry reconciliation.
+[migration_chain.py](../tools/core/migration_chain.py) routes multi-hop
+`v1 -> v2 -> v3` verified SQLite schema upgrades, and
+[app_arch.py](../tools/core/app_arch.py) compiles Z3-verified
+`app_update` and `app_view` Wasm modules proving `propose`-mode
+non-submission, zero-animation reduced motion and visual/accessibility
+parity.
+
+### Milestones 44 to 46 — Solver-free proof certificates, small-step Core semantics, cache and fuzzer
+
+[certificates.py](../tools/core/certificates.py) emits `.dajcert`
+refutation trees with exact integer Farkas multipliers, checked by the
+solver-free [cert_checker.py](../tools/core/cert_checker.py) kernel with
+zero Z3 dependency. [core_semantics.py](../tools/core/core_semantics.py)
+mechanises small-step Core reductions while checking Progress and Type
+Preservation at every step against [domain_run.py](../tools/core/domain_run.py).
+[proof_cache.py](../tools/core/proof_cache.py) persists modular
+content-addressed proof records that survive callee body edits when
+callee contracts stay fixed, and [proptest.py](../tools/core/proptest.py)
+combines Z3-guided input synthesis, deterministic counterexample
+shrinking and four-way differential fuzzing across big-step Core,
+small-step Core, Wasmtime and ISO C99.
+
+### Milestones 47 to 48 — Verified Layer-1 DAJ standard library and 7-kind training pipeline
+
+[stdlib.toml](../tools/core/stdlib/stdlib.toml) and
+[stdlib_lib.py](../tools/core/stdlib_lib.py) provide twelve Z3-verified
+DAJ standard-library functions compiled to `daj.one` Wasm: `clamp_u32`,
+`midpoint_u32`, `gcd_u32`, `isqrt_u32`, `mul_div_u32`, Wuffs-style
+untrusted byte-cursor readers (`cursor_remaining`, `read_u16_le`,
+`read_u32_le`, `read_lv_header`) and a linear-time ReDoS-immune
+16-position Glushkov NFA matcher (`nfa_glushkov16`).
+[training_pipeline.py](../tools/core/training_pipeline.py) (`daj
+train-kit`) builds all seven [training.md](training.md) task kinds,
+screens held-out Stage 0 tasks by both exact Core ID and AST-shingle
+Jaccard similarity and exports a local 24 GB QLoRA and GBNF bundle.
+
+### Milestones 49 to 52 — Self-hosted DAJ-in-DAJ Wasm bootstrap, 21-tool MCP server and Spec Studio
+
+[bootstrap.toml](../tools/core/bootstrap/bootstrap.toml) and
+[bootstrap_host.py](../tools/core/bootstrap_host.py) (`daj bootstrap`)
+implement a verified DAJ-in-DAJ expression lexer, precedence table, Core
+type checker and ULEB128/SLEB128 WebAssembly instruction emitter,
+proving Stage-1 Core and Stage-2 Wasm fixed-point byte identity on
+Wasmtime-validated `.wasm` outputs. [tool_server.py](../tools/core/tool_server.py)
+expands to twenty-one offline MCP tools, and
+[studio.py](../tools/core/studio.py) (`daj studio`) serves the browser
+Designer–LLM Spec Studio and 2D free-form order marker workbench backed
+by verified `app_update.wasm`, `app_view.wasm`, solver-free `.dajcert`
+checking and live DAJ-in-DAJ compilation.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

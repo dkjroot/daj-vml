@@ -1848,11 +1848,13 @@ Linux
 
 `daj.py serve` runs an offline JSON-RPC 2.0 and MCP server over stdio
 (accepting both newline-delimited JSON-RPC and `Content-Length` framed
-messages). It exposes fourteen compiler tools: `daj_format`,
+messages). It exposes twenty-one compiler tools: `daj_format`,
 `daj_explain`, `daj_review`, `daj_index` (body-free interfaces),
 `daj_find` (contract search with counterexamples), `daj_verify`,
 `daj_run` (Core or Wasmtime), `daj_persist`, `daj_test`, `daj_approve`,
-`daj_guard`, `daj_migrate`, `daj_grammar` and `daj_corpus`.
+`daj_guard`, `daj_migrate`, `daj_grammar`, `daj_corpus`, `daj_planes`,
+`daj_canon`, `daj_view`, `daj_edit`, `daj_certify`, `daj_proptest` and
+`daj_bootstrap`.
 
 Windows (PowerShell)
 
@@ -1979,4 +1981,110 @@ Linux
 .venv/bin/python tools/core/daj.py histogram tools/core/examples/kernels/histogram.daj --against tools/core/examples/kernels/histogram.spec.daj --gpu
 .venv/bin/python tools/core/daj.py grammar --out daj-v0.gbnf
 .venv/bin/python tools/core/daj.py corpus --out verified-corpus.jsonl
+~~~
+
+## Planes, canonical lint, interface views and structured edits
+
+`daj.py planes` infers `@shared`, `@host` and `@device` execution planes
+and explains why an operation is pinned to the host or GPU. `daj.py
+canon` checks opinionated DAJ rules and near-miss vocabulary (`minimum`
+-> `min`, `length` -> `len`), `daj.py view --interface` prints body-free
+interfaces with parameter modes and token ratios, and `daj.py edit`
+applies atomic AST edits or runs the paired edit benchmark.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py planes --catalogue tools\core\stdlib\stdlib.toml
+.venv\Scripts\python.exe tools\core\daj.py canon tools\core\stdlib\clamp_u32.daj --json
+.venv\Scripts\python.exe tools\core\daj.py view tools\core\stdlib\stdlib.toml --interface --json
+.venv\Scripts\python.exe tools\core\daj.py edit --benchmark
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py planes --catalogue tools/core/stdlib/stdlib.toml
+.venv/bin/python tools/core/daj.py canon tools/core/stdlib/clamp_u32.daj --json
+.venv/bin/python tools/core/daj.py view tools/core/stdlib/stdlib.toml --interface --json
+.venv/bin/python tools/core/daj.py edit --benchmark
+~~~
+
+## SSA VIR, ISO C99 qualification, proof certificates and property tests
+
+`daj.py vir` lowers verified DAJ to SSA Verified IR with Perceus
+ownership and translation-validated rewrites. `daj.py c-emit` emits
+deterministic UB-free ISO C99 and checks it against Core and Wasmtime.
+`daj.py certify` writes a `.dajcert` proof certificate with integer
+Farkas witnesses and checks it through [cert_checker.py](cert_checker.py)
+without importing Z3. `daj.py proptest` generates precondition-valid
+test vectors (shrinking any failure) or runs the four-way differential
+fuzzer (`--fuzz`).
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py vir tools\core\stdlib\clamp_u32.daj --optimize
+.venv\Scripts\python.exe tools\core\daj.py c-emit tools\core\stdlib\clamp_u32.daj
+.venv\Scripts\python.exe tools\core\daj.py certify tools\core\stdlib\clamp_u32.daj --against tools\core\stdlib\clamp_u32.spec.daj --out clamp_u32.dajcert
+.venv\Scripts\python.exe tools\core\daj.py certify tools\core\stdlib\clamp_u32.daj --against tools\core\stdlib\clamp_u32.spec.daj --check-cert clamp_u32.dajcert
+.venv\Scripts\python.exe tools\core\daj.py proptest --fuzz 10
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py vir tools/core/stdlib/clamp_u32.daj --optimize
+.venv/bin/python tools/core/daj.py c-emit tools/core/stdlib/clamp_u32.daj
+.venv/bin/python tools/core/daj.py certify tools/core/stdlib/clamp_u32.daj --against tools/core/stdlib/clamp_u32.spec.daj --out clamp_u32.dajcert
+.venv/bin/python tools/core/daj.py certify tools/core/stdlib/clamp_u32.daj --against tools/core/stdlib/clamp_u32.spec.daj --check-cert clamp_u32.dajcert
+.venv/bin/python tools/core/daj.py proptest --fuzz 10
+~~~
+
+## Verified Layer-1 standard library and 7-kind training kit
+
+[stdlib.toml](stdlib/stdlib.toml) is a verified DAJ catalogue covering
+safe arithmetic (`clamp_u32`, `midpoint_u32`, `gcd_u32`, `isqrt_u32`,
+`mul_div_u32`), Wuffs-style untrusted byte-cursor parsers (`read_u16_le`,
+`read_u32_le`, `read_lv_header`) and a linear-time ReDoS-immune
+16-position Glushkov NFA engine (`nfa_glushkov16`). `daj.py train-kit`
+builds all seven training task kinds with AST-shingle Stage 0 leakage
+screening, the v0 GBNF grammar and a local 24 GB QLoRA configuration.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py one tools\core\stdlib\stdlib.toml --index
+.venv\Scripts\python.exe tools\core\daj.py train-kit --out train_bundle
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py one tools/core/stdlib/stdlib.toml --index
+.venv/bin/python tools/core/daj.py train-kit --out train_bundle
+~~~
+
+## Self-hosted DAJ-in-DAJ bootstrap and Spec Studio workbench
+
+[bootstrap.toml](bootstrap/bootstrap.toml) writes the DAJ expression
+lexer, precedence table, Core type checker and LEB128/Wasm instruction
+emitter in verified DAJ itself. `daj.py bootstrap` runs the Core-hosted
+(Stage 1) and Wasm-hosted (Stage 2) DAJ compilers, verifies that both
+emit byte-identical, Wasmtime-validated `.wasm` modules and checks
+outputs against the Python front end. `daj.py studio` starts the local
+browser Spec Studio and 2D free-form order marker workbench.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py bootstrap "(x + 7) * 3" --param x:u32 --inputs "{\"x\": 5}"
+.venv\Scripts\python.exe tools\core\daj.py studio --port 8765
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py bootstrap "(x + 7) * 3" --param x:u32 --inputs '{"x": 5}'
+.venv/bin/python tools/core/daj.py studio --port 8765
 ~~~
