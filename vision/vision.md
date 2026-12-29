@@ -789,6 +789,43 @@ fixed-point byte identity and qualifying step kernels through ISO C99),
 and cross-check `.dajcert` Farkas linear-inequality refutations inside
 compiled DAJ WebAssembly.
 
+### Milestone 57 — Multi-size arrays, UTF-8 `Str`/`Bytes` slices, safe `.daj` builders and full ISO C99 parity
+
+[core_ir.py](../tools/core/core_ir.py),
+[domain_core.py](../tools/core/domain_core.py),
+[domain_proof.py](../tools/core/domain_proof.py),
+[vir.py](../tools/core/vir.py),
+[one_emit.py](../tools/core/one_emit.py) and
+[one_loader.js](../tools/core/one_loader.js) lift the single-size array
+restriction to arbitrary independent dimensions (`fn f[n, m](...)`) with
+configurable Wasm capacity, add transparent `Bytes[n]` and RFC 3629 UTF-8
+`Str[n]` slice refinements plus compile-time-checked unforgeable
+`sql"..."`, `html"..."`, `url"..."` and `path"..."` builders inside `.daj`,
+and extend [c_emit.py](../tools/core/c_emit.py) to lower `[n, m]T` arrays
+(static bump arena with Perceus reuse and zero `malloc`) and `&Cap` /
+`@atomic` capability loans with staged rollback.
+
+### Milestone 58 — Unified `@host` platform declarations (`policy`, `persist`, `migrate`, `scope`, `pipeline`) in `.daj`
+
+[unified_platform.py](../tools/core/unified_platform.py),
+[parser.py](../tools/core/parser.py) and [fmt.py](../tools/core/fmt.py)
+fold guarded access policies (`policy Name on Cap ! Err { ... }`,
+`Guarded[T, P]`, `Secret[T]`, `once` `Decision[P]`, `DurableDecision[P]`),
+authorizer-locked SQLite `persist` layouts, Z3-proved `migrate` rules,
+work-bounded `scope` pools and multi-stage acyclic `pipeline` declarations
+directly into unified `.daj` modules.
+
+### Milestone 59 — Unified `@device` combinators, workgroup shaders, finite `f32` intervals and 128-bit SIMD in `.daj`
+
+[unified_device.py](../tools/core/unified_device.py) brings elementwise
+and `atomic_add` histogram `kernel`s, `combinator` declarations
+(`reduce_scan`, `scatter`, `keep`, `window` and device-resident `map` chains
+with WGSL auto-emitted from `@shared` `.daj` bodies), `workgroup`
+shared-memory shaders (Z3 barrier-uniformity and race-freedom proofs),
+outward-rounded `float_fn` / `float_reduce` (`f32[lo..hi]`) and 128-bit
+`simd_fn` (`i32x4` and `u8x16`) into unified `.daj` modules across Core,
+Wasmtime (`v128` / `f32`), audited ISO C99 and hardware WebGPU.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

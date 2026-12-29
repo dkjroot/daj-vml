@@ -2210,3 +2210,45 @@ Linux
 .venv/bin/python tools/core/daj.py tcb-check --block "let y: u32 = if ok_flag { x * 2 + 5 } else { 0 }; y + 1" --param x:u32 --param ok_flag:bool --inputs '{"x": 12, "ok_flag": true}'
 .venv/bin/python tools/core/daj.py tcb-check --certify tools/core/stdlib/clamp_u32.daj --against tools/core/stdlib/clamp_u32.spec.daj
 ~~~
+
+## Unified multi-size data, host platform and device compute in one `.daj` file
+
+Milestones 57–59 fold the remaining sidecar manifests and standalone checkers
+into the single `.daj` grammar (see [unified_all_planes.daj](examples/unified_all_planes.daj)):
+
+- **Core data and C99 parity ([c_emit.py](c_emit.py), [unified_frontend.py](unified_frontend.py)):**
+  functions and lemmas can declare independent array dimensions (`fn f[n, m](...)`),
+  `Bytes[n]` and RFC 3629 UTF-8 `Str[n]` slices (rejecting overlong encodings,
+  lone continuations and UTF-16 surrogates), single-byte `b"x"` constants and
+  unforgeable opaque `sql"..."`, `html"..."`, `url"..."` and `path"..."` builders.
+  [c_emit.py](c_emit.py) now lowers `[n, m]T` arrays (via a static bump arena with
+  Perceus in-place reuse and zero `malloc`) and `&Cap` / `@atomic` store loans
+  with staged rollback on checked errors.
+- **Unified `@host` declarations ([unified_platform.py](unified_platform.py)):**
+  `policy`, `persist`, `migrate`, `scope` and multi-stage `pipeline` blocks live
+  directly inside `.daj` modules, checking taint confinement, `once` decision
+  linearity, SQLite schema pins/migrations, worker evaluation bounds and
+  wait-graph acyclicity at compile time.
+- **Unified `@device`, `f32` and SIMD declarations ([unified_device.py](unified_device.py)):**
+  `kernel`, `combinator` (`reduce_scan`, `scatter`, `keep`, `window`, `map` with
+  WGSL emitted automatically from `@shared` `.daj` bodies), `workgroup`
+  shared-memory shaders (Z3 barrier-uniformity and race-freedom proofs),
+  outward-rounded `float_fn` / `float_reduce` (`f32[lo..hi]`) and 128-bit
+  `simd_fn` (`i32x4` and `u8x16`) compile directly from `.daj` across Core,
+  Wasmtime (`v128` / `f32`), audited C99 and WebGPU.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py fmt --check tools\core\examples\unified_all_planes.daj
+.venv\Scripts\python.exe tools\core\daj.py view tools\core\examples\unified_all_planes.daj
+.venv\Scripts\python.exe tools\core\daj.py c-emit tools\core\examples\unified_all_planes.daj --name merge_packet_sizes
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py fmt --check tools/core/examples/unified_all_planes.daj
+.venv/bin/python tools/core/daj.py view tools/core/examples/unified_all_planes.daj
+.venv/bin/python tools/core/daj.py c-emit tools/core/examples/unified_all_planes.daj --name merge_packet_sizes
+~~~

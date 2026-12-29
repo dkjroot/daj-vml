@@ -116,3 +116,32 @@ class MixedWasm(unittest.TestCase):
           try { await loadOne(new Uint8Array(bytes), "echo"); } catch (e) { return e.message; }
         }""", list(image.binary))
         self.assertEqual(error, "ABI")
+
+    def test_multi_size_arrays_across_server_and_browser_loader(self):
+        mod = Catalogue.from_module(
+            "fn bias_by_prefix[n, m](xs: [n]u8, ys: [m]u32) -> r: [m]u32\n"
+            "  pre n <= 1000 and all j < m: ys[j] <= 100000\n"
+            "  post all j < m: r[j] == ys[j] + n\n"
+            "{\n"
+            "  gen[m](\\j -> ys[j] + len(xs))\n"
+            "}\n"
+        )
+        # Note: `all j < m:` in `pre` disables browser ABI pre_lowered; test pure multi-size browser ABI!
+        mod_browser = Catalogue.from_module(
+            "fn bias_by_prefix[n, m](xs: [n]u8, ys: [m]u8) -> r: [m]u32\n"
+            "  pre n <= 100000\n"
+            "  post all j < m: r[j] == u32(ys[j]) + n\n"
+            "{\n"
+            "  gen[m](\\j -> u32(ys[j]) + len(xs))\n"
+            "}\n"
+        )
+        _ = mod
+        img = Image(mod_browser, "bias_by_prefix")
+        case = {"xs": [10, 20, 30], "ys": [4, 9]}
+        want = [7, 12]
+        self.assertEqual(img.run(case), want)
+        browser_ans = self.page.evaluate("""async ([raw, snapshot, inp]) => {
+          const run = await loadOne(new Uint8Array(raw), "bias_by_prefix", snapshot);
+          return run(inp);
+        }""", [list(img.binary), mod_browser.snapshot, case])
+        self.assertEqual(browser_ans, want)

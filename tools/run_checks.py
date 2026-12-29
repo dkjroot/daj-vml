@@ -95,6 +95,12 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_eval_and_qlora"], TOOLS / "core"))
         checks.append(("whole-buffer DAJ self-compiler and verified Farkas TCB kernel",
                        [sys.executable, "-m", "unittest", "-q", "test_self_hosted_tcb"], TOOLS / "core"))
+        checks.append(("multi-size arrays, UTF-8 slices, safe .daj builders and full C99 parity",
+                       [sys.executable, "-m", "unittest", "-q", "test_m57_core_data_and_c99"], TOOLS / "core"))
+        checks.append(("unified @host policy, persist, migrate, scope and pipeline declarations",
+                       [sys.executable, "-m", "unittest", "-q", "test_m58_unified_platform"], TOOLS / "core"))
+        checks.append(("unified @device combinators, workgroups, finite f32 and 128-bit SIMD",
+                       [sys.executable, "-m", "unittest", "-q", "test_m59_unified_device"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

@@ -1,0 +1,63 @@
+grant gpu
+type TelemetryAuthError = denied | revoked | mismatch
+type GateRow = {active: bool, owner: u32, grantee: u32} valid true
+cap TelemetryGate model rows: [1]GateRow
+policy TelemetryAccess on TelemetryGate ! TelemetryAuthError {}
+@shared
+@guaranteed
+fn merge_packet_sizes[n, m](payload: Bytes[n], label: Str[m]) -> r: u32
+  pre n <= 10000 and m <= 10000
+  post r == n + m
+{
+  len(payload) + len(label)
+}
+fn build_telemetry_query[n](sensor: Str[n]) -> r: SqlQuery
+  post true
+{
+  sql"SELECT value_ppm FROM sensor_log WHERE sensor = {sensor}"
+}
+fn release_reading(gate: &read TelemetryGate, viewer: u32, reading: Guarded[u32, TelemetryAccess]) -> r: u32 ! TelemetryAuthError
+  post r is ok(v) => v == inspect(reading)
+{
+  let dec = try decide[TelemetryAccess](&read gate, viewer, 0);
+  let plain = try release[TelemetryAccess](&read gate, viewer, 0, reading, dec);
+  ok(plain)
+}
+@shared
+@guaranteed
+fn sat_sum(a: u32, b: u32) -> r: u32
+  post r == sat_add(a, b)
+{
+  sat_add(a, b)
+}
+@shared
+@guaranteed
+fn bump_sample(x: u32) -> r: u32
+  post r == sat_add(x, 1)
+{
+  sat_add(x, 1)
+}
+pipeline ingest_pipe drain_ms 1000 {
+  stage bump = bump_sample(queue: 8, workers: 2);
+}
+@device
+combinator prefix_readings = reduce_scan(op: sat_sum, zero: 0);
+@device
+workgroup block_total[4, 4](xs: [n]u32) -> out: [1]u32
+{
+  tile[lid] = xs[global_id];
+  barrier();
+  if lid == 0 {
+    atomic_add(out[0], sum_tile());
+  }
+}
+@shared
+float_fn calibrate_ppm(x: f32[1.0..100.0], gain: f32[0.5..4.0]) -> r: f32
+{
+  x * gain + 1.0
+}
+@shared
+simd_fn dot_quad(a: i32x4, b: i32x4) -> r: i32
+{
+  dot4(a, b)
+}
