@@ -1,0 +1,85 @@
+type FarkasError = empty_witness | nonpositive_weight | arith_overflow | uncancelled_var | nonpositive_constant
+type SignedSum128 = {pos_sum: u64, neg_sum: u64} valid true
+@notrap
+fn farkas_accum_step(acc: SignedSum128, weight: u64, mag: u64, is_neg: u8) -> r: SignedSum128 ! FarkasError
+  post weight == 0 => r is err(nonpositive_weight)
+  post r is ok(next) => weight >= 1 and next.pos_sum >= acc.pos_sum and next.neg_sum >= acc.neg_sum
+  post weight >= 1 and mag == 0 => r is ok(next) => next.pos_sum == acc.pos_sum and next.neg_sum == acc.neg_sum
+{
+  if weight == 0 {
+    err(nonpositive_weight)
+  } else {
+    if mag == 0 {
+      ok(acc)
+    } else {
+      if mag > 18446744073709551615 / weight {
+        err(arith_overflow)
+      } else {
+        let prod: u64 = weight * mag;
+        if is_neg == 0 {
+          if acc.pos_sum > 18446744073709551615 - prod {
+            err(arith_overflow)
+          } else {
+            ok({pos_sum: acc.pos_sum + prod, neg_sum: acc.neg_sum})
+          }
+        } else {
+          if acc.neg_sum > 18446744073709551615 - prod {
+            err(arith_overflow)
+          } else {
+            ok({pos_sum: acc.pos_sum, neg_sum: acc.neg_sum + prod})
+          }
+        }
+      }
+    }
+  }
+}
+@notrap
+fn verify_farkas_var_cancel[n](weights: [n]u64, mags: [n]u64, neg_flags: [n]u8) -> r: bool ! FarkasError
+  post n == 0 => r is err(empty_witness)
+  post r is ok(flag) => flag and n >= 1
+{
+  if len(weights) == 0 {
+    err(empty_witness)
+  } else {
+    let mut i: u32 = 0;
+    let mut acc: SignedSum128 = {pos_sum: 0, neg_sum: 0};
+    while i < len(weights)
+      inv 0 <= i <= n
+      measure n - i
+    {
+      let next_acc: SignedSum128 = try farkas_accum_step(acc, weights[i], mags[i], neg_flags[i]);
+      acc = next_acc;
+      i = i + 1;
+    }
+    if acc.pos_sum == acc.neg_sum {
+      ok(true)
+    } else {
+      err(uncancelled_var)
+    }
+  }
+}
+@notrap
+fn verify_farkas_const_contradiction[n](weights: [n]u64, mags: [n]u64, neg_flags: [n]u8) -> r: u64 ! FarkasError
+  post n == 0 => r is err(empty_witness)
+  post r is ok(margin) => margin >= 1 and n >= 1
+{
+  if len(weights) == 0 {
+    err(empty_witness)
+  } else {
+    let mut i: u32 = 0;
+    let mut acc: SignedSum128 = {pos_sum: 0, neg_sum: 0};
+    while i < len(weights)
+      inv 0 <= i <= n
+      measure n - i
+    {
+      let next_acc: SignedSum128 = try farkas_accum_step(acc, weights[i], mags[i], neg_flags[i]);
+      acc = next_acc;
+      i = i + 1;
+    }
+    if acc.pos_sum > acc.neg_sum {
+      ok(acc.pos_sum - acc.neg_sum)
+    } else {
+      err(nonpositive_constant)
+    }
+  }
+}

@@ -747,6 +747,48 @@ multi-item `.daj` modules as well as `.toml` catalogues. Both
 executable bodies through [vir.py](../tools/core/vir.py) with Perceus
 in-place slot reuse and proof-discharged facts.
 
+### Milestone 54 — Verified local paper-trading bot application slice
+
+[risk_gate.daj](../tools/core/trading/risk_gate.daj),
+[execution_ledger.daj](../tools/core/trading/execution_ledger.daj),
+[trading_storage.daj](../tools/core/trading/trading_storage.daj),
+[broker_auth.toml](../tools/core/trading/broker_auth.toml) and
+[trading_desk.py](../tools/core/trading_desk.py) (`daj trading`) build a
+vertical trading application outside *Fold & Field*: `OrderPricing` sum
+types, `Field[MarkCents]` patches, `refine` collar/drawdown/exposure
+bounds, zero-byte erased `lemma`s, cross-module unforgeable
+`opaque type RiskTicket`, guarded `Secret[u64]` API credentials with
+revocable `once` release decisions, authorizer-locked SQLite persistence,
+durable `outcome_unknown` recovery across restarts without duplicate
+broker fills, and an accessible browser Wasm dashboard.
+
+### Milestone 55 — Expanded 7-kind corpus, offline MCP evaluation harness and 24 GB QLoRA loop
+
+[training_pipeline.py](../tools/core/training_pipeline.py) and
+[corpus.py](../tools/core/corpus.py) expand the verified 7-kind dataset
+across unified `.daj` modules, the trading bot, stdlib and TCB kernels,
+rejecting injected runtime `check(...)` gaming and exporting ChatML SFT
+splits. [eval_harness.py](../tools/core/eval_harness.py) (`daj eval-bench`)
+scores loopback-only local models over MCP across unified `.daj` tasks,
+paired text-patch versus `daj_edit` structured-edit trials, paired
+interface-view versus full-source trials and the three sorting repair
+trials. [qlora_runner.py](../tools/core/qlora_runner.py) (`daj train-lora`)
+provides 24 GB GPU preflight, offline-enforced 4-bit NF4 QLoRA workspace
+generation and verifier-gated expert-iteration rollout filtering.
+
+### Milestone 56 — Whole-buffer DAJ-in-DAJ block self-compiler and verified Farkas TCB kernel
+
+[self_compiler.daj](../tools/core/tcb_kernel/self_compiler.daj),
+[farkas_kernel.daj](../tools/core/tcb_kernel/farkas_kernel.daj) and
+[self_hosted_tcb.py](../tools/core/self_hosted_tcb.py) (`daj tcb-check`)
+move multi-statement `let` local binding, `if / else` structured Wasm
+control flow, shunting-yard precedence parsing, static `u32`/`bool`
+typechecking and complete `\0asm\1\0\0\0` WebAssembly binary section
+assembly into verified DAJ itself (proving Stage-1 Core == Stage-2 Wasm
+fixed-point byte identity and qualifying step kernels through ISO C99),
+and cross-check `.dajcert` Farkas linear-inequality refutations inside
+compiled DAJ WebAssembly.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

@@ -1,0 +1,1171 @@
+type SelfCompileError = bad_char | num_overflow | unexpected_token | unmatched_paren | stack_overflow | stack_underflow | unbound_name | duplicate_binding | too_many_locals | type_mismatch | code_buffer_full | step_budget_exceeded
+type Leb2 = {size_bytes: u8, b0: u8, b1: u8} valid 1 <= size_bytes <= 2
+type Instr6 = {size_bytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8} valid 1 <= size_bytes <= 6
+type OpEmit = {opcode: u8, out_ty: u8} valid out_ty <= 1
+type ParamSig4 = {count: u8, s0: u32, t0: u8, s1: u32, t1: u8, s2: u32, t2: u8, s3: u32, t3: u8} valid count <= 4 and t0 <= 1 and t1 <= 1 and t2 <= 1 and t3 <= 1
+type SymTable8 = {param_count: u8, let_count: u8, s0: u32, t0: u8, s1: u32, t1: u8, s2: u32, t2: u8, s3: u32, t3: u8, s4: u32, t4: u8, s5: u32, t5: u8, s6: u32, t6: u8, s7: u32, t7: u8} valid param_count <= 4 and let_count <= 4 and t0 <= 1 and t1 <= 1 and t2 <= 1 and t3 <= 1 and t4 <= 1 and t5 <= 1 and t6 <= 1 and t7 <= 1
+type SymHit = {local_idx: u8, ty: u8} valid local_idx < 8 and ty <= 1
+type SymBindOut = {table: SymTable8, local_idx: u8} valid local_idx < 8
+type OpStack8 = {sp: u8, k0: u8, k1: u8, k2: u8, k3: u8, k4: u8, k5: u8, k6: u8, k7: u8} valid sp <= 8
+type OpPop = {stack: OpStack8, top: u8} valid true
+type TyStack10 = {sp: u8, t0: u8, t1: u8, t2: u8, t3: u8, t4: u8, t5: u8, t6: u8, t7: u8, t8: u8, t9: u8} valid sp <= 10 and t0 <= 1 and t1 <= 1 and t2 <= 1 and t3 <= 1 and t4 <= 1 and t5 <= 1 and t6 <= 1 and t7 <= 1 and t8 <= 1 and t9 <= 1
+type TyPop1 = {stack: TyStack10, ty: u8} valid ty <= 1
+type TyPop2 = {stack: TyStack10, lhs_ty: u8, rhs_ty: u8} valid lhs_ty <= 1 and rhs_ty <= 1
+type IfStack4 = {depth: u8, ph0: u8, ty0: u8, op0: u8, ts0: u8, ph1: u8, ty1: u8, op1: u8, ts1: u8, ph2: u8, ty2: u8, op2: u8, ts2: u8, ph3: u8, ty3: u8, op3: u8, ts3: u8} valid depth <= 4 and ph0 <= 2 and ph1 <= 2 and ph2 <= 2 and ph3 <= 2 and ty0 <= 1 and ty1 <= 1 and ty2 <= 1 and ty3 <= 1 and op0 <= 8 and op1 <= 8 and op2 <= 8 and op3 <= 8 and ts0 <= 10 and ts1 <= 10 and ts2 <= 10 and ts3 <= 10
+type IfTop = {phase: u8, then_ty: u8, base_op: u8, base_ty: u8} valid phase <= 2 and then_ty <= 1 and base_op <= 8 and base_ty <= 10
+type BlockTok = {kind: u8, start: u32, end_pos: u32, num_val: u32, sym_id: u32} valid start <= end_pos
+@shared
+@guaranteed
+fn encode_uleb_u16(x: u32) -> r: Leb2
+  pre x <= 16383
+  post x < 128 => r.size_bytes == 1 and u32(r.b0) == x
+  post x >= 128 => r.size_bytes == 2
+{
+  if x < 128 {
+    {size_bytes: 1, b0: u8(x), b1: 0}
+  } else {
+    {size_bytes: 2, b0: u8(x % 128 + 128), b1: u8(x / 128)}
+  }
+}
+@shared
+@guaranteed
+fn single_opcode_instr(op: u8) -> r: Instr6
+  post r.size_bytes == 1 and r.b0 == op
+{
+  {size_bytes: 1, b0: op, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0}
+}
+@shared
+@guaranteed
+fn two_byte_instr(b0: u8, b1: u8) -> r: Instr6
+  post r.size_bytes == 2 and r.b0 == b0 and r.b1 == b1
+{
+  {size_bytes: 2, b0: b0, b1: b1, b2: 0, b3: 0, b4: 0, b5: 0}
+}
+@shared
+@guaranteed
+fn encode_i32_const_instr(x: u32) -> r: Instr6
+  post 2 <= r.size_bytes <= 6 and r.b0 == 65
+{
+  if x < 64 {
+    {size_bytes: 2, b0: 65, b1: u8(x), b2: 0, b3: 0, b4: 0, b5: 0}
+  } else {
+    if x < 8192 {
+      {size_bytes: 3, b0: 65, b1: u8(x % 128 + 128), b2: u8(x / 128), b3: 0, b4: 0, b5: 0}
+    } else {
+      if x < 1048576 {
+        {size_bytes: 4, b0: 65, b1: u8(x % 128 + 128), b2: u8(x / 128 % 128 + 128), b3: u8(x / 16384), b4: 0, b5: 0}
+      } else {
+        if x < 134217728 {
+          {size_bytes: 5, b0: 65, b1: u8(x % 128 + 128), b2: u8(x / 128 % 128 + 128), b3: u8(x / 16384 % 128 + 128), b4: u8(x / 2097152), b5: 0}
+        } else {
+          let top: u32 = x / 268435456;
+          let b5_val: u8 = if x >= 2147483648 { u8(top + 112) } else { u8(top) };
+          {size_bytes: 6, b0: 65, b1: u8(x % 128 + 128), b2: u8(x / 128 % 128 + 128), b3: u8(x / 16384 % 128 + 128), b4: u8(x / 2097152 % 128 + 128), b5: b5_val}
+        }
+      }
+    }
+  }
+}
+@shared
+@guaranteed
+fn op_prec(tk: u8) -> r: u8
+  post r <= 7
+{
+  if tk == 8 {
+    7
+  } else {
+    if tk == 11 or tk == 12 or tk == 13 {
+      6
+    } else {
+      if tk == 9 or tk == 10 {
+        5
+      } else {
+        if 14 <= tk <= 19 {
+          4
+        } else {
+          if tk == 6 {
+            3
+          } else {
+            if tk == 7 {
+              2
+            } else {
+              if tk == 20 {
+                1
+              } else {
+                0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+@notrap
+fn check_and_encode_binop(tk: u8, lhs_ty: u8, rhs_ty: u8) -> r: OpEmit ! SelfCompileError
+  pre lhs_ty <= 1 and rhs_ty <= 1
+  post r is ok(e) => e.out_ty <= 1
+{
+  if 9 <= tk <= 13 {
+    if lhs_ty != 0 or rhs_ty != 0 {
+      err(type_mismatch)
+    } else {
+      let op: u8 = if tk == 9 {
+        106
+      } else {
+        if tk == 10 {
+          107
+        } else {
+          if tk == 11 {
+            108
+          } else {
+            if tk == 12 {
+              110
+            } else {
+              112
+            }
+          }
+        }
+      };
+      ok({opcode: op, out_ty: 0})
+    }
+  } else {
+    if tk == 14 or tk == 15 {
+      if lhs_ty != rhs_ty {
+        err(type_mismatch)
+      } else {
+        let op: u8 = if tk == 14 { 70 } else { 71 };
+        ok({opcode: op, out_ty: 1})
+      }
+    } else {
+      if 16 <= tk <= 19 {
+        if lhs_ty != 0 or rhs_ty != 0 {
+          err(type_mismatch)
+        } else {
+          let op: u8 = if tk == 16 {
+            73
+          } else {
+            if tk == 17 {
+              77
+            } else {
+              if tk == 18 {
+                75
+              } else {
+                79
+              }
+            }
+          };
+          ok({opcode: op, out_ty: 1})
+        }
+      } else {
+        if tk == 6 or tk == 7 or tk == 20 {
+          if lhs_ty != 1 or rhs_ty != 1 {
+            err(type_mismatch)
+          } else {
+            let op: u8 = if tk == 6 {
+              113
+            } else {
+              if tk == 7 {
+                114
+              } else {
+                77
+              }
+            };
+            ok({opcode: op, out_ty: 1})
+          }
+        } else {
+          err(unexpected_token)
+        }
+      }
+    }
+  }
+}
+@shared
+@guaranteed
+fn symtab_init(p: ParamSig4) -> r: SymTable8
+  post r.param_count == p.count and r.let_count == 0
+{
+  {param_count: p.count, let_count: 0, s0: p.s0, t0: p.t0, s1: p.s1, t1: p.t1, s2: p.s2, t2: p.t2, s3: p.s3, t3: p.t3, s4: 0, t4: 0, s5: 0, t5: 0, s6: 0, t6: 0, s7: 0, t7: 0}
+}
+@notrap
+fn symtab_lookup(st: SymTable8, sym: u32) -> r: SymHit ! SelfCompileError
+  post r is ok(h) => h.local_idx < st.param_count + st.let_count
+{
+  let p: u8 = st.param_count;
+  let l: u8 = st.let_count;
+  if p >= 1 and st.s0 == sym {
+    ok({local_idx: 0, ty: st.t0})
+  } else {
+    if p >= 2 and st.s1 == sym {
+      ok({local_idx: 1, ty: st.t1})
+    } else {
+      if p >= 3 and st.s2 == sym {
+        ok({local_idx: 2, ty: st.t2})
+      } else {
+        if p >= 4 and st.s3 == sym {
+          ok({local_idx: 3, ty: st.t3})
+        } else {
+          if l >= 1 and st.s4 == sym {
+            ok({local_idx: p, ty: st.t4})
+          } else {
+            if l >= 2 and st.s5 == sym {
+              ok({local_idx: p + 1, ty: st.t5})
+            } else {
+              if l >= 3 and st.s6 == sym {
+                ok({local_idx: p + 2, ty: st.t6})
+              } else {
+                if l >= 4 and st.s7 == sym {
+                  ok({local_idx: p + 3, ty: st.t7})
+                } else {
+                  err(unbound_name)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+@notrap
+fn symtab_bind_let(st: SymTable8, sym: u32, ty: u8) -> r: SymBindOut ! SelfCompileError
+  pre ty <= 1
+  post r is ok(out) => out.table.let_count == st.let_count + 1 and out.table.param_count == st.param_count
+{
+  let p: u8 = st.param_count;
+  let l: u8 = st.let_count;
+  let clashes: bool = p >= 1 and st.s0 == sym or p >= 2 and st.s1 == sym or p >= 3 and st.s2 == sym or p >= 4 and st.s3 == sym or l >= 1 and st.s4 == sym or l >= 2 and st.s5 == sym or l >= 3 and st.s6 == sym or l >= 4 and st.s7 == sym;
+  if clashes {
+    err(duplicate_binding)
+  } else {
+    if l >= 4 {
+      err(too_many_locals)
+    } else {
+      let slot: u8 = p + l;
+      if l == 0 {
+        ok({table: {param_count: p, let_count: 1, s0: st.s0, t0: st.t0, s1: st.s1, t1: st.t1, s2: st.s2, t2: st.t2, s3: st.s3, t3: st.t3, s4: sym, t4: ty, s5: st.s5, t5: st.t5, s6: st.s6, t6: st.t6, s7: st.s7, t7: st.t7}, local_idx: slot})
+      } else {
+        if l == 1 {
+          ok({table: {param_count: p, let_count: 2, s0: st.s0, t0: st.t0, s1: st.s1, t1: st.t1, s2: st.s2, t2: st.t2, s3: st.s3, t3: st.t3, s4: st.s4, t4: st.t4, s5: sym, t5: ty, s6: st.s6, t6: st.t6, s7: st.s7, t7: st.t7}, local_idx: slot})
+        } else {
+          if l == 2 {
+            ok({table: {param_count: p, let_count: 3, s0: st.s0, t0: st.t0, s1: st.s1, t1: st.t1, s2: st.s2, t2: st.t2, s3: st.s3, t3: st.t3, s4: st.s4, t4: st.t4, s5: st.s5, t5: st.t5, s6: sym, t6: ty, s7: st.s7, t7: st.t7}, local_idx: slot})
+          } else {
+            ok({table: {param_count: p, let_count: 4, s0: st.s0, t0: st.t0, s1: st.s1, t1: st.t1, s2: st.s2, t2: st.t2, s3: st.s3, t3: st.t3, s4: st.s4, t4: st.t4, s5: st.s5, t5: st.t5, s6: st.s6, t6: st.t6, s7: sym, t7: ty}, local_idx: slot})
+          }
+        }
+      }
+    }
+  }
+}
+@notrap
+fn opstack_push(s: OpStack8, tk: u8) -> r: OpStack8 ! SelfCompileError
+  post r is ok(ns) => (ns.sp == s.sp + 1)
+{
+  if s.sp >= 8 {
+    err(stack_overflow)
+  } else {
+    let sp: u8 = s.sp;
+    ok({sp: sp + 1, k0: if sp == 0 { tk } else { s.k0 }, k1: if sp == 1 { tk } else { s.k1 }, k2: if sp == 2 { tk } else { s.k2 }, k3: if sp == 3 { tk } else { s.k3 }, k4: if sp == 4 { tk } else { s.k4 }, k5: if sp == 5 { tk } else { s.k5 }, k6: if sp == 6 { tk } else { s.k6 }, k7: if sp == 7 { tk } else { s.k7 }})
+  }
+}
+@notrap
+fn opstack_pop(s: OpStack8) -> r: OpPop ! SelfCompileError
+  post r is ok(p) => s.sp >= 1 and p.stack.sp == s.sp - 1
+{
+  if s.sp == 0 {
+    err(stack_underflow)
+  } else {
+    let idx: u8 = s.sp - 1;
+    let top: u8 = if idx == 0 {
+      s.k0
+    } else {
+      if idx == 1 {
+        s.k1
+      } else {
+        if idx == 2 {
+          s.k2
+        } else {
+          if idx == 3 {
+            s.k3
+          } else {
+            if idx == 4 {
+              s.k4
+            } else {
+              if idx == 5 {
+                s.k5
+              } else {
+                if idx == 6 {
+                  s.k6
+                } else {
+                  s.k7
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+    ok({stack: {sp: idx, k0: s.k0, k1: s.k1, k2: s.k2, k3: s.k3, k4: s.k4, k5: s.k5, k6: s.k6, k7: s.k7}, top: top})
+  }
+}
+@notrap
+fn tystack_push(s: TyStack10, ty: u8) -> r: TyStack10 ! SelfCompileError
+  pre ty <= 1
+  post r is ok(ns) => (ns.sp == s.sp + 1)
+{
+  if s.sp >= 10 {
+    err(stack_overflow)
+  } else {
+    let sp: u8 = s.sp;
+    ok({sp: sp + 1, t0: if sp == 0 { ty } else { s.t0 }, t1: if sp == 1 { ty } else { s.t1 }, t2: if sp == 2 { ty } else { s.t2 }, t3: if sp == 3 { ty } else { s.t3 }, t4: if sp == 4 { ty } else { s.t4 }, t5: if sp == 5 { ty } else { s.t5 }, t6: if sp == 6 { ty } else { s.t6 }, t7: if sp == 7 { ty } else { s.t7 }, t8: if sp == 8 { ty } else { s.t8 }, t9: if sp == 9 { ty } else { s.t9 }})
+  }
+}
+@notrap
+fn tystack_pop1(s: TyStack10) -> r: TyPop1 ! SelfCompileError
+  post r is ok(p) => s.sp >= 1 and p.stack.sp == s.sp - 1
+{
+  if s.sp == 0 {
+    err(stack_underflow)
+  } else {
+    let idx: u8 = s.sp - 1;
+    let ty: u8 = if idx == 0 {
+      s.t0
+    } else {
+      if idx == 1 {
+        s.t1
+      } else {
+        if idx == 2 {
+          s.t2
+        } else {
+          if idx == 3 {
+            s.t3
+          } else {
+            if idx == 4 {
+              s.t4
+            } else {
+              if idx == 5 {
+                s.t5
+              } else {
+                if idx == 6 {
+                  s.t6
+                } else {
+                  if idx == 7 {
+                    s.t7
+                  } else {
+                    if idx == 8 {
+                      s.t8
+                    } else {
+                      s.t9
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+    ok({stack: {sp: idx, t0: s.t0, t1: s.t1, t2: s.t2, t3: s.t3, t4: s.t4, t5: s.t5, t6: s.t6, t7: s.t7, t8: s.t8, t9: s.t9}, ty: ty})
+  }
+}
+@notrap
+fn ifstack_push(s: IfStack4, base_op: u8, base_ty: u8) -> r: IfStack4 ! SelfCompileError
+  pre base_op <= 8 and base_ty <= 10
+  post r is ok(ns) => (ns.depth == s.depth + 1)
+{
+  if s.depth >= 4 {
+    err(stack_overflow)
+  } else {
+    let d: u8 = s.depth;
+    ok({depth: d + 1, ph0: if d == 0 { 0 } else { s.ph0 }, ty0: if d == 0 { 0 } else { s.ty0 }, op0: if d == 0 { base_op } else { s.op0 }, ts0: if d == 0 { base_ty } else { s.ts0 }, ph1: if d == 1 { 0 } else { s.ph1 }, ty1: if d == 1 { 0 } else { s.ty1 }, op1: if d == 1 { base_op } else { s.op1 }, ts1: if d == 1 { base_ty } else { s.ts1 }, ph2: if d == 2 { 0 } else { s.ph2 }, ty2: if d == 2 { 0 } else { s.ty2 }, op2: if d == 2 { base_op } else { s.op2 }, ts2: if d == 2 { base_ty } else { s.ts2 }, ph3: if d == 3 { 0 } else { s.ph3 }, ty3: if d == 3 { 0 } else { s.ty3 }, op3: if d == 3 { base_op } else { s.op3 }, ts3: if d == 3 { base_ty } else { s.ts3 }})
+  }
+}
+@notrap
+fn ifstack_top(s: IfStack4) -> r: IfTop ! SelfCompileError
+  post r is err(unexpected_token) == (s.depth == 0)
+{
+  if s.depth == 0 {
+    err(unexpected_token)
+  } else {
+    let idx: u8 = s.depth - 1;
+    if idx == 0 {
+      ok({phase: s.ph0, then_ty: s.ty0, base_op: s.op0, base_ty: s.ts0})
+    } else {
+      if idx == 1 {
+        ok({phase: s.ph1, then_ty: s.ty1, base_op: s.op1, base_ty: s.ts1})
+      } else {
+        if idx == 2 {
+          ok({phase: s.ph2, then_ty: s.ty2, base_op: s.op2, base_ty: s.ts2})
+        } else {
+          ok({phase: s.ph3, then_ty: s.ty3, base_op: s.op3, base_ty: s.ts3})
+        }
+      }
+    }
+  }
+}
+@notrap
+fn ifstack_update_top(s: IfStack4, new_ph: u8, new_ty: u8) -> r: IfStack4 ! SelfCompileError
+  pre new_ph <= 2 and new_ty <= 1
+  post r is ok(ns) => ns.depth == s.depth
+{
+  if s.depth == 0 {
+    err(unexpected_token)
+  } else {
+    let idx: u8 = s.depth - 1;
+    ok({depth: s.depth, ph0: if idx == 0 { new_ph } else { s.ph0 }, ty0: if idx == 0 { new_ty } else { s.ty0 }, op0: s.op0, ts0: s.ts0, ph1: if idx == 1 { new_ph } else { s.ph1 }, ty1: if idx == 1 { new_ty } else { s.ty1 }, op1: s.op1, ts1: s.ts1, ph2: if idx == 2 { new_ph } else { s.ph2 }, ty2: if idx == 2 { new_ty } else { s.ty2 }, op2: s.op2, ts2: s.ts2, ph3: if idx == 3 { new_ph } else { s.ph3 }, ty3: if idx == 3 { new_ty } else { s.ty3 }, op3: s.op3, ts3: s.ts3})
+  }
+}
+@notrap
+fn ifstack_pop(s: IfStack4) -> r: IfStack4 ! SelfCompileError
+  post r is ok(ns) => s.depth >= 1 and ns.depth == s.depth - 1
+{
+  if s.depth == 0 {
+    err(unexpected_token)
+  } else {
+    ok({depth: s.depth - 1, ph0: s.ph0, ty0: s.ty0, op0: s.op0, ts0: s.ts0, ph1: s.ph1, ty1: s.ty1, op1: s.op1, ts1: s.ts1, ph2: s.ph2, ty2: s.ty2, op2: s.op2, ts2: s.ts2, ph3: s.ph3, ty3: s.ty3, op3: s.op3, ts3: s.ts3})
+  }
+}
+@guaranteed
+fn skip_ws_comments[n](src: [n]u8, pos: u32, limit: u32) -> r: u32
+  pre pos <= limit and limit <= n
+  post pos <= r <= limit
+{
+  let mut cur: u32 = pos;
+  let mut in_comment: bool = false;
+  let mut active: u32 = 1;
+  while cur < limit and active == 1
+    inv pos <= cur <= limit
+    inv active <= 1
+    measure limit - cur + active
+  {
+    let ch: u8 = src[cur];
+    if in_comment {
+      if ch == 10 {
+        in_comment = false;
+      } else {
+      }
+      cur = cur + 1;
+    } else {
+      if ch == 32 or ch == 9 or ch == 10 or ch == 13 {
+        cur = cur + 1;
+      } else {
+        if ch == 35 {
+          in_comment = true;
+          cur = cur + 1;
+        } else {
+          active = 0;
+        }
+      }
+    }
+  }
+  cur
+}
+@notrap
+fn next_block_token[n](src: [n]u8, pos: u32, limit: u32) -> r: BlockTok ! SelfCompileError
+  pre pos <= limit and limit <= n
+  post r is ok(tok) => pos <= tok.start and tok.start <= tok.end_pos and tok.end_pos <= limit
+  post r is ok(tok) => (tok.kind == 0) == (tok.start == limit)
+  post r is ok(tok) => tok.kind != 0 => tok.start < tok.end_pos
+{
+  let start: u32 = skip_ws_comments(src, pos, limit);
+  if start == limit {
+    ok({kind: 0, start: start, end_pos: start, num_val: 0, sym_id: 0})
+  } else {
+    let b: u8 = src[start];
+    if 97 <= b <= 122 {
+      let mut cur: u32 = start + 1;
+      let mut h: u64 = (5381 * 131 + u64(b)) % 4294967291;
+      let mut more: u32 = 1;
+      while cur < limit and more == 1
+        inv start < cur <= limit
+        inv h < 4294967291
+        inv more <= 1
+        measure limit - cur + more
+      {
+        let c: u8 = src[cur];
+        if 97 <= c <= 122 or 48 <= c <= 57 or c == 95 {
+          h = (h * 131 + u64(c)) % 4294967291;
+          cur = cur + 1;
+        } else {
+          more = 0;
+        }
+      }
+      let span: u32 = cur - start;
+      let kw: u8 = if span == 2 and src[start] == 111 and src[start + 1] == 114 {
+        7
+      } else {
+        if span == 2 and src[start] == 105 and src[start + 1] == 102 {
+          24
+        } else {
+          if span == 3 and src[start] == 97 and src[start + 1] == 110 and src[start + 2] == 100 {
+            6
+          } else {
+            if span == 3 and src[start] == 110 and src[start + 1] == 111 and src[start + 2] == 116 {
+              8
+            } else {
+              if span == 3 and src[start] == 108 and src[start + 1] == 101 and src[start + 2] == 116 {
+                23
+              } else {
+                if span == 3 and src[start] == 117 and src[start + 1] == 51 and src[start + 2] == 50 {
+                  26
+                } else {
+                  if span == 4 and src[start] == 116 and src[start + 1] == 114 and src[start + 2] == 117 and src[start + 3] == 101 {
+                    4
+                  } else {
+                    if span == 4 and src[start] == 101 and src[start + 1] == 108 and src[start + 2] == 115 and src[start + 3] == 101 {
+                      25
+                    } else {
+                      if span == 4 and src[start] == 98 and src[start + 1] == 111 and src[start + 2] == 111 and src[start + 3] == 108 {
+                        27
+                      } else {
+                        if span == 5 and src[start] == 102 and src[start + 1] == 97 and src[start + 2] == 108 and src[start + 3] == 115 and src[start + 4] == 101 {
+                          5
+                        } else {
+                          1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      };
+      ok({kind: kw, start: start, end_pos: cur, num_val: 0, sym_id: u32(h)})
+    } else {
+      if 48 <= b <= 57 {
+        let mut cur: u32 = start + 1;
+        let mut acc: u64 = u64(b - 48);
+        let mut more: u32 = 1;
+        while cur < limit and more == 1
+          inv start < cur <= limit
+          inv acc <= 4294967295
+          inv more <= 1
+          measure limit - cur + more
+        {
+          let c: u8 = src[cur];
+          if 48 <= c <= 57 {
+            let next_acc: u64 = acc * 10 + u64(c - 48);
+            if next_acc > 4294967295 {
+              return err(num_overflow);
+            } else {
+              acc = next_acc;
+              cur = cur + 1;
+            }
+          } else {
+            more = 0;
+          }
+        }
+        ok({kind: 3, start: start, end_pos: cur, num_val: u32(acc), sym_id: 0})
+      } else {
+        if b == 43 {
+          ok({kind: 9, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+        } else {
+          if b == 45 {
+            ok({kind: 10, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+          } else {
+            if b == 42 {
+              ok({kind: 11, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+            } else {
+              if b == 47 {
+                ok({kind: 12, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+              } else {
+                if b == 37 {
+                  ok({kind: 13, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                } else {
+                  if b == 40 {
+                    ok({kind: 21, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                  } else {
+                    if b == 41 {
+                      ok({kind: 22, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                    } else {
+                      if b == 123 {
+                        ok({kind: 28, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                      } else {
+                        if b == 125 {
+                          ok({kind: 29, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                        } else {
+                          if b == 59 {
+                            ok({kind: 30, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                          } else {
+                            if b == 58 {
+                              ok({kind: 31, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                            } else {
+                              if b == 61 {
+                                if limit - start >= 2 and src[start + 1] == 61 {
+                                  ok({kind: 14, start: start, end_pos: start + 2, num_val: 0, sym_id: 0})
+                                } else {
+                                  if limit - start >= 2 and src[start + 1] == 62 {
+                                    ok({kind: 20, start: start, end_pos: start + 2, num_val: 0, sym_id: 0})
+                                  } else {
+                                    ok({kind: 32, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                                  }
+                                }
+                              } else {
+                                if b == 33 {
+                                  if limit - start >= 2 and src[start + 1] == 61 {
+                                    ok({kind: 15, start: start, end_pos: start + 2, num_val: 0, sym_id: 0})
+                                  } else {
+                                    err(bad_char)
+                                  }
+                                } else {
+                                  if b == 60 {
+                                    if limit - start >= 2 and src[start + 1] == 61 {
+                                      ok({kind: 17, start: start, end_pos: start + 2, num_val: 0, sym_id: 0})
+                                    } else {
+                                      ok({kind: 16, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                                    }
+                                  } else {
+                                    if b == 62 {
+                                      if limit - start >= 2 and src[start + 1] == 61 {
+                                        ok({kind: 19, start: start, end_pos: start + 2, num_val: 0, sym_id: 0})
+                                      } else {
+                                        ok({kind: 18, start: start, end_pos: start + 1, num_val: 0, sym_id: 0})
+                                      }
+                                    } else {
+                                      err(bad_char)
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+@notrap
+fn scan_ident_symbol[n](src: [n]u8, limit: u32) -> r: u32 ! SelfCompileError
+  pre limit <= n
+  post limit == 0 => r is err(unexpected_token)
+{
+  if limit == 0 {
+    err(unexpected_token)
+  } else {
+    let tok: BlockTok = try next_block_token(src, 0, limit);
+    let tail: BlockTok = try next_block_token(src, tok.end_pos, limit);
+    if tok.kind != 1 or tail.kind != 0 {
+      err(unexpected_token)
+    } else {
+      ok(tok.sym_id)
+    }
+  }
+}
+@guaranteed
+fn write_instr_at[n](buf: [n]u8, pos: u32, ins: Instr6) -> r: [n]u8
+  pre pos + 6 <= n
+  post r[pos] == ins.b0
+{
+  let mut out: [n]u8 = buf;
+  out[pos] = ins.b0;
+  if ins.size_bytes >= 2 {
+    out[pos + 1] = ins.b1;
+  } else {
+  }
+  if ins.size_bytes >= 3 {
+    out[pos + 2] = ins.b2;
+  } else {
+  }
+  if ins.size_bytes >= 4 {
+    out[pos + 3] = ins.b3;
+  } else {
+  }
+  if ins.size_bytes >= 5 {
+    out[pos + 4] = ins.b4;
+  } else {
+  }
+  if ins.size_bytes >= 6 {
+    out[pos + 5] = ins.b5;
+  } else {
+  }
+  out
+}
+@guaranteed
+fn assemble_wasm_module[n](code_buf: [n]u8, code_len: u32, param_count: u8, let_count: u8, res_ty: u8) -> r: [n]u8
+  pre 64 <= n <= 4096 and 1 <= code_len <= n - 60 and param_count <= 4 and let_count <= 4 and res_ty <= 1
+  post r[4] == 0 and r[5] == 97 and r[6] == 115 and r[7] == 109
+{
+  let mut out: [n]u8 = code_buf;
+  let mut w: u32 = 4;
+  out[w] = 0;
+  out[w + 1] = 97;
+  out[w + 2] = 115;
+  out[w + 3] = 109;
+  out[w + 4] = 1;
+  out[w + 5] = 0;
+  out[w + 6] = 0;
+  out[w + 7] = 0;
+  w = w + 8;
+  # Section 1: Type section (func (param i32*param_count) (result i32))
+  out[w] = 1;
+  out[w + 1] = 5 + param_count;
+  out[w + 2] = 1;
+  out[w + 3] = 96;
+  out[w + 4] = param_count;
+  w = w + 5;
+  let mut pi: u32 = 0;
+  while pi < u32(param_count)
+    inv 0 <= pi <= u32(param_count)
+    inv w == 17 + pi
+    inv out[4] == 0 and out[5] == 97 and out[6] == 115 and out[7] == 109
+    measure u32(param_count) - pi
+  {
+    out[w] = 127;
+    w = w + 1;
+    pi = pi + 1;
+  }
+  out[w] = 1;
+  out[w + 1] = 127;
+  w = w + 2;
+  # Section 3: Function section
+  out[w] = 3;
+  out[w + 1] = 2;
+  out[w + 2] = 1;
+  out[w + 3] = 0;
+  w = w + 4;
+  # Section 7: Export section ("eval" -> func 0)
+  out[w] = 7;
+  out[w + 1] = 8;
+  out[w + 2] = 1;
+  out[w + 3] = 4;
+  out[w + 4] = 101;
+  out[w + 5] = 118;
+  out[w + 6] = 97;
+  out[w + 7] = 108;
+  out[w + 8] = 0;
+  out[w + 9] = 0;
+  w = w + 10;
+  # Section 10: Code section
+  let locals_hdr_len: u32 = if let_count == 0 { 1 } else { 3 };
+  let body_size: u32 = locals_hdr_len + code_len + 1;
+  let body_leb: Leb2 = encode_uleb_u16(body_size);
+  let sec_payload: u32 = 1 + u32(body_leb.size_bytes) + body_size;
+  let sec_leb: Leb2 = encode_uleb_u16(sec_payload);
+  out[w] = 10;
+  w = w + 1;
+  out[w] = sec_leb.b0;
+  w = w + 1;
+  if sec_leb.size_bytes == 2 {
+    out[w] = sec_leb.b1;
+    w = w + 1;
+  } else {
+  }
+  out[w] = 1;
+  w = w + 1;
+  out[w] = body_leb.b0;
+  w = w + 1;
+  if body_leb.size_bytes == 2 {
+    out[w] = body_leb.b1;
+    w = w + 1;
+  } else {
+  }
+  if let_count == 0 {
+    out[w] = 0;
+    w = w + 1;
+  } else {
+    out[w] = 1;
+    out[w + 1] = let_count;
+    out[w + 2] = 127;
+    w = w + 3;
+  }
+  let mut ci: u32 = 0;
+  let base_w: u32 = w;
+  while ci < code_len
+    inv 0 <= ci <= code_len
+    inv 38 <= base_w <= 46
+    inv w == base_w + ci
+    inv out[4] == 0 and out[5] == 97 and out[6] == 115 and out[7] == 109
+    measure code_len - ci
+  {
+    out[w] = code_buf[ci];
+    w = w + 1;
+    ci = ci + 1;
+  }
+  out[w] = 11;
+  w = w + 1;
+  let wasm_len: u32 = w - 4;
+  out[0] = u8(wasm_len % 256);
+  out[1] = u8(wasm_len / 256);
+  out[2] = res_ty;
+  out[3] = let_count;
+  out
+}
+@notrap
+fn compile_daj_block_to_wasm[n](src: [n]u8, src_len: u32, params: ParamSig4) -> r: [n]u8 ! SelfCompileError
+  pre 64 <= n <= 4096 and src_len <= n
+  post r is ok(wasm_out) => wasm_out[4] == 0 and wasm_out[5] == 97 and wasm_out[6] == 115 and wasm_out[7] == 109
+{
+  let max_code: u32 = len(src) - 60;
+  let mut code_buf: [n]u8 = src;
+  let mut code_pos: u32 = 0;
+  let mut pos: u32 = 0;
+  let mut st: SymTable8 = symtab_init(params);
+  let mut op_stack: OpStack8 = {sp: 0, k0: 0, k1: 0, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0, k7: 0};
+  let mut ty_stack: TyStack10 = {sp: 0, t0: 0, t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, t6: 0, t7: 0, t8: 0, t9: 0};
+  let mut if_stack: IfStack4 = {depth: 0, ph0: 0, ty0: 0, op0: 0, ts0: 0, ph1: 0, ty1: 0, op1: 0, ts1: 0, ph2: 0, ty2: 0, op2: 0, ts2: 0, ph3: 0, ty3: 0, op3: 0, ts3: 0};
+  let mut mode: u8 = 0;
+  let mut pending_let: bool = false;
+  let mut pending_sym: u32 = 0;
+  let mut pending_ty: u8 = 0;
+  let mut final_ty: u8 = 0;
+  let mut active: u32 = 1;
+  let mut steps: u32 = 0;
+  while steps < 512 and active == 1
+    inv steps <= 512
+    inv active <= 1
+    inv pos <= src_len
+    inv code_pos <= max_code
+    inv pending_ty <= 1
+    inv final_ty <= 1
+    measure 512 - steps + active
+  {
+    steps = steps + 1;
+    if mode == 0 {
+      let peek: BlockTok = try next_block_token(src, pos, src_len);
+      if peek.kind == 23 and if_stack.depth == 0 {
+        let name_tok: BlockTok = try next_block_token(src, peek.end_pos, src_len);
+        if name_tok.kind != 1 {
+          return err(unexpected_token);
+        } else {
+        }
+        let colon_tok: BlockTok = try next_block_token(src, name_tok.end_pos, src_len);
+        if colon_tok.kind != 31 {
+          return err(unexpected_token);
+        } else {
+        }
+        let ty_tok: BlockTok = try next_block_token(src, colon_tok.end_pos, src_len);
+        if ty_tok.kind != 26 and ty_tok.kind != 27 {
+          return err(unexpected_token);
+        } else {
+        }
+        let eq_tok: BlockTok = try next_block_token(src, ty_tok.end_pos, src_len);
+        if eq_tok.kind != 32 {
+          return err(unexpected_token);
+        } else {
+        }
+        pending_let = true;
+        pending_sym = name_tok.sym_id;
+        pending_ty = if ty_tok.kind == 27 { 1 } else { 0 };
+        pos = eq_tok.end_pos;
+        mode = 1;
+      } else {
+        mode = 1;
+      }
+    } else {
+      if mode == 1 {
+        let tok: BlockTok = try next_block_token(src, pos, src_len);
+        pos = tok.end_pos;
+        if tok.kind == 3 {
+          let ins: Instr6 = encode_i32_const_instr(tok.num_val);
+          if code_pos + u32(ins.size_bytes) > max_code {
+            return err(code_buffer_full);
+          } else {
+          }
+          code_buf = write_instr_at(code_buf, code_pos, ins);
+          code_pos = code_pos + u32(ins.size_bytes);
+          ty_stack = try tystack_push(ty_stack, 0);
+          mode = 2;
+        } else {
+          if tok.kind == 4 or tok.kind == 5 {
+            let bval: u32 = if tok.kind == 4 { 1 } else { 0 };
+            let ins: Instr6 = encode_i32_const_instr(bval);
+            if code_pos + u32(ins.size_bytes) > max_code {
+              return err(code_buffer_full);
+            } else {
+            }
+            code_buf = write_instr_at(code_buf, code_pos, ins);
+            code_pos = code_pos + u32(ins.size_bytes);
+            ty_stack = try tystack_push(ty_stack, 1);
+            mode = 2;
+          } else {
+            if tok.kind == 1 {
+              let hit: SymHit = try symtab_lookup(st, tok.sym_id);
+              let ins: Instr6 = two_byte_instr(32, hit.local_idx);
+              if code_pos + 2 > max_code {
+                return err(code_buffer_full);
+              } else {
+              }
+              code_buf = write_instr_at(code_buf, code_pos, ins);
+              code_pos = code_pos + 2;
+              ty_stack = try tystack_push(ty_stack, hit.ty);
+              mode = 2;
+            } else {
+              if tok.kind == 8 or tok.kind == 21 {
+                op_stack = try opstack_push(op_stack, tok.kind);
+              } else {
+                if tok.kind == 24 {
+                  if_stack = try ifstack_push(if_stack, op_stack.sp, ty_stack.sp);
+                } else {
+                  return err(unexpected_token);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        let base_op: u8 = if if_stack.depth == 0 {
+          0
+        } else {
+          let top_f: IfTop = try ifstack_top(if_stack);
+          top_f.base_op
+        };
+        let base_ty: u8 = if if_stack.depth == 0 {
+          0
+        } else {
+          let top_f2: IfTop = try ifstack_top(if_stack);
+          top_f2.base_ty
+        };
+        let tok: BlockTok = try next_block_token(src, pos, src_len);
+        let p: u8 = op_prec(tok.kind);
+        if p >= 1 and tok.kind != 8 {
+          let mut red_done: u32 = 0;
+          while op_stack.sp > base_op and red_done == 0
+            inv code_pos <= max_code
+            inv red_done <= 1
+            measure u32(op_stack.sp) + (1 - red_done)
+          {
+            let popped: OpPop = try opstack_pop(op_stack);
+            let top_k: u8 = popped.top;
+            let top_p: u8 = op_prec(top_k);
+            if top_k == 21 or top_p < p or top_p == p and p == 1 {
+              red_done = 1;
+            } else {
+              op_stack = popped.stack;
+              if top_k == 8 {
+                let tp1: TyPop1 = try tystack_pop1(ty_stack);
+                if tp1.ty != 1 {
+                  return err(type_mismatch);
+                } else {
+                }
+                if code_pos + 1 > max_code {
+                  return err(code_buffer_full);
+                } else {
+                }
+                code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(69));
+                code_pos = code_pos + 1;
+                ty_stack = try tystack_push(tp1.stack, 1);
+              } else {
+                let rhs_p: TyPop1 = try tystack_pop1(ty_stack);
+                let lhs_p: TyPop1 = try tystack_pop1(rhs_p.stack);
+                let emitted: OpEmit = try check_and_encode_binop(top_k, lhs_p.ty, rhs_p.ty);
+                if code_pos + 1 > max_code {
+                  return err(code_buffer_full);
+                } else {
+                }
+                code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(emitted.opcode));
+                code_pos = code_pos + 1;
+                ty_stack = try tystack_push(lhs_p.stack, emitted.out_ty);
+              }
+            }
+          }
+          pos = tok.end_pos;
+          op_stack = try opstack_push(op_stack, tok.kind);
+          mode = 1;
+        } else {
+          if tok.kind == 22 {
+            pos = tok.end_pos;
+            let mut found_lp: bool = false;
+            while op_stack.sp > base_op and not found_lp
+              inv code_pos <= max_code
+              measure u32(op_stack.sp)
+            {
+              let popped: OpPop = try opstack_pop(op_stack);
+              op_stack = popped.stack;
+              let top_k: u8 = popped.top;
+              if top_k == 21 {
+                found_lp = true;
+              } else {
+                if top_k == 8 {
+                  let tp1: TyPop1 = try tystack_pop1(ty_stack);
+                  if tp1.ty != 1 {
+                    return err(type_mismatch);
+                  } else {
+                  }
+                  if code_pos + 1 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(69));
+                  code_pos = code_pos + 1;
+                  ty_stack = try tystack_push(tp1.stack, 1);
+                } else {
+                  let rhs_p: TyPop1 = try tystack_pop1(ty_stack);
+                  let lhs_p: TyPop1 = try tystack_pop1(rhs_p.stack);
+                  let emitted: OpEmit = try check_and_encode_binop(top_k, lhs_p.ty, rhs_p.ty);
+                  if code_pos + 1 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(emitted.opcode));
+                  code_pos = code_pos + 1;
+                  ty_stack = try tystack_push(lhs_p.stack, emitted.out_ty);
+                }
+              }
+            }
+            if not found_lp {
+              return err(unmatched_paren);
+            } else {
+            }
+          } else {
+            # Terminator: flush all remaining operators above base_op
+            while op_stack.sp > base_op
+              inv code_pos <= max_code
+              measure u32(op_stack.sp)
+            {
+              let popped: OpPop = try opstack_pop(op_stack);
+              op_stack = popped.stack;
+              let top_k: u8 = popped.top;
+              if top_k == 21 {
+                return err(unmatched_paren);
+              } else {
+                if top_k == 8 {
+                  let tp1: TyPop1 = try tystack_pop1(ty_stack);
+                  if tp1.ty != 1 {
+                    return err(type_mismatch);
+                  } else {
+                  }
+                  if code_pos + 1 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(69));
+                  code_pos = code_pos + 1;
+                  ty_stack = try tystack_push(tp1.stack, 1);
+                } else {
+                  let rhs_p: TyPop1 = try tystack_pop1(ty_stack);
+                  let lhs_p: TyPop1 = try tystack_pop1(rhs_p.stack);
+                  let emitted: OpEmit = try check_and_encode_binop(top_k, lhs_p.ty, rhs_p.ty);
+                  if code_pos + 1 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(emitted.opcode));
+                  code_pos = code_pos + 1;
+                  ty_stack = try tystack_push(lhs_p.stack, emitted.out_ty);
+                }
+              }
+            }
+            let res_pop: TyPop1 = try tystack_pop1(ty_stack);
+            ty_stack = res_pop.stack;
+            if ty_stack.sp != base_ty {
+              return err(unexpected_token);
+            } else {
+            }
+            let expr_ty: u8 = res_pop.ty;
+            pos = tok.end_pos;
+            if tok.kind == 28 {
+              let top_f: IfTop = try ifstack_top(if_stack);
+              if top_f.phase != 0 {
+                return err(unexpected_token);
+              } else {
+              }
+              if expr_ty != 1 {
+                return err(type_mismatch);
+              } else {
+              }
+              if code_pos + 2 > max_code {
+                return err(code_buffer_full);
+              } else {
+              }
+              code_buf = write_instr_at(code_buf, code_pos, two_byte_instr(4, 127));
+              code_pos = code_pos + 2;
+              if_stack = try ifstack_update_top(if_stack, 1, 0);
+              mode = 1;
+            } else {
+              if tok.kind == 29 {
+                let top_f: IfTop = try ifstack_top(if_stack);
+                if top_f.phase == 1 {
+                  let else_tok: BlockTok = try next_block_token(src, pos, src_len);
+                  if else_tok.kind != 25 {
+                    return err(unexpected_token);
+                  } else {
+                  }
+                  let lb_tok: BlockTok = try next_block_token(src, else_tok.end_pos, src_len);
+                  if lb_tok.kind != 28 {
+                    return err(unexpected_token);
+                  } else {
+                  }
+                  if code_pos + 1 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(5));
+                  code_pos = code_pos + 1;
+                  pos = lb_tok.end_pos;
+                  if_stack = try ifstack_update_top(if_stack, 2, expr_ty);
+                  mode = 1;
+                } else {
+                  if top_f.phase == 2 {
+                    if expr_ty != top_f.then_ty {
+                      return err(type_mismatch);
+                    } else {
+                    }
+                    if code_pos + 1 > max_code {
+                      return err(code_buffer_full);
+                    } else {
+                    }
+                    code_buf = write_instr_at(code_buf, code_pos, single_opcode_instr(11));
+                    code_pos = code_pos + 1;
+                    if_stack = try ifstack_pop(if_stack);
+                    ty_stack = try tystack_push(ty_stack, expr_ty);
+                    mode = 2;
+                  } else {
+                    return err(unexpected_token);
+                  }
+                }
+              } else {
+                if tok.kind == 30 {
+                  if if_stack.depth != 0 or not pending_let {
+                    return err(unexpected_token);
+                  } else {
+                  }
+                  if expr_ty != pending_ty {
+                    return err(type_mismatch);
+                  } else {
+                  }
+                  let bound: SymBindOut = try symtab_bind_let(st, pending_sym, pending_ty);
+                  st = bound.table;
+                  if code_pos + 2 > max_code {
+                    return err(code_buffer_full);
+                  } else {
+                  }
+                  code_buf = write_instr_at(code_buf, code_pos, two_byte_instr(33, bound.local_idx));
+                  code_pos = code_pos + 2;
+                  pending_let = false;
+                  mode = 0;
+                } else {
+                  if tok.kind == 0 {
+                    if if_stack.depth != 0 or pending_let {
+                      return err(unexpected_token);
+                    } else {
+                    }
+                    final_ty = expr_ty;
+                    active = 0;
+                  } else {
+                    return err(unexpected_token);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if active != 0 or code_pos == 0 {
+    err(step_budget_exceeded)
+  } else {
+    ok(assemble_wasm_module(code_buf, code_pos, params.count, st.let_count, final_ty))
+  }
+}

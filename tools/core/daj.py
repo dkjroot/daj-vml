@@ -177,6 +177,13 @@ def main(argv=None):
     boot_cmd.add_argument("--param", action="append", default=[], help="parameter binding name:u32 or name:bool")
     boot_cmd.add_argument("--inputs", help="optional JSON object of inputs for differential execution")
     boot_cmd.add_argument("--out", type=Path, help="optional fresh output path for emitted .wasm")
+    tcb_cmd = sub.add_parser("tcb-check", help="run the whole-buffer DAJ-in-DAJ block compiler or verified Farkas certificate Wasm kernel")
+    tcb_cmd.add_argument("--block", help="multi-statement DAJ block source (let, if/else, expressions) to compile 100% in DAJ")
+    tcb_cmd.add_argument("--param", action="append", default=[], help="parameter binding name:u32 or name:bool")
+    tcb_cmd.add_argument("--inputs", help="optional JSON object of inputs for Stage1==Stage2==Reference verification")
+    tcb_cmd.add_argument("--certify", type=Path, help="DAJ function file to certify and verify through the DAJ Wasm Farkas kernel")
+    tcb_cmd.add_argument("--against", type=Path, help="optional standalone spec file for --certify")
+    tcb_cmd.add_argument("--types", type=Path, help="optional nominal types file for --certify")
     studio_cmd = sub.add_parser("studio", help="launch the local Designer-LLM Spec Studio & 2D Order Marker Workbench")
     studio_cmd.add_argument("--port", type=int, default=8765)
     trading_cmd = sub.add_parser("trading", help="launch the verified local DAJ paper-trading bot & browser Wasm desk")
@@ -383,6 +390,9 @@ def main(argv=None):
             return command(args)
         if args.command == "bootstrap":
             from bootstrap_host import command
+            return command(args)
+        if args.command == "tcb-check":
+            from self_hosted_tcb import command
             return command(args)
         if args.command == "studio":
             from studio import command

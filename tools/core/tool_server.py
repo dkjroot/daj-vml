@@ -301,7 +301,7 @@ TOOLS = [
     },
     {
         "name": "daj_certify",
-        "description": "Generate a .dajcert proof certificate and verify it with the 100% solver-free independent Farkas/refutation checker.",
+        "description": "Generate a .dajcert proof certificate and verify it with the 100% solver-free independent Farkas/refutation checker (optionally cross-checked via the compiled DAJ Wasm Farkas kernel).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -309,6 +309,7 @@ TOOLS = [
                 "against": {"type": "string", "description": "Optional approved standalone spec source."},
                 "types_source": {"type": "string", "default": "", "description": "Optional nominal type definitions."},
                 "certificate": {"type": "object", "description": "Optional existing .dajcert JSON object to solver-free check."},
+                "daj_wasm_kernel": {"type": "boolean", "default": False, "description": "Also verify Farkas linear witnesses in compiled DAJ WebAssembly and ISO C99."},
             },
             "required": ["source"],
         },
@@ -328,11 +329,12 @@ TOOLS = [
     },
     {
         "name": "daj_bootstrap",
-        "description": "Compile and optionally evaluate a DAJ expression through the Z3-verified self-hosted DAJ-in-DAJ Wasm compiler pipeline.",
+        "description": "Compile and optionally evaluate a DAJ expression or multi-statement let/if/else block through the Z3-verified self-hosted DAJ-in-DAJ Wasm compiler pipeline.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "expr": {"type": "string", "description": "DAJ expression source to compile via DAJ-in-DAJ."},
+                "expr": {"type": "string", "description": "DAJ expression or multi-statement let/if/else block source to compile via DAJ-in-DAJ."},
+                "block": {"type": "boolean", "default": False, "description": "Compile a whole multi-statement let/if/else block and Wasm module 100% inside verified DAJ."},
                 "params": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -377,7 +379,7 @@ class ToolServer:
             self._pure_cache[key] = load_pure_library(path)
         return self._pure_cache[key]
 
-    def _load_catalogue(self, raw_cat: str | None, raw_lib: str | None) -> Catalogue | None:
+    def _load_catalogue(self, raw_cat: str | None, raw_lib: str | None, *, timeout_ms: int = 10000) -> Catalogue | None:
         cat_path = self._check_manifest_path(raw_cat, self.default_catalogue, (".toml", ".daj"))
         if cat_path is None:
             return None
@@ -387,7 +389,7 @@ class ToolServer:
         lib_stamp = lib_path.stat().st_mtime_ns if lib_path else 0
         key = (cat_path, cat_stamp, lib_path, lib_stamp)
         if key not in self._cat_cache:
-            self._cat_cache[key] = Catalogue.load(cat_path, pure=pure)
+            self._cat_cache[key] = Catalogue.load(cat_path, pure=pure, timeout_ms=max(5000, timeout_ms))
         return self._cat_cache[key]
 
     def call_tool(self, name: str, args: dict) -> dict:
@@ -606,12 +608,20 @@ class ToolServer:
             body_src = str(args["source"])
             spec_src = str(args["against"]) if args.get("against") else None
             types_src = str(args.get("types_source", ""))
+            use_daj_kernel = bool(args.get("daj_wasm_kernel", False))
             try:
+                cert = args["certificate"] if args.get("certificate") is not None else generate_certificate(
+                    body_src, spec_source=spec_src, types_source=types_src
+                )
+                if use_daj_kernel:
+                    from self_hosted_tcb import verify_certificate_with_daj_kernel
+                    verdict = verify_certificate_with_daj_kernel(
+                        cert, body_src, spec_source=spec_src, types_source=types_src
+                    )
+                else:
+                    verdict = check_certificate(cert, body_src, spec_source=spec_src, types_source=types_src)
                 if args.get("certificate") is not None:
-                    return check_certificate(args["certificate"], body_src,
-                                             spec_source=spec_src, types_source=types_src)
-                cert = generate_certificate(body_src, spec_source=spec_src, types_source=types_src)
-                verdict = check_certificate(cert, body_src, spec_source=spec_src, types_source=types_src)
+                    return verdict
                 return {**verdict, "certificate": cert}
             except CertError as exc:
                 return {"status": "rejected", "code": exc.code, "message": exc.message}
@@ -633,12 +643,30 @@ class ToolServer:
             return proptest_function(fn, tmap, {}, count=int(args.get("count", 12)))
 
         if name == "daj_bootstrap":
-            from bootstrap_host import BootstrapCompileError, compile_expr_in_daj, verify_self_hosting_fixed_point
             params = []
             for item in args.get("params", []):
                 pname, pty = str(item).split(":", 1)
                 params.append((pname.strip(), pty.strip()))
             cases = list(args.get("cases", []))
+            if bool(args.get("block", False)):
+                from self_hosted_tcb import SelfCompileFailure, compile_block_in_daj, verify_block_fixed_point
+                try:
+                    if cases:
+                        return verify_block_fixed_point(str(args["expr"]), params, cases)
+                    art1 = compile_block_in_daj(str(args["expr"]), params, stage_mode="core")
+                    art2 = compile_block_in_daj(str(args["expr"]), params, stage_mode="wasm")
+                    return {
+                        "status": "compiled",
+                        "result_type": art2.result_type,
+                        "let_locals_count": art2.let_locals_count,
+                        "wasm_size_bytes": len(art2.wasm_bytes),
+                        "stage1_sha256": art1.wasm_sha256,
+                        "stage2_sha256": art2.wasm_sha256,
+                        "byte_identical": art1.wasm_bytes == art2.wasm_bytes,
+                    }
+                except SelfCompileFailure as exc:
+                    return {"status": "rejected", "code": exc.code, "message": exc.message}
+            from bootstrap_host import BootstrapCompileError, compile_expr_in_daj, verify_self_hosting_fixed_point
             try:
                 if cases:
                     return verify_self_hosting_fixed_point(str(args["expr"]), params, cases)
@@ -686,9 +714,9 @@ class ToolServer:
             cat_path = self._check_manifest_path(cat_arg, self.default_catalogue, (".toml", ".daj"))
             if cat_path is None:
                 raise ValueError("'replace' requires 'catalogue'")
-            base = self._load_catalogue(cat_arg, args.get("library"))
-            pure = self._load_pure(args.get("library"))
             try:
+                base = self._load_catalogue(cat_arg, args.get("library"), timeout_ms=timeout_ms)
+                pure = self._load_pure(args.get("library"))
                 updated = Catalogue.load(cat_path, override=(replace_name, source),
                                          timeout_ms=timeout_ms, pure=pure, previous=base)
                 rec = updated.records[replace_name]

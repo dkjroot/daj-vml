@@ -255,6 +255,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
             HERE / "unified_examples" / "patch_doc.daj",
             HERE / "trading" / "trading.toml",
             HERE / "bootstrap" / "bootstrap.toml",
+            HERE / "tcb_kernel" / "farkas_kernel.daj",
             EXAMPLES / "quotation" / "quotation.toml",
             EXAMPLES / "orders" / "orders.toml",
             EXAMPLES / "documents" / "documents.toml",
@@ -270,6 +271,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
         (HERE / "unified_examples" / "patch_doc.daj").resolve(),
         (HERE / "trading" / "trading.toml").resolve(),
         (HERE / "bootstrap" / "bootstrap.toml").resolve(),
+        (HERE / "tcb_kernel" / "farkas_kernel.daj").resolve(),
     }
 
     seen_core_hashes: set[str] = set()
@@ -279,7 +281,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
     for manifest_path in manifests:
         skip_pure = manifest_path.resolve() in no_pure_manifests or manifest_path.suffix == ".daj"
         use_pure = None if skip_pure else pure_lib
-        cat = Catalogue.load(manifest_path, pure=use_pure)
+        cat = Catalogue.load(manifest_path, pure=use_pure, timeout_ms=10000)
         srv = ToolServer(
             default_catalogue=manifest_path,
             default_library=None if skip_pure else (EXAMPLES / "library.toml"),
@@ -387,7 +389,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                     mut_canon = format_source(mutated_src)
                 except Diagnostic:
                     continue
-                verdict = srv.call_tool("daj_verify", {"replace": name, "source": mut_canon})
+                verdict = srv.call_tool("daj_verify", {"replace": name, "source": mut_canon, "timeout_ms": 10000})
                 if verdict.get("status") == "rejected" and "issue" in verdict:
                     mut_prov = {
                         "origin": f"compiler_verified_mutation:{name}:{mut_kind}",
@@ -407,7 +409,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                         **mut_prov,
                     })
 
-                    fixed_verdict = srv.call_tool("daj_verify", {"replace": name, "source": canon_impl})
+                    fixed_verdict = srv.call_tool("daj_verify", {"replace": name, "source": canon_impl, "timeout_ms": 10000})
                     if fixed_verdict.get("status") == "verified":
                         records.append({
                             "format": "daj.train.v2",

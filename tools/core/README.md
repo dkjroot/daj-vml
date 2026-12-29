@@ -2120,3 +2120,93 @@ Linux
 .venv/bin/python tools/core/daj.py one-wasm tools/core/unified_examples/patch_doc.daj apply_bonus --inputs tools/core/unified_examples/patch_doc.json
 .venv/bin/python tools/core/daj.py c-emit tools/core/unified_examples/patch_doc.daj --name apply_bonus --inputs tools/core/unified_examples/patch_doc.json
 ~~~
+
+## Run the verified paper-trading bot
+
+[risk_gate.daj](trading/risk_gate.daj) and
+[execution_ledger.daj](trading/execution_ledger.daj) (linked in
+[trading.toml](trading/trading.toml)) build a local paper-trading desk
+outside the shop examples. Orders have to pass price-band collars,
+daily drawdown halts and gross portfolio exposure limits to mint an
+`opaque type RiskTicket` that client code cannot forge (`E-OPAQUE`).
+[trading_storage.daj](trading/trading_storage.daj) maps the order ledger
+to SQLite with request idempotency and an audit trail,
+[broker_auth.toml](trading/broker_auth.toml) guards live broker dispatch
+behind a revocable `once` policy decision, and [trading_desk.py](trading_desk.py)
+serves the browser Wasm dashboard. In `accept_then_drop_reply` mode the
+simulated broker fills the order and drops the reply, leaving the row in
+durable `outcome_unknown` across restarts until you reconcile it with a
+read-only broker query.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py view --catalogue tools\core\trading\trading.toml
+.venv\Scripts\python.exe tools\core\daj.py persist tools\core\trading\trading_storage.daj --catalogue tools\core\trading\trading.toml
+.venv\Scripts\python.exe tools\core\daj.py trading --db trading_desk.sqlite --port 8770 --broker-mode accept_then_drop_reply
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py view --catalogue tools/core/trading/trading.toml
+.venv/bin/python tools/core/daj.py persist tools/core/trading/trading_storage.daj --catalogue tools/core/trading/trading.toml
+.venv/bin/python tools/core/daj.py trading --db trading_desk.sqlite --port 8770 --broker-mode accept_then_drop_reply
+~~~
+
+## Benchmark a local model and prepare a 24 GB QLoRA workspace
+
+[eval_harness.py](eval_harness.py) (`daj.py eval-bench`) connects a local
+OpenAI-compatible server on `127.0.0.1` (such as `llama-server` or Ollama,
+never a remote host) to [tool_server.py](tool_server.py), scoring held-out
+unified `.daj` tasks, paired full-text patches against `daj edit`
+structured AST edits, body-free interface views against full source and
+the three sorting repair trials. [qlora_runner.py](qlora_runner.py)
+(`daj.py train-lora`) checks local 24 GB GPU and offline package readiness,
+exports ChatML `sft_messages_{train,val}.jsonl` alongside a standalone
+4-bit NF4 QLoRA trainer script (`HF_HUB_OFFLINE=1` by default) and filters
+expert-iteration rollouts against contract gaming and Stage 0 AST-shingle
+leakage.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py train-lora --preflight
+.venv\Scripts\python.exe tools\core\daj.py train-lora --out qlora_workspace
+.venv\Scripts\python.exe tools\core\daj.py eval-bench --port 8011 --model local-chat --rounds 2
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py train-lora --preflight
+.venv/bin/python tools/core/daj.py train-lora --out qlora_workspace
+.venv/bin/python tools/core/daj.py eval-bench --port 8011 --model local-chat --rounds 2
+~~~
+
+## Whole-buffer DAJ-in-DAJ block compiler and verified Farkas TCB kernel
+
+[self_compiler.daj](tcb_kernel/self_compiler.daj) extends self-hosting
+from scalar expressions to multi-statement `let` blocks and nested
+`if / else` branches. Lexing, identifier symbol hashing, local symbol-table
+binding, iterative shunting-yard parsing, strict `u32`/`bool` typechecking
+and complete `\0asm\1\0\0\0` binary section assembly all run inside
+verified DAJ, with Stage-1 Core and Stage-2 Wasm producing byte-identical
+Wasmtime-validated `.wasm` modules and step kernels qualified through
+ISO C99. [farkas_kernel.daj](tcb_kernel/farkas_kernel.daj) checks
+`.dajcert` linear-inequality Farkas witnesses in compiled DAJ Wasm using
+exact overflow-checked `(pos_sum: u64, neg_sum: u64)` arithmetic.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py tcb-check --block "let y: u32 = if ok_flag { x * 2 + 5 } else { 0 }; y + 1" --param x:u32 --param ok_flag:bool --inputs "{\"x\": 12, \"ok_flag\": true}"
+.venv\Scripts\python.exe tools\core\daj.py tcb-check --certify tools\core\stdlib\clamp_u32.daj --against tools\core\stdlib\clamp_u32.spec.daj
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py tcb-check --block "let y: u32 = if ok_flag { x * 2 + 5 } else { 0 }; y + 1" --param x:u32 --param ok_flag:bool --inputs '{"x": 12, "ok_flag": true}'
+.venv/bin/python tools/core/daj.py tcb-check --certify tools/core/stdlib/clamp_u32.daj --against tools/core/stdlib/clamp_u32.spec.daj
+~~~
