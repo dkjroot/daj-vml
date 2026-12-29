@@ -28,10 +28,10 @@ class WorkerMachine(Machine):
         finally:
             self.protected = previous
 
-    def eval(self, e, env, logic=False):
+    def eval(self, e, env, logic=False, *, in_tail=False):
         if not self.protected and self.cancel.is_set():
             raise Cancelled()
-        return super().eval(e, env, logic)
+        return super().eval(e, env, logic, in_tail=in_tail)
 
 
 def work_bound(types, functions, root):

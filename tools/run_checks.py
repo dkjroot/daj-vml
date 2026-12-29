@@ -101,6 +101,14 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_m58_unified_platform"], TOOLS / "core"))
         checks.append(("unified @device combinators, workgroups, finite f32 and 128-bit SIMD",
                        [sys.executable, "-m", "unittest", "-q", "test_m59_unified_device"], TOOLS / "core"))
+        checks.append(("safe @host recursion, tail-call loops, stack bounds and inductive lemmas",
+                       [sys.executable, "-m", "unittest", "-q", "test_m60_safe_recursion"], TOOLS / "core"))
+        checks.append(("payload sum types, composed payload errors and error mapping",
+                       [sys.executable, "-m", "unittest", "-q", "test_m61_payload_adts_and_errors"], TOOLS / "core"))
+        checks.append(("fixed-capacity record arrays, dynamic buf, 16k+ arenas and symmaps",
+                       [sys.executable, "-m", "unittest", "-q", "test_m62_buffers_arenas_and_symmaps"], TOOLS / "core"))
+        checks.append(("multi-module use linking, ProofCache, @tier1 and DB-agnostic Layer 0 specs",
+                       [sys.executable, "-m", "unittest", "-q", "test_m63_modules_cache_and_layer0"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

@@ -2252,3 +2252,51 @@ Linux
 .venv/bin/python tools/core/daj.py view tools/core/examples/unified_all_planes.daj
 .venv/bin/python tools/core/daj.py c-emit tools/core/examples/unified_all_planes.daj --name merge_packet_sizes
 ~~~
+
+## Safe `@host` recursion, large buffers/arenas/symmaps, multi-module builds and Layer 0 specs
+
+Milestones 60–63 remove the remaining language obstacles to writing full
+compilers, verifiers and database clients directly in DAJ:
+
+- **Safe `@host` recursion ([test_m60_safe_recursion.py](test_m60_safe_recursion.py)):**
+  `@host` functions and ghost `lemma`s can recurse directly or mutually when
+  Z3 proves a `measure` decreases on every recursive call (inferred for simple
+  countdowns and `hi - lo` sub-ranges). Self-tail recursion compiles to a
+  constant-stack loop in VIR, Wasm and ISO C99; non-tail `@guaranteed` and
+  `@notrap` functions also prove their entry measure stays within `512` stack
+  frames (`E-STACK-BOUND`). `@shared` and `@device` code stays non-recursive.
+- **Composed payload ADTs and error mapping ([test_m61_payload_adts_and_errors.py](test_m61_payload_adts_and_errors.py)):**
+  payload sum types compose with `|` (`type ParseErr = LexErr | bad_tok(line: u32) valid true`),
+  work as `T ! ParseErr` checked outcomes, widen through `try`, bind payload
+  fields in `try ... else { bad_tok(ln) => ..., }`, and support grouped match
+  arms and `_` payload wildcards.
+- **Fixed-capacity record arrays `[K]T`, `buf`, `16,384+` `arena`s and `symmap` ([test_m62_buffers_arenas_and_symmaps.py](test_m62_buffers_arenas_and_symmaps.py)):**
+  records can hold `[K]Elem` fields up to `1,048,576` items, `buf Name[Cap] of Elem`
+  tracks dynamic `0..used` slices without header padding (plus rolling byte-slice
+  hashes), `arena Name[Cap] of Node as Id` scales to `16,384+` self-referential
+  AST nodes, and `symmap Name[Cap] (of Val)?` gives a verified open-addressed
+  `u64` hash table.
+- **Multi-module `use` linking, `ProofCache`, `@tier1` and DB-agnostic Layer 0 ([project_build.py](project_build.py), [layer0/](layer0/), [layer0_host.py](layer0_host.py)):**
+  `use <module>;` links multi-file `.daj` DAGs into a standalone `.wasm` binary
+  and/or UB-audited ISO C99 file via `daj build`, enforcing cross-module
+  `opaque type` boundaries and disk-cached modular verification (`--cache-dir`,
+  `--tier1`). External OS capabilities are specified only in verified,
+  database-agnostic `.spec.daj` files ([fs.spec.daj](layer0/fs.spec.daj),
+  [net.spec.daj](layer0/net.spec.daj), [solver.spec.daj](layer0/solver.spec.daj),
+  [cli.spec.daj](layer0/cli.spec.daj)), with [pure_daj_db_client.daj](layer0/pure_daj_db_client.daj)
+  implementing a checksummed KV write-ahead log and binary SQL wire-packet client
+  in pure verified DAJ on top.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py build tools\core\layer0\pure_daj_db_client.daj --entry wal_encode_single_frame --wasm-out wal_frame.wasm --c-out wal_frame.c --cache-dir .daj_cache
+.venv\Scripts\python.exe tools\core\daj.py view tools\core\layer0\fs.spec.daj
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py build tools/core/layer0/pure_daj_db_client.daj --entry wal_encode_single_frame --wasm-out wal_frame.wasm --c-out wal_frame.c --cache-dir .daj_cache
+.venv/bin/python tools/core/daj.py view tools/core/layer0/fs.spec.daj
+~~~

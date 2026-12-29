@@ -1223,10 +1223,34 @@ input validation can return a typed error, and an explicit check can stop a
 task before an invalid operation takes place. The interface exposes the
 remaining failure paths so a caller can account for them.
 
-### 8.2 Termination
+### 8.2 Termination and `@host` recursion
 
 Functions are **total by default**. Structural recursion and simple counting
-loops get their `measure` inferred; anything else needs one written.
+or sub-range (`hi - lo`) self-recursion get their `measure` inferred; anything
+else (including mutual recursion across a strongly connected call component)
+requires an explicit `measure <expr>` clause proved nonnegative and strictly
+decreasing at every recursive call.
+
+- **Plane restriction:** Recursion is permitted on `@host` only. `@shared` and
+  `@device` functions must remain non-recursive because WGSL shaders forbid
+  recursive call graphs.
+- **Constant-stack self-tail recursion:** A self-recursive `@host` function
+  whose recursive calls all sit in tail position lowers directly to a bounded
+  `O(1)`-stack loop in VIR, Wasm and ISO C99, so arbitrarily deep countdowns
+  and scanners consume one stack frame.
+- **Static stack-depth bounds:** Non-tail and mutually recursive `@host`
+  functions that claim `@guaranteed`, `@notrap` or an infallible signature must
+  prove in SMT that their entry `measure` is bounded within the static safe
+  call-stack budget (`<= 512` frames, `E-STACK-BOUND`). Inductive recursive
+  `lemma`s erase to zero runtime bytes and consume no runtime stack frames.
+- **`@tier1` safety-floor mode:** Marking a `@host` or `@shared` function
+  `@tier1` (or building with `--tier1`) still discharges 100% of Tier-1 safety
+  obligations—bounds, overflow, division by zero, domain validation rules,
+  capability frames, loop invariants, recursive termination and stack bounds—
+  while skipping functional `post` proofs and recording `"tier1_safety"` in the
+  catalogue and interface view. Callers of a `@tier1` function assume only its
+  return type's proved validation rule, never an unproved `post` clause.
+
 Only an [`@service`](#111-jobs-and-services) with `Sched` may stay
 open indefinitely. It must still establish progress through shutdown.
 Merely observing a schedule doesn't exempt a function from termination.
@@ -2119,9 +2143,20 @@ worst produce a wrong answer, not an escape.
 
 |Layer|Contents|Written in|
 |-|-|-|
-|0: Trusted core|Allocator, RC, scheduler, capability host and its models, I/O shims, GPU dispatch.|Memory-safe host language; interface and models specified in DAJ. The only place "dangerous" code exists.|
-|1: Verified standard library|Collections, text, maths, encodings, parsing combinators, linear-time regex, typed templates.|DAJ, fully verified. Kept small on purpose.|
-|2: Platform and application libraries|UI, stores, adapters, policies, domain logic ([platform.md](platform.md)).|DAJ, verified like any other code.|
+|0: Trusted core|Allocator, RC, scheduler, capability host and its `.spec.daj` models (`DirRead`, `DirWrite`, `NetStream`, `SolverOracle`, `CliEnv`), raw byte/stream I/O shims, GPU dispatch.|Memory-safe host language with zero `unsafe`, zero panics and zero shell; every external capability is defined by a verified `.spec.daj` contract and checked by adversarial conformance tests.|
+|1: Verified standard library|Collections (`buf`, `arena`, `symmap`), text, maths, encodings, parsing combinators, linear-time regex, typed templates.|DAJ, fully verified. Kept small on purpose.|
+|2: Platform and application libraries|UI, crash-safe WAL/KV and relational database engines, binary wire-protocol clients, adapters, policies, domain logic ([platform.md](platform.md)).|DAJ, verified like any other code.|
+
+Layer 0 stays **strictly minimal and database-agnostic**: no specific vendor
+database or C driver is hard-coded as a language primitive. Layer 0 exposes
+only unforgeable, grant-gated, handle-relative byte and frame capabilities
+([`fs.spec.daj`](../tools/core/layer0/fs.spec.daj),
+[`net.spec.daj`](../tools/core/layer0/net.spec.daj),
+[`solver.spec.daj`](../tools/core/layer0/solver.spec.daj) and
+[`cli.spec.daj`](../tools/core/layer0/cli.spec.daj)); storage engines,
+framed write-ahead logs and SQL wire-protocol clients are written directly in
+verified DAJ on top of those byte and stream capabilities (see
+[`pure_daj_db_client.daj`](../tools/core/layer0/pure_daj_db_client.daj)).
 
 Only the audited host modules in Layer 0 may use unsafe memory access
 where a primitive requires it. Their interfaces and assumptions are part

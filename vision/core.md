@@ -1293,3 +1293,40 @@ checks the induction step and the integer laws for regrouping. Under the
 binary32 assumptions in the [GPU notes](../tools/core/README.md#browser-webgpu)
 this gives an exact representable result for every permitted tree. The
 emitter's lane coverage, barriers and the drivers remain trusted.
+
+### Self-hosting foundations and minimal Layer 0 boundaries
+
+Milestones 60–63 close the remaining language and compiler gaps needed to write
+large multi-module toolchains, storage engines and wire clients directly in
+unified `.daj`:
+
+1. **Safe `@host` recursion:** Direct and mutual `@host` recursion is decomposed
+   into Tarjan strongly connected components. Each recursive function proves
+   termination via a nonnegative, strictly decreasing `measure` (inferred for
+   counting and `hi - lo` sub-ranges, explicit for general and mutual recursion).
+   Self-tail recursion lowers to an `O(1)`-stack loop in Core, VIR, Wasm and
+   ISO C99; non-tail `@guaranteed` / `@notrap` / infallible recursion proves a
+   static `<= 512`-frame stack bound (`E-STACK-BOUND`); inductive recursive
+   `lemma`s erase to zero runtime bytes.
+2. **First-class payload sum types and composed payload errors:** Payload ADTs
+   compose with `|` (`type Err = IoErr | syntax(line: LineNo) valid true`),
+   appear directly in `T ! PayloadErr` return signatures, widen automatically
+   under `try`, map payload binders in `try ... else { syntax(ln) => ..., }`,
+   support grouped variant patterns and `_` payload binders, and live inside
+   arrays, buffers and arenas across Core, Z3, VIR, Wasm and C99.
+3. **Fixed-capacity record arrays `[K]T`, `buf`, `16,384+` `arena`s and `symmap`:**
+   Records admit constant-capacity `[K]Elem` fields (`1 <= K <= 1,048,576`) with
+   sparse `O(1)` Z3 witness extraction. `buf Name[Cap] of Elem` provides
+   dynamic-length `0..used` value buffers without header padding; `arena` scales
+   to `1,048,576` nodes including forward-declared self-referential AST handles;
+   `symmap Name[Cap] (of ValType)?` provides verified open-addressed `u64`
+   hash tables.
+4. **Multi-module `use` linking, `ProofCache`, `@tier1` and DB-agnostic Layer 0:**
+   Top-level `use <mod>;` resolves multi-file DAGs into a single standalone
+   `.wasm` and/or UB-audited ISO C99 build (`daj build`), enforcing cross-module
+   `opaque type` encapsulation and rejecting import cycles (`E-IMPORT-CYCLE`).
+   `Catalogue` integrates disk-backed content-addressed proof caching and
+   `@tier1` safety-floor verification (proving all bounds, overflow, domain and
+   termination rules while preventing callers from assuming unproved `post`
+   clauses). All OS access goes strictly through verified, database-agnostic
+   Layer 0 `.spec.daj` contracts ([`tools/core/layer0/`](../tools/core/layer0/)).
