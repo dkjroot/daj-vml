@@ -3,7 +3,7 @@
 from collections import Counter
 from operator import eq, ge, gt, le, lt, ne
 
-from core_ir import RANGES, element, type_name, variants
+from core_ir import RANGES, array_dim, element, type_name, variants
 from domain_core import require
 from tree import Diagnostic
 
@@ -24,6 +24,8 @@ class Machine:
         self.types, self.functions = types, functions
         self.fuel = fuel
         self.state = self.entry = self.frame = self.model = None
+        self.lengths = {}
+        self.length = 0
 
     def valid(self, domain, raw):
         return self.eval(domain.rule, {"it": raw} if domain.base else raw, logic=True)
@@ -49,8 +51,10 @@ class Machine:
             else:
                 require(node, value.get("err") in variants(self.types, kind), "unknown checked error", "INPUT")
         elif kind.startswith("["):
-            require(node, type(value) is list and len(value) == self.length,
-                    f"{path} must have length {self.length}", "INPUT")
+            dim_name = array_dim(kind)
+            want_len = self.lengths.get(dim_name, self.length)
+            require(node, type(value) is list and len(value) == want_len,
+                    f"{path} must have length {want_len}", "INPUT")
             for i, item in enumerate(value):
                 self.admit(node, element(kind), item, f"{path}[{i}]")
         elif kind.startswith("?"):
@@ -71,14 +75,17 @@ class Machine:
     def enter(self, fn, inputs):
         require(fn, type(inputs) is dict and inputs.keys() == dict(fn.params).keys(),
                 f"expected exactly the arguments of {fn.name}", "INPUT")
-        if fn.size:
-            xs = next(inputs[k] for k, t in fn.params if t.startswith("["))
-            require(fn, type(xs) is list and len(xs) < 2**32, "expected a u32-length array", "INPUT")
-            self.length = len(xs)
+        self.lengths = {}
+        if fn.sizes:
+            for d_name in fn.sizes:
+                xs = next(inputs[k] for k, t in fn.params if t.startswith(f"[{d_name}]"))
+                require(fn, type(xs) is list and len(xs) < 2**32, "expected a u32-length array", "INPUT")
+                self.lengths[d_name] = len(xs)
+            self.length = self.lengths[fn.size]
         for key, kind in fn.params:
             self.admit(fn, kind, inputs[key], key)
-        if fn.size:
-            inputs = {**inputs, fn.size: self.length}
+        if fn.sizes:
+            inputs = {**inputs, **self.lengths}
         if fn.loan:
             key, kind = fn.loan
             self.model = self.types[type_name(kind)]
@@ -104,8 +111,8 @@ class Machine:
         self.state = {table: rows}
 
     def finish(self, fn, inputs, answer):
-        if fn.size:
-            inputs = {**inputs, fn.size: self.length}
+        if fn.sizes:
+            inputs = {**inputs, **self.lengths}
         self.admit(fn, fn.kind, answer, fn.result)
         if fn.loan:
             (table, _), = self.model.fields
@@ -119,14 +126,14 @@ class Machine:
                     f"result violates {fn.name}'s specification", "POSTCONDITION")
 
     def run(self, fn, inputs):
-        parent = self.model, self.entry, self.frame
+        parent = self.model, self.entry, self.frame, self.lengths, self.length
         self.enter(fn, inputs)
         if parent[2] is not None and not self.frame <= parent[2]:
             index, field = sorted(self.frame - parent[2])[0]
             (table, _), = self.model.fields
             raise Diagnostic("FRAME", fn.at, f"The caller's changes clause excludes {table}[{index}].{field}")
         try:
-            result = self.eval(fn.body, {**inputs, fn.size: self.length} if fn.size else inputs)
+            result = self.eval(fn.body, {**inputs, **self.lengths} if fn.sizes else inputs)
         except Propagate as error:
             result = {"err": error.args[0]}
         except Returned as done:
@@ -134,7 +141,7 @@ class Machine:
         if fn.atomic and "!" in fn.kind and "err" in result:
             self.state = self.entry
         self.finish(fn, inputs, result)
-        self.model, self.entry, self.frame = parent
+        self.model, self.entry, self.frame, self.lengths, self.length = parent
         return result
 
     def loop(self, loop, env):
@@ -196,9 +203,11 @@ class Machine:
         if op == "none":
             return None
         if op == "gen":
-            return [self.eval(args[0], {**env, value: i}) for i in range(self.length)]
+            gen_len = self.lengths.get(array_dim(e.kind), self.length)
+            return [self.eval(args[0], {**env, value: i}) for i in range(gen_len)]
         if op == "sum":
-            return sum(self.eval(args[0], {**env, value: i}, logic) for i in range(self.length))
+            sum_len = self.eval(args[1], env, logic) if len(args) == 2 else self.length
+            return sum(self.eval(args[0], {**env, value: i}, logic) for i in range(sum_len))
         if op in {"all", "any"}:
             lo, hi = read(args[0]), read(args[1])
             require(e, 0 <= lo < 2**32 and 0 <= hi < 2**32, "quantifier bound outside u32", "BOUNDS")

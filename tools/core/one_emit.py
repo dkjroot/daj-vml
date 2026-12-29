@@ -8,7 +8,7 @@ in-place slot reuse for locally owned aggregates and proof-discharged facts.
 
 import json
 
-from core_ir import Expr, RANGES, element, type_name, variants
+from core_ir import Expr, RANGES, array_dim, element, type_name, variants
 from domain_core import walk
 from tree import Diagnostic
 from vir import VirFunction, VirInstr, lower_function_to_vir, optimize_vir
@@ -98,12 +98,23 @@ def unsupported(node, detail):
     raise Diagnostic("UNSUPPORTED", node.at, f"One Core Wasm cannot lower {detail}")
 
 
+def _arena_wat(max_items: int) -> str:
+    if max_items <= MAX_ITEMS:
+        return ARENA
+    max_words = max(131072, max_items * 32)
+    max_pages = max(64, (max_words * 8 + 65535) // 65536)
+    return ARENA.replace("(memory (export \"memory\") 1 64)", f"(memory (export \"memory\") 1 {max_pages})").replace(
+        "(i64.const 131072)", f"(i64.const {max_words})"
+    )
+
+
 class Emitter:
-    def __init__(self, lib, name, *, keep_checks=False, optimize=False):
+    def __init__(self, lib, name, *, keep_checks=False, optimize=False, max_items=MAX_ITEMS):
         self.lib = lib
         self.name = name
         self.keep_checks = keep_checks
         self.optimize = optimize
+        self.max_items = max_items
         self.names = []
         self.labels = 0
         self.pre_lowered = True
@@ -138,7 +149,7 @@ class Emitter:
                 if fault.code != "UNSUPPORTED":
                     raise
                 boundary = ""
-        return f"(module\n{ARENA}\n{functions}\n{boundary})"
+        return f"(module\n{_arena_wat(self.max_items)}\n{functions}\n{boundary})"
 
     def browser_boundary(self):
         fn = self.lib.functions[self.name]
@@ -172,7 +183,9 @@ class Emitter:
         include(result)
         errors = {self.tags.index(tag): tag for tag in variants(self.lib.types, fn.kind)}
         data = dict(version=1, name=self.name, params=fn.params, result=result, types=types,
-                    errors=errors, capacity=MAX_ITEMS, snapshot=self.lib.snapshot)
+                    errors=errors, capacity=self.max_items, snapshot=self.lib.snapshot)
+        if fn.extra_sizes:
+            data["sizes"] = list(fn.sizes)
         raw = json.dumps(data, separators=(",", ":")).encode()
         escaped = "".join(f"\\{b:02x}" for b in raw)
         return "\n".join(validators) + f'\n(@custom "daj.one" "{escaped}")\n'
@@ -183,7 +196,7 @@ class Emitter:
         self.slots = {}
         self.ssa_locals = {}
         self.owned_ssas = set()
-        self.params = [k for k, _ in fn.params] + ([fn.size] if fn.size else [])
+        self.params = [k for k, _ in fn.params] + list(fn.sizes)
         env = {key: f"local.get $p{i}" for i, key in enumerate(self.params)}
         params = " ".join(f"(param $p{i} i64)" for i in range(len(self.params)))
         root = fn.name == self.name
@@ -191,8 +204,8 @@ class Emitter:
         if root:
             prolog = ["i32.const 0 global.set $error", "i32.const 0 global.set $trap",
                       f"i64.const {BUDGET} global.set $fuel", *prolog]
-            if fn.size:
-                prolog.append(f"{env[fn.size]} i64.const {MAX_ITEMS} i64.gt_u if i32.const 1 call $fail end")
+            for sz_name in fn.sizes:
+                prolog.append(f"{env[sz_name]} i64.const {self.max_items} i64.gt_u if i32.const 1 call $fail end")
             if fn.pre:
                 saved = self.count
                 try:
@@ -294,6 +307,10 @@ class Emitter:
         n_get = param_env.get(self.fn.size, "") if self.fn.size else ""
         loan_get = param_env.get(self.fn.loan[0], "") if self.fn.loan else ""
 
+        def dim_for_kind(k_str: str) -> str:
+            d = array_dim(k_str)
+            return param_env.get(d, n_get) if d else n_get
+
         def bind_dst(dst: str, val_expr: str):
             slot = self.ssa_slot(dst)
             code.append(f"{val_expr} local.set {slot}")
@@ -315,7 +332,7 @@ class Emitter:
                 self.slots[ins.imm] = slot
                 val_c = self.get_ssa(ins.args[0])
                 if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
-                    val_c = f"{val_c} {n_get} call $copy_words"
+                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call $copy_words"
                 code.append(f"{val_c} local.set {slot}")
             elif op == "slot_load":
                 bind_dst(ins.dst, f"local.get {self.slots[ins.imm]}")
@@ -323,16 +340,16 @@ class Emitter:
                 slot = self.slots[ins.imm]
                 val_c = self.get_ssa(ins.args[0])
                 if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
-                    val_c = f"{val_c} {n_get} call $copy_words"
+                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call $copy_words"
                 code.append(f"{val_c} local.set {slot}")
             elif op == "slot_array_store":
                 arr_slot = self.slots[ins.imm]
                 idx_c = self.get_ssa(ins.args[0])
                 val_c = self.get_ssa(ins.args[1])
-                code.append(f"local.get {arr_slot} {idx_c} {n_get} call $index_addr {val_c} i64.store")
+                code.append(f"local.get {arr_slot} {idx_c} {dim_for_kind(ins.kind)} call $index_addr {val_c} i64.store")
             elif op == "copy_array":
                 res_slot = self.ssa_slot(ins.dst)
-                code.append(f"{self.get_ssa(ins.args[0])} {n_get} call $copy_words local.set {res_slot}")
+                code.append(f"{self.get_ssa(ins.args[0])} {dim_for_kind(ins.kind)} call $copy_words local.set {res_slot}")
                 self.owned_ssas.add(ins.dst)
             elif op == "const_int":
                 if not -(2**63) <= int(ins.imm) < 2**64:
@@ -408,11 +425,12 @@ class Emitter:
             elif op in {"reuse_update_array", "copy_update_array"}:
                 src_ssa, idx_ssa, val_ssa = ins.args
                 slot = self.ssa_slot(ins.dst)
+                arr_dim_c = dim_for_kind(ins.kind)
                 if op == "reuse_update_array" and src_ssa in self.owned_ssas:
                     code.append(f"{self.get_ssa(src_ssa)} local.set {slot}")
                 else:
-                    code.append(f"{self.get_ssa(src_ssa)} {n_get} call $copy_words local.set {slot}")
-                code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {n_get} call $index_addr {self.get_ssa(val_ssa)} i64.store")
+                    code.append(f"{self.get_ssa(src_ssa)} {arr_dim_c} call $copy_words local.set {slot}")
+                code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {arr_dim_c} call $index_addr {self.get_ssa(val_ssa)} i64.store")
                 self.owned_ssas.add(ins.dst)
             elif op == "get_field":
                 rec_kind = dict(ins.region_meta)["record_kind"]
@@ -420,20 +438,24 @@ class Emitter:
                 f_idx = fields.index(ins.imm)
                 bind_dst(ins.dst, f"{address(self.get_ssa(ins.args[0]), f'i64.const {f_idx}')} i64.load")
             elif op == "len":
-                if not self.fn or not self.fn.size:
+                if not self.fn or not self.fn.sizes:
                     unsupported(ins, "unsized array length")
-                bind_dst(ins.dst, n_get)
+                d_meta = dict(ins.region_meta).get("dim", "")
+                bind_dst(ins.dst, param_env.get(d_meta, n_get))
             elif op == "zeros":
                 slot = self.ssa_slot(ins.dst)
+                cnt_c = self.get_ssa(ins.args[0])
                 code.append(
-                    f"{n_get} call $charge {n_get} call $alloc local.tee {slot} i32.wrap_i64 i32.const 0 "
-                    f"{n_get} i32.wrap_i64 i32.const 3 i32.shl memory.fill"
+                    f"{cnt_c} call $charge {cnt_c} call $alloc local.tee {slot} i32.wrap_i64 i32.const 0 "
+                    f"{cnt_c} i32.wrap_i64 i32.const 3 i32.shl memory.fill"
                 )
                 self.owned_ssas.add(ins.dst)
             elif op == "index":
-                if not self.fn or not self.fn.size:
+                if not self.fn or not self.fn.sizes:
                     unsupported(ins, "unsized array index")
-                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {n_get} call $index_addr i64.load")
+                d_meta = dict(ins.region_meta).get("dim", "")
+                arr_dim_c = param_env.get(d_meta, n_get)
+                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {arr_dim_c} call $index_addr i64.load")
             elif op == "cell_read":
                 addr = self._cell_addr(loan_get, self.get_ssa(ins.args[0]), ins.imm)
                 bind_dst(ins.dst, f"{addr} i64.load")
@@ -481,9 +503,16 @@ class Emitter:
                 c_c, y_c, n_c = (self.get_ssa(a) for a in ins.args)
                 bind_dst(ins.dst, f"{c_c} i32.wrap_i64 if (result i64) {y_c} else {n_c} end")
             elif op == "call":
+                callee = self.lib.functions[ins.imm]
                 actual = [self.get_ssa(a) for a in ins.args]
-                if self.lib.functions[ins.imm].size:
-                    actual.append(n_get)
+                if callee.sizes:
+                    meta_d = dict(ins.region_meta)
+                    callee_dim_map = {}
+                    for idx_p, (_, pk) in enumerate(callee.params):
+                        if pk.startswith("["):
+                            callee_dim_map[array_dim(pk)] = meta_d.get(f"arg_dim_{idx_p}", self.fn.size)
+                    for c_sz in callee.sizes:
+                        actual.append(param_env[callee_dim_map[c_sz]])
                 call_w = f"{' '.join(actual)} call $f{self.names.index(ins.imm)}".strip()
                 bind_dst(ins.dst, call_w)
             elif op == "chain_region":
@@ -549,11 +578,12 @@ class Emitter:
                 idx_slot = self.ssa_slot(ins.imm)
                 dst_slot = self.ssa_slot(ins.dst)
                 lid = self.label()
+                cnt_c = self.get_ssa(ins.args[0])
                 item_c = self.emit_vir_seq(ins.regions[0], param_env)
                 loc = address(f"local.get {dst_slot}", f"local.get {idx_slot}")
                 code.append(
-                    f"{n_get} call $alloc local.set {dst_slot} i64.const 0 local.set {idx_slot}\n"
-                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {n_get} i64.ge_u br_if $b{lid}\n"
+                    f"{cnt_c} call $alloc local.set {dst_slot} i64.const 0 local.set {idx_slot}\n"
+                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {cnt_c} i64.ge_u br_if $b{lid}\n"
                     f"i64.const 1 call $charge {loc}\n{item_c}\ni64.store\n"
                     f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
                 )
@@ -562,10 +592,11 @@ class Emitter:
                 idx_slot = self.ssa_slot(ins.imm)
                 acc_slot = self.ssa_slot(ins.dst)
                 lid = self.label()
+                cnt_c = self.get_ssa(ins.args[0])
                 item_c = self.emit_vir_seq(ins.regions[0], param_env)
                 code.append(
                     f"i64.const 0 local.set {acc_slot} i64.const 0 local.set {idx_slot}\n"
-                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {n_get} i64.ge_u br_if $b{lid}\n"
+                    f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {cnt_c} i64.ge_u br_if $b{lid}\n"
                     f"i64.const 1 call $charge local.get {acc_slot}\n{item_c}\ncall $add_u64 local.set {acc_slot}\n"
                     f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
                 )

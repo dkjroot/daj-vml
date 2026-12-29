@@ -148,6 +148,10 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
     tag, val, ch = node.tag, node.value, node.children
     if tag in ("number", "bool", "name"):
         return val
+    if tag == "bytes_lit":
+        return f'b"{val}"'
+    if tag == "template_lit":
+        return f'{val}"{ch[0].value}"'
     if tag == "none":
         return "none"
     if tag == "array":
@@ -365,10 +369,10 @@ class _Emitter:
     def emit_lemma(self, node: Node, indent: int = 0):
         parts = list(node.children)
         block = parts.pop()
-        size = next((p for p in parts if p.tag == "size"), None)
+        sizes = [p for p in parts if p.tag == "size"]
         params = [p for p in parts if p.tag == "param"]
         result = next((p for p in parts if p.tag == "result"), None)
-        size_s = f"[{size.value}]" if size else ""
+        size_s = f"[{', '.join(s.value for s in sizes)}]" if sizes else ""
         params_s = ", ".join(self.emit_named_type(p) for p in params)
         ret_s = f" -> {self.emit_named_type(result)}" if result else ""
         end_sig = result.at.line if result else (params[-1].at.line if params else node.at.line)
@@ -389,11 +393,11 @@ class _Emitter:
         for ann in annotations:
             arg = f"({ann.value})" if ann.value else ""
             self.add(indent, f"@{ann.tag}{arg}", ann.at.line)
-        size = next((p for p in parts if p.tag == "size"), None)
+        sizes = [p for p in parts if p.tag == "size"]
         params = [p for p in parts if p.tag == "param"]
         result = next(p for p in parts if p.tag == "result")
         kw = "kernel" if node.tag == "kernel" else "fn"
-        size_s = f"[{size.value}]" if size else ""
+        size_s = f"[{', '.join(s.value for s in sizes)}]" if sizes else ""
         params_s = ", ".join(self.emit_named_type(p) for p in params)
         sig = f"{kw} {node.value}{size_s}({params_s}) -> {self.emit_named_type(result)}"
         sig_start = params[0].at.line if (annotations and params) else node.at.line

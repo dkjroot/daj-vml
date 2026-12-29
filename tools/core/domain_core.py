@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, element, type_name, variants, walk
+from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, array_dim, element, type_name, variants, walk
 from tree import Diagnostic, walk as walk_ast
 
 LOGIC_ARRAY_CALLS = {"sorted", "contains", "count", "hits", "ordered", "same"}
@@ -18,13 +18,15 @@ def require(node, condition, message, code="TYPE"):
         raise Diagnostic(code, node.at, message)
 
 
-def check_kind(node, kind, types, *, result=False, size="", ctx=None):
+def check_kind(node, kind, types, *, result=False, size="", sizes=(), ctx=None):
     if ctx is not None:
-        from unified_frontend import ensure_field_types_in_kind
+        from unified_frontend import ensure_field_types_in_kind, ensure_template_types_in_kind
         ensure_field_types_in_kind(kind, types, ctx)
+        ensure_template_types_in_kind(kind, types, ctx)
+    allowed_sizes = set(sizes) | ({size} if size else set())
     base, sep, errors = kind.partition("!")
     if base.startswith("["):
-        require(node, size and base.startswith(f"[{size}]"), "array needs the declared size")
+        require(node, array_dim(base) in allowed_sizes, "array needs a declared size")
         base = element(base)
     while base.startswith("?"):
         base = base[1:]
@@ -103,7 +105,25 @@ class Checker:
         self.loan = None
         self.in_post = False
         self.size = ""
+        self.sizes = []
         self.root = None
+
+    def _expand_sized_type(self, site, kind: str):
+        """Expand transparent sized refinements (`Bytes[d]`, `Str[d]`, or user `refine R[d]`) into `[d]Elem`."""
+        base_part, sep, err_part = kind.partition("!")
+        if ("[" in base_part
+                and not base_part.startswith(("[", "?", "&", "Secret[", "Guarded[", "Decision[", "DurableDecision[", "Field["))):
+            r_base, _, r_dim = base_part.partition("[")
+            r_dim = r_dim.rstrip("]")
+            if r_base in {"Bytes", "Str"}:
+                from unified_frontend import ensure_builtin_slice_refine
+                ensure_builtin_slice_refine(r_base, self.ctx)
+            r_info = self.ctx.refines.get(r_base)
+            require(site, r_info is not None and r_info.sized_dim and r_dim in self.sizes,
+                    f"unknown or mismatched sized refine {kind}")
+            expanded_base = f"[{r_dim}]{r_info.underlying_base}"
+            return (f"{expanded_base}!{err_part}" if sep else expanded_base), r_info, r_dim
+        return kind, None, ""
 
     def _fresh_local(self, prefix: str, env: dict) -> str:
         while True:
@@ -167,35 +187,33 @@ class Checker:
         if not self.ghost_mode and has_ghost_items:
             self.ghost_vars = {sub.value for sub in walk_ast(fn) if sub.tag == "ghost_let"}
         synth_pre_nodes = []
+        synth_post_info = None
         for p in fn.children:
             if p.tag == "size":
-                self.size = p.value
+                if not self.size:
+                    self.size = p.value
+                self.sizes.append(p.value)
                 bind(env, p, p.value, "u32")
             elif p.tag == "param":
-                kind = p.children[0].value
-                if "[" in kind and not kind.startswith(("[", "?", "&", "Secret[", "Guarded[", "Decision[", "DurableDecision[", "Field[")):
-                    r_base, _, r_dim = kind.partition("[")
-                    r_dim = r_dim.rstrip("]")
-                    r_info = self.ctx.refines.get(r_base)
-                    require(p, r_info is not None and r_info.sized_dim and r_dim == self.size,
-                            f"unknown or mismatched sized refine {kind}")
-                    kind = f"[{self.size}]{r_info.underlying_base}"
+                kind, r_info, r_dim = self._expand_sized_type(p, p.children[0].value)
+                if r_info is not None:
                     from dataclasses import replace as _replace
-                    def _subst_refine(ast_n, _dim=r_info.sized_dim, _sz=self.size, _pname=p.value):
+                    def _subst_refine(ast_n, _dim=r_info.sized_dim, _sz=r_dim, _pname=p.value):
                         if ast_n.tag == "name":
                             if ast_n.value == _dim:
                                 return _replace(ast_n, value=_sz)
                             if ast_n.value == "it":
                                 return _replace(ast_n, value=_pname)
                         return _replace(ast_n, children=tuple(_subst_refine(c) for c in ast_n.children))
-                    synth_pre_nodes.append(_subst_refine(r_info.rule_ast))
+                    if not (r_info.rule_ast.tag == "bool" and r_info.rule_ast.value == "true"):
+                        synth_pre_nodes.append(_subst_refine(r_info.rule_ast))
                 if kind.startswith("&"):
                     model = self.types.get(type_name(kind))
                     require(p, not params and model and model.size,
                             "a single capability loan may appear as the first parameter", "CAPABILITY")
                     self.loan = p.value, kind
                 else:
-                    check_kind(p, kind, self.types, size=self.size, ctx=self.ctx)
+                    check_kind(p, kind, self.types, sizes=self.sizes, ctx=self.ctx)
                 bind(env, p, p.value, kind)
                 params.append((p.value, kind))
             elif p.tag == "result":
@@ -212,16 +230,44 @@ class Checker:
                     identity = self.types.get(self.params.get(key))
                     require(p, atomic and identity and identity.base == "u64",
                             "keyed @idempotent needs @atomic and a nominal u64 request parameter", "IDEMPOTENT")
-                result, self.output = p.value, p.children[0].value
-                check_kind(p, self.output, self.types, result=True, size=self.size, ctx=self.ctx)
-                if self.size:
-                    require(p, any(k.startswith("[") for _, k in params), "size needs an input array")
+                exp_out, ret_r_info, ret_r_dim = self._expand_sized_type(p, p.children[0].value)
+                result, self.output = p.value, exp_out
+                if ret_r_info is not None and not (ret_r_info.rule_ast.tag == "bool" and ret_r_info.rule_ast.value == "true"):
+                    synth_post_info = (ret_r_info, ret_r_dim)
+                check_kind(p, self.output, self.types, result=True, sizes=self.sizes, ctx=self.ctx)
+                if self.sizes:
+                    for sz_decl in self.sizes:
+                        require(p, any(k.startswith(f"[{sz_decl}]") for _, k in params),
+                                f"size '{sz_decl}' needs an input array [{sz_decl}]T")
                     require(p, not self.loan and key is None and not {"concurrent", "nonblocking"} & annotations.keys(),
                             "sized functions currently require plain value parameters", "ISOLATION")
                 if key == "":
                     require(p, not self.loan and len(params) == 1 and params[0][1] == self.output,
                             "plain @idempotent requires a pure T to T function", "IDEMPOTENT")
                 bind(env, p, result, None)
+                if synth_post_info is not None:
+                    from dataclasses import replace as _replace
+                    from tree import Node as _Node
+                    ret_ri, ret_rd = synth_post_info
+                    target_var = "retok" if "!" in self.output else result
+                    def _subst_post(ast_n, _dim=ret_ri.sized_dim, _sz=ret_rd, _rname=target_var):
+                        if ast_n.tag == "name":
+                            if ast_n.value == _dim:
+                                return _replace(ast_n, value=_sz)
+                            if ast_n.value == "it":
+                                return _replace(ast_n, value=_rname)
+                        return _replace(ast_n, children=tuple(_subst_post(c) for c in ast_n.children))
+                    sub_rule = _subst_post(ret_ri.rule_ast)
+                    if "!" in self.output:
+                        sub_rule = _Node(
+                            "binary", p.at, "=>",
+                            (_Node("is", p.at, "", (_Node("name", p.at, result),
+                                                    _Node("pattern", p.at, "ok", (_Node("name", p.at, target_var),)))),
+                             sub_rule),
+                        )
+                    self.in_post = True
+                    post.append(self.expr(sub_rule, {**env, result: self.output}, "bool", logic=True))
+                    self.in_post = False
             elif p.tag == "pre":
                 pre.append(self.expr(p.children[0], env, "bool", logic=True))
             elif p.tag == "changes":
@@ -263,7 +309,7 @@ class Checker:
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
         runtime_fn = Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
-                              body, changes, atomic, key, self.size)
+                              body, changes, atomic, key, self.size, tuple(self.sizes[1:]))
         if not self.ghost_mode and body is not None and has_ghost_items:
             p_chk = Checker(self.types, {**self.functions, **self.ctx.lemmas},
                             ctx=self.ctx, caller_module=self.caller_module, ghost_mode=True)
@@ -282,27 +328,37 @@ class Checker:
                 f"example must have the form {fn.value}(args) == expected", "EXAMPLE")
         call, expected = expr.children
         require(call, len(call.children) == len(params), f"wrong argument count in example for {fn.value}")
-        inferred_n = None
+        inferred_dims = {}
         saved_output = self.output
         try:
             self.output = output
             for arg, (_, kind) in zip(call.children, params):
                 if kind.startswith("["):
-                    require(arg, arg.tag == "array", "example array argument must be an array literal", "EXAMPLE")
-                    if inferred_n is not None:
-                        require(arg, len(arg.children) == inferred_n, "example arrays disagree on length")
-                    inferred_n = len(arg.children)
+                    dim_k = array_dim(kind)
                     elem = element(kind)
-                    for item in arg.children:
-                        self.expr(item, {}, elem, logic=False)
+                    if arg.tag == "bytes_lit" and elem == "u8":
+                        arr_len = len(arg.value.encode("utf-8"))
+                    else:
+                        require(arg, arg.tag == "array", "example array argument must be an array literal", "EXAMPLE")
+                        arr_len = len(arg.children)
+                        for item in arg.children:
+                            self.expr(item, {}, elem, logic=False)
+                    if dim_k in inferred_dims:
+                        require(arg, arr_len == inferred_dims[dim_k], "example arrays disagree on length")
+                    inferred_dims[dim_k] = arr_len
                 else:
                     self.expr(arg, {}, kind, logic=False)
             if output.startswith("["):
-                require(expected, expected.tag == "array" and len(expected.children) == inferred_n,
-                        "example expected array must match input length", "EXAMPLE")
+                out_dim = array_dim(output)
                 elem = element(output)
-                for item in expected.children:
-                    self.expr(item, {}, elem, logic=False)
+                if expected.tag == "bytes_lit" and elem == "u8":
+                    require(expected, len(expected.value.encode("utf-8")) == inferred_dims[out_dim],
+                            "example expected array must match input length", "EXAMPLE")
+                else:
+                    require(expected, expected.tag == "array" and len(expected.children) == inferred_dims[out_dim],
+                            "example expected array must match input length", "EXAMPLE")
+                    for item in expected.children:
+                        self.expr(item, {}, elem, logic=False)
             else:
                 self.expr(expected, {}, output, logic=False)
         finally:
@@ -559,8 +615,8 @@ class Checker:
                     continue
                 ann = None
                 if len(item.children) == 2:
-                    ann = item.children[0].value
-                    check_kind(item.children[0], ann, self.types, size=self.size, ctx=self.ctx)
+                    ann, _, _ = self._expand_sized_type(item.children[0], item.children[0].value)
+                    check_kind(item.children[0], ann, self.types, sizes=self.sizes, ctx=self.ctx)
                 value = self.expr(item.children[-1], local, ann)
                 require(item, "!" not in value.kind and value.kind not in {"unit", "never"},
                         "ghost binding needs a pure value")
@@ -583,8 +639,8 @@ class Checker:
                 require(item, not (var and operand), "use immutable bindings inside an operand")
                 ann = None
                 if len(item.children) == 2:
-                    ann = item.children[0].value
-                    check_kind(item.children[0], ann, self.types, size=self.size, ctx=self.ctx)
+                    ann, _, _ = self._expand_sized_type(item.children[0], item.children[0].value)
+                    check_kind(item.children[0], ann, self.types, sizes=self.sizes, ctx=self.ctx)
                 value = self.expr(item.children[-1], local, ann)
                 require(item, "!" not in value.kind,
                         "handle checked results immediately with try or match", "ERROR")
@@ -696,6 +752,111 @@ class Checker:
             return make("var", env[name], name)
         if tag == "bool":
             return make("bool", "bool", name)
+        if tag == "bytes_lit":
+            raw_b = name.encode("utf-8")
+            require(node, len(raw_b) == 1,
+                    'multi-byte b"..." literals belong in examples/tests; use single-byte b"x" for u8 constants')
+            return make("int", "u8", str(raw_b[0]))
+        if tag == "template_lit":
+            require(node, not logic, f'{name}"..." template builder is an executable expression, not a contract clause')
+            from templates import HtmlFragment, html_template, parse_rel_path, sql_template, url_template
+            from unified_frontend import TEMPLATE_PREFIX_TO_TYPE, TemplateDescriptor, ensure_template_types_in_kind
+
+            target_t = TEMPLATE_PREFIX_TO_TYPE[name]
+            ensure_template_types_in_kind(target_t, self.types, self.ctx)
+            raw_tpl = args[0].value
+            hole_nodes = args[1:]
+            hole_exprs = [read(hn) for hn in hole_nodes]
+            hole_names = tuple(hn.value for hn in hole_nodes)
+            hole_kinds = tuple(he.kind for he in hole_exprs)
+
+            def _is_scalar_or_bytes(k_str: str) -> bool:
+                if k_str in RANGES or k_str == "bool":
+                    return True
+                if k_str.startswith("[") and element(k_str) == "u8":
+                    return True
+                dom_k = self.types.get(k_str)
+                return bool(dom_k and dom_k.base in RANGES)
+
+            if name == "path":
+                require(node, not hole_nodes, 'path"..." literals must be statically validated relative paths', "E-PATH-INVALID")
+                parse_rel_path(raw_tpl)
+            elif name == "sql":
+                dummy = {}
+                for hn, hk in zip(hole_names, hole_kinds):
+                    if not _is_scalar_or_bytes(hk):
+                        raise Diagnostic("E-SQL-TYPE", node.at,
+                                         f"SQL parameter '{hn}' must be scalar int, bool, Bytes or Str, got {hk}")
+                    dummy[hn] = "s" if hk.startswith("[") else 1
+                sql_template(raw_tpl, dummy)
+            elif name == "html":
+                dummy = {}
+                for hn, hk in zip(hole_names, hole_kinds):
+                    if hk == "HtmlFragment":
+                        dummy[hn] = HtmlFragment("<span>ok</span>")
+                    elif _is_scalar_or_bytes(hk):
+                        dummy[hn] = "x"
+                    else:
+                        raise Diagnostic("E-HTML-CONTEXT", node.at,
+                                         f"HTML interpolation '{hn}' cannot render {hk}")
+                html_template(raw_tpl, dummy)
+            elif name == "url":
+                dummy = {}
+                for hn, hk in zip(hole_names, hole_kinds):
+                    if not _is_scalar_or_bytes(hk):
+                        raise Diagnostic("E-URL-SCHEME", node.at,
+                                         f"URL interpolation '{hn}' must be scalar int, bool, Bytes or Str, got {hk}")
+                    dummy[hn] = "x"
+                url_template(raw_tpl, dummy)
+
+            tid = len(self.ctx.templates) + 1
+            for existing_id, existing_d in self.ctx.templates.items():
+                if (existing_d.prefix == name and existing_d.raw_template == raw_tpl
+                        and existing_d.hole_names == hole_names and existing_d.hole_kinds == hole_kinds):
+                    tid = existing_id
+                    break
+            else:
+                self.ctx.templates[tid] = TemplateDescriptor(tid, name, target_t, raw_tpl, hole_names, hole_kinds)
+
+            def _widen_hole_to_u64(he: Expr) -> Expr:
+                if he.kind == "u64":
+                    return he
+                if he.kind in {"u8", "u32"}:
+                    return Expr("cast", "u64", he.at, args=(he,))
+                if he.kind == "bool":
+                    return Expr("if", "u64", he.at, args=(
+                        he,
+                        Expr("block", "u64", he.at, args=(Expr("int", "u64", he.at, "1"),)),
+                        Expr("block", "u64", he.at, args=(Expr("int", "u64", he.at, "0"),)),
+                    ))
+                if he.kind == "i32":
+                    return Expr("if", "u64", he.at, args=(
+                        Expr(">=", "bool", he.at, "", (he, Expr("int", "i32", he.at, "0"))),
+                        Expr("block", "u64", he.at, args=(Expr("cast", "u64", he.at, args=(he,)),)),
+                        Expr("block", "u64", he.at, args=(Expr("int", "u64", he.at, "0"),)),
+                    ))
+                dom_h = self.types.get(he.kind)
+                if dom_h and dom_h.base in {"u8", "u32", "u64"}:
+                    base_e = Expr("cast", dom_h.base, he.at, args=(he,))
+                    return base_e if dom_h.base == "u64" else Expr("cast", "u64", he.at, args=(base_e,))
+                if he.kind.startswith("["):
+                    return Expr("cast", "u64", he.at, args=(Expr("len", "u32", he.at, args=(he,)),))
+                if he.kind == "HtmlFragment":
+                    return Expr("cast", "u64", he.at, args=(Expr("get", "u32", he.at, "template_id", (he,)),))
+                return Expr("int", "u64", he.at, "0")
+
+            h0_e = _widen_hole_to_u64(hole_exprs[0]) if len(hole_exprs) >= 1 else Expr("int", "u64", node.at, "0")
+            h1_e = _widen_hole_to_u64(hole_exprs[1]) if len(hole_exprs) >= 2 else Expr("int", "u64", node.at, "0")
+            for he in hole_exprs[2:]:
+                z_term = Expr("*", "u64", he.at, "", (Expr("int", "u64", he.at, "0"), _widen_hole_to_u64(he)))
+                h1_e = Expr("+", "u64", he.at, "", (h1_e, z_term))
+            fields = [
+                Expr("field", "u32", node.at, "template_id", (Expr("int", "u32", node.at, str(tid)),)),
+                Expr("field", "u32", node.at, "hole_count", (Expr("int", "u32", node.at, str(len(hole_exprs))),)),
+                Expr("field", "u64", node.at, "h0", (h0_e,)),
+                Expr("field", "u64", node.at, "h1", (h1_e,)),
+            ]
+            return make("construct", target_t, target_t, fields)
         if integer_literal(node):
             value = int(name) if tag == "number" else -int(args[0].value)
             require(node, expected in RANGES, "an integer literal needs a primitive numeric context")
@@ -730,32 +891,33 @@ class Checker:
                 rest = [read(args[1], elem)]
             return make(name, "u32" if name in {"count", "hits"} else "bool", children=[base, *rest])
         if tag in {"all", "any"}:
-            require(node, logic or self.size, "executable quantifiers need a sized function")
+            require(node, logic or self.sizes, "executable quantifiers need a sized function")
             local = env.copy()
             bind(local, node, name, "u32")
             lo, hi = read(args[0], "u32"), read(args[1], "u32")
             test = self.expr(args[2], local, "bool", logic=logic)
             if not logic:
-                require(node, lo.op == "int" and lo.value == "0" and hi.op == "var" and hi.value == self.size,
-                        "executable all and any must cover the whole array")
+                require(node, lo.op == "int" and lo.value == "0" and hi.op == "var" and hi.value in self.sizes,
+                        "executable all and any must cover a declared array size")
                 require(node, all(v.op in LANE_OPS for v in walk(test)), "use a pure lane predicate")
             return make(tag, "bool", name, [lo, hi, test])
         if tag == "sum":
             length, mapper = args
-            require(node, self.size and length.tag == "name" and length.value == self.size
+            require(node, self.sizes and length.tag == "name" and length.value in self.sizes
                     and mapper.tag == "lambda" and len(mapper.children) == 2,
-                    "sum needs the declared array length and a single index")
+                    "sum needs a declared array length and a single index")
             key, expr = mapper.children
             local = env.copy()
             bind(local, key, key.value, "u32")
             item = self.expr(expr, local, "u32", logic=logic)
             require(node, all(v.op in LANE_OPS for v in walk(item)), "sum needs a pure u32 expression")
-            return make("sum", "u64", key.value, [item])
+            sum_children = [item] if length.value == self.size else [item, Expr("var", "u32", length.at, length.value)]
+            return make("sum", "u64", key.value, sum_children)
         if tag == "gen":
             require(node, not expected or "!" not in expected,
                     "gen builds an array. Wrap the entire array in ok(...) for a checked return")
             length, mapper = args
-            require(node, not logic and self.size and length.tag == "name" and length.value == self.size
+            require(node, not logic and self.sizes and length.tag == "name" and length.value in self.sizes
                     and mapper.tag == "lambda" and len(mapper.children) == 2, "use gen[n](\\i -> expression)")
             key, expr = mapper.children
             local = env.copy()
@@ -764,7 +926,14 @@ class Checker:
             require(node, "!" not in item.kind and not item.kind.startswith("["),
                     "handle each result with try or match before storage. Only the outer array takes ok")
             require(node, all(v.op != "gen" for v in walk(item)), "nested generation is unsupported")
-            return make("gen", f"[{self.size}]{item.kind}", key.value, [item])
+            return make("gen", f"[{length.value}]{item.kind}", key.value, [item])
+        if tag == "call" and name == "zeros" and name not in env and name not in self.functions:
+            require(node, not logic and len(args) == 1 and args[0].tag == "name" and args[0].value in self.sizes,
+                    "zeros(n) takes a declared array size")
+            dim_s = args[0].value
+            require(node, expected and expected.startswith(f"[{dim_s}]") and element(expected) in RANGES,
+                    f"zeros({dim_s}) requires an explicit [{dim_s}]Int target type")
+            return make("zeros", expected, children=[read(args[0], "u32")])
         if tag == "none":
             require(node, not logic and expected and expected.startswith("?") and "!" not in expected,
                     "none needs an option context")
@@ -772,7 +941,7 @@ class Checker:
         if tag == "call" and name == "some":
             require(node, not logic and len(args) == 1, "some takes one value")
             item = read(args[0], expected[1:] if expected and expected.startswith("?") else None)
-            check_kind(node, "?" + item.kind, self.types, size=self.size)
+            check_kind(node, "?" + item.kind, self.types, sizes=self.sizes, ctx=self.ctx)
             return make("some", "?" + item.kind, children=[item])
         if tag == "get" and args[0].tag == "index" and self.loan:
             cell = self.cell(node, env)
@@ -1030,15 +1199,27 @@ class Checker:
                                  f"lemma '{name}' is erased at compile time and cannot be called in runtime code")
             fn = self.functions.get(name)
             require(node, fn is not None, f"unknown component {name}", "LINK")
-            require(node, not fn.size or self.size, "sized helpers must share the caller's size")
+            require(node, not fn.sizes or self.sizes, "sized helpers must share caller array sizes")
             require(node, not fn.atomic, "a transaction entry point cannot be called as a helper", "ATOMIC")
             require(node, len(args) == len(fn.params), f"wrong argument count for {name}")
             self.calls.add(name)
+            dim_map = {}
             actual = []
             for arg, (_, kind) in zip(args, fn.params):
                 if kind.startswith("["):
-                    kind = f"[{self.size}]{element(kind)}"
-                if kind.startswith("&"):
+                    f_dim = array_dim(kind)
+                    if f_dim in dim_map:
+                        want_k = f"[{dim_map[f_dim]}]{element(kind)}"
+                        value = read(arg, want_k)
+                    else:
+                        value = read(arg)
+                        require(arg, value.kind.startswith("[") and element(value.kind) == element(kind),
+                                f"expected array of {element(kind)}, got {value.kind}")
+                        c_dim = array_dim(value.kind)
+                        require(arg, c_dim in self.sizes, f"array size {c_dim} not declared on caller")
+                        dim_map[f_dim] = c_dim
+                    actual.append(value)
+                elif kind.startswith("&"):
                     mode = "&read" if kind.startswith("&read ") else "&"
                     require(arg, self.loan and type_name(self.loan[1]) == type_name(kind)
                             and (mode == "&read" or self.loan[1] == kind)
@@ -1055,6 +1236,11 @@ class Checker:
                                         (part.op == "cell" or part.kind.startswith("&read ")),
                                         "overlapping loan. Compute the argument before the call.", "CAPABILITY")
                     actual.append(value)
-            result = f"[{self.size}]{element(fn.kind)}" if fn.kind.startswith("[") else fn.kind
+            ret_base, ret_sep, ret_err = fn.kind.partition("!")
+            if ret_base.startswith("["):
+                mapped_base = f"[{dim_map[array_dim(ret_base)]}]{element(ret_base)}"
+                result = f"{mapped_base}!{ret_err}" if ret_sep else mapped_base
+            else:
+                result = fn.kind
             return make("call", result, name, actual)
         raise Diagnostic("UNSUPPORTED", node.at, f"outside domain Core: {tag} {name}")

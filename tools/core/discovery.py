@@ -22,6 +22,8 @@ def revision(node):
     # Keep existing store pins stable for functions predating sized arrays.
     if isinstance(node, Function) and not node.size:
         del data["size"]
+    if isinstance(node, Function) and not node.extra_sizes:
+        del data["extra_sizes"]
     return digest(data)
 
 

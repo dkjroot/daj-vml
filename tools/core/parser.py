@@ -248,8 +248,8 @@ class Parser:
         name = self.name()
         parts = []
         if self.accept("["):
-            parts.append(Node("size", self.token.at, self.name()))
-            self.need("]")
+            for sz_at, sz_name in self.comma_list("]", lambda: (self.token.at, self.name())):
+                parts.append(Node("size", sz_at, sz_name))
         self.need("(")
         parts.extend(self.comma_list(")", lambda: self.named_type("param")))
         if self.accept("->"):
@@ -393,8 +393,12 @@ class Parser:
             self.need("fn")
         name = self.name()
         if self.accept("["):
-            parts.append(Node("size", self.token.at, self.name()))
-            self.need("]")
+            if self.domain:
+                for sz_at, sz_name in self.comma_list("]", lambda: (self.token.at, self.name())):
+                    parts.append(Node("size", sz_at, sz_name))
+            else:
+                parts.append(Node("size", self.token.at, self.name()))
+                self.need("]")
         self.need("(")
         parts.extend(self.comma_list(")", lambda: self.named_type("param")))
         self.need("->")
@@ -762,6 +766,21 @@ class Parser:
             value = Node(name, start.at, "", (size, self.expr()))
             self.need(")")
             return value
+        if (self.domain and name in {"sql", "html", "url", "path", "b"}
+                and self.text.startswith('"') and len(self.text) >= 2
+                and self.token.at.line == start.at.line
+                and self.token.at.column == start.at.column + len(name)):
+            tok = self.take()
+            raw_lit = tok.text[1:-1]
+            if name == "b":
+                return Node("bytes_lit", start.at, raw_lit)
+            from templates import _split_template
+            if name in {"sql", "html", "url"}:
+                _, holes = _split_template(raw_lit)
+                hole_nodes = tuple(Node("name", tok.at, h) for h in holes)
+            else:
+                hole_nodes = ()
+            return Node("template_lit", start.at, name, (Node("string", tok.at, raw_lit), *hole_nodes))
         if self.accept("("):
             return Node("call", start.at, name, self.comma_list(")", self.expr))
         return Node("name", start.at, name)

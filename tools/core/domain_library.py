@@ -336,7 +336,7 @@ class Catalogue:
                     if (expr.op in {"var", "let", "mut", "ok", "when_ok", "when_some", "all", "any", "gen", "sum"}
                             and expr.value in checker.calls):
                         raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
-            if checker.calls.intersection({*dict(fn.params), fn.result, fn.size}):
+            if checker.calls.intersection({*dict(fn.params), fn.result, *fn.sizes}):
                 raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
             validate(fn, self.types, {k: headers[k] for k in checker.calls})
             if proof_fn is not fn:
@@ -635,6 +635,16 @@ class Catalogue:
         if fn.loan:
             return dict(result=result, state={fn.loan[0]: machine.state})
         return result
+
+    def render_template(self, name: str, inputs: dict, *, wasm: bool = False):
+        """Execute a verified `.daj` template-building function and materialize its `SqlQuery`/`HtmlFragment`/`SafeUrl`/`RelPath`."""
+        from unified_frontend import render_template_value
+        if wasm:
+            from one_wasm import Image
+            raw = Image(self, name).run(inputs)
+        else:
+            raw = self.run(name, inputs)
+        return render_template_value(self.ctx, raw, inputs)
 
     def find(self, spec):
         if self.pure or any(row.get("replacement") for row in self.records.values()):

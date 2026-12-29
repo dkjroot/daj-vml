@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import z3
 
-from core_ir import RANGES, element, type_name, variants, walk
+from core_ir import RANGES, array_dim, element, type_name, variants, walk
 from domain_run import Machine
 from impl_logic import membership_facts, occurrences, ordered
 from spec_logic import Budget, Inconclusive, OPS, Option, bounded as fit, concrete, division, fixed
@@ -27,6 +27,7 @@ def leaves(value, convert):
 @dataclass(frozen=True)
 class Vector:
     columns: object
+    dim: str = ""
 
     def at(self, i):
         return leaves(self.columns, lambda column: column[i])
@@ -38,14 +39,14 @@ class Vector:
             if isinstance(column, Option):
                 return Option(put(column.present, item.present), put(column.payload, item.payload))
             return z3.Store(column, i, item)
-        return Vector(put(self.columns, value))
+        return Vector(put(self.columns, value), self.dim)
 
 
 def choose(cond, yes, no):
     if yes is no:
         return yes
     if isinstance(yes, Vector):
-        return Vector(choose(cond, yes.columns, no.columns))
+        return Vector(choose(cond, yes.columns, no.columns), yes.dim or no.dim)
     if isinstance(yes, Option):
         return Option(z3.If(cond, yes.present, no.present), choose(cond, yes.payload, no.payload))
     if isinstance(yes, list):
@@ -88,6 +89,15 @@ class Proof:
         self.assuming = False
         self.membership = False
         self.returns = []
+        self.dims = {}
+
+    def _dim_z3(self, dim_name=""):
+        if dim_name and dim_name in self.dims:
+            return self.dims[dim_name]
+        return self.n
+
+    def _vec_len(self, vec: Vector):
+        return self._dim_z3(vec.dim)
 
     def symbol(self, sort):
         # A helper may return a different permitted value on every lane.
@@ -96,11 +106,13 @@ class Proof:
         return z3.FreshConst(sort)
 
     def scope(self, fn, env):
-        return {**env, fn.size: self.n} if fn.size else env
+        if not fn.sizes:
+            return env
+        return {**env, **{d: self.dims[d] for d in fn.sizes if d in self.dims}}
 
     def decode(self, model, value):
         if isinstance(value, Vector):
-            length = self.decode(model, self.n)
+            length = self.decode(model, self._vec_len(value))
             if length > 128:
                 raise Inconclusive("symbolic array too large to replay")
             return [self.decode(model, value.at(i)) for i in range(length)]
@@ -130,19 +142,22 @@ class Proof:
             # Some solvers cannot produce a model containing a lambda as
             # an array argument. Search exact tiny cases for a witness only.
             # Failure to find one leaves the original obligation open.
+            dim_vars = tuple(self.dims.values()) if self.dims else (self.n,)
             for n in (0, 1):
-                small = z3.simplify(z3.substitute(bad, (self.n, z3.IntVal(n))))
-                model = self.budget.query(self.n == n, small)
+                subs = [(dv, z3.IntVal(n)) for dv in dim_vars]
+                small = z3.simplify(z3.substitute(bad, *subs))
+                model = self.budget.query(*(dv == n for dv in dim_vars), small)
                 if model is not None:
                     break
             else:
                 raise original
         if model is not None:
-            if hasattr(self, "n") and self.decode(model, self.n) > 6:
+            dim_vars = tuple(self.dims.values()) if self.dims else ((self.n,) if hasattr(self, "n") else ())
+            if dim_vars and any(self.decode(model, dv) > 6 for dv in dim_vars):
                 # A smaller witness can be replayed directly. Never weaken
                 # the original unbounded proof obligation.
                 try:
-                    short = Budget(min(300, self.budget.remaining())).query(bad, self.n <= 6)
+                    short = Budget(min(300, self.budget.remaining())).query(bad, *(dv <= 6 for dv in dim_vars))
                     if short is not None:
                         model = short
                 except Inconclusive:
@@ -159,7 +174,7 @@ class Proof:
         env = {"it": value} if domain.base else value
         return self.expr(domain.rule, env, guard, True)
 
-    def fresh(self, kind):
+    def fresh(self, kind, *, dim_override=None):
         if kind.startswith("&"):
             model = self.types[type_name(kind)]
             (table, row), = model.fields
@@ -171,19 +186,22 @@ class Proof:
             number = self.symbol(z3.IntSort())
             return number, fit(number, kind)
         if "!" in kind:
-            payload, domain = self.fresh(kind.split("!")[0])
+            payload, domain = self.fresh(kind.split("!")[0], dim_override=dim_override)
             tag = self.symbol(z3.IntSort())
             allowed = [tag == self.tags[k] for k in variants(self.types, kind)]
             # Every type was checked inhabited. An unobservable error payload
             # can always be chosen valid.
             return Result(tag, payload), z3.And(domain, z3.Or(tag == 0, *allowed))
         if kind.startswith("["):
+            d_name = array_dim(kind)
+            bound_z3 = dim_override[d_name] if (dim_override and d_name in dim_override) else self._dim_z3(d_name)
+            vec_tag = dim_override.get(f"__name_{d_name}", d_name) if dim_override else d_name
             i = z3.FreshInt()
             self.lanes += (i,)
             value, domain = self.fresh(element(kind))
             self.lanes = self.lanes[:-1]
-            return (Vector(leaves(value, lambda x: z3.Lambda(i, x))),
-                    z3.ForAll(i, z3.Implies(z3.And(i >= 0, i < self.n), domain)))
+            return (Vector(leaves(value, lambda x: z3.Lambda(i, x)), vec_tag),
+                    z3.ForAll(i, z3.Implies(z3.And(i >= 0, i < bound_z3), domain)))
         if kind.startswith("?"):
             value, domain = self.fresh(kind[1:])
             return Option(self.symbol(z3.BoolSort()), value), domain
@@ -279,9 +297,11 @@ class Proof:
     def start(self, fn):
         self.fn = fn
         self.membership = uses_contains(fn) or any(uses_contains(g) for g in self.imports.values())
-        if fn.size:
-            self.n = z3.FreshInt()
-            self.path = fit(self.n, "u32")
+        if fn.sizes:
+            self.dims = {d: z3.FreshInt() for d in fn.sizes}
+            self.n = self.dims[fn.size]
+            for dv in self.dims.values():
+                self.path = z3.And(self.path, fit(dv, "u32"))
         for key, kind in fn.params:
             v, domain = self.fresh(kind)
             self.inputs[key] = v
@@ -293,17 +313,17 @@ class Proof:
         env = self.scope(fn, self.inputs)
         self.path = z3.And(self.path, self.clauses(fn.pre, env, True, assuming=True))
         model = None
-        if self.membership and fn.size and self.budget.remaining() > 600:
+        if self.membership and fn.sizes and self.budget.remaining() > 600:
             try:
-                model = Budget(400).query(self.path, self.n <= 1)
+                model = Budget(400).query(self.path, *(dv <= 1 for dv in self.dims.values()))
             except Inconclusive:
                 pass
         if model is None:
             model = self.budget.query(self.path)
         if model is None:
             raise Diagnostic("VACUOUS", fn.at, "no admitted inputs")
-        if fn.size and self.decode(model, self.n) > 128:
-            model = self.budget.query(self.path, self.n <= 128)
+        if fn.sizes and any(self.decode(model, dv) > 128 for dv in self.dims.values()):
+            model = self.budget.query(self.path, *(dv <= 128 for dv in self.dims.values()))
             if model is None:
                 raise Inconclusive("no small replayable input")
         self.sample = self.decode(model, self.inputs)
@@ -350,26 +370,45 @@ class Proof:
     def call(self, site, fn, arguments, guard):
         if uses_contains(fn):
             self.membership = True
+        callee_dims = {}
+        callee_dim_names = {}
+        for (_, p_kind), arg_v in zip(fn.params, arguments, strict=True):
+            if p_kind.startswith("[") and isinstance(arg_v, Vector):
+                f_d = array_dim(p_kind)
+                callee_dims[f_d] = self._vec_len(arg_v)
+                callee_dim_names[f"__name_{f_d}"] = arg_v.dim
         env = {name: a for (name, _), a in zip(fn.params, arguments, strict=True)}
-        env = self.scope(fn, env)
+        saved_dims = self.dims
+        saved_n = getattr(self, "n", None)
+        if callee_dims:
+            self.dims = {**self.dims, **callee_dims}
+            self.n = callee_dims[fn.size]
+            env.update(callee_dims)
+        else:
+            env = self.scope(fn, env)
         outer, before = self.entry, self.state
         self.entry = before
-        pre = self.clauses(fn.pre, env, guard, assuming=False)
-        self.prove(site, guard, pre, "CALL_PRE", f"establish the preconditions of {fn.name}")
-        targets = self.targets(fn, env, guard)
-        for i, field in targets:
-            self.prove(site, guard, self.allows(self.frame, i, field), "FRAME",
-                       f"{fn.name} may change {field} where {self.fn.name} has no permission to do so")
-        answer, domain = self.fresh(fn.kind)
-        env[fn.result] = answer
-        staged, valid = self.outcomes(targets, guard)
-        self.state = self.visible(fn, answer, staged)
-        post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
-        self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
-        if targets:
-            self.state = choose(guard, self.state, before)
-        self.entry = outer
-        return answer
+        try:
+            pre = self.clauses(fn.pre, env, guard, assuming=False)
+            self.prove(site, guard, pre, "CALL_PRE", f"establish the preconditions of {fn.name}")
+            targets = self.targets(fn, env, guard)
+            for i, field in targets:
+                self.prove(site, guard, self.allows(self.frame, i, field), "FRAME",
+                           f"{fn.name} may change {field} where {self.fn.name} has no permission to do so")
+            answer, domain = self.fresh(fn.kind, dim_override={**callee_dims, **callee_dim_names} if callee_dims else None)
+            env[fn.result] = answer
+            staged, valid = self.outcomes(targets, guard)
+            self.state = self.visible(fn, answer, staged)
+            post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
+            self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
+            if targets:
+                self.state = choose(guard, self.state, before)
+            self.entry = outer
+            return answer
+        finally:
+            self.dims = saved_dims
+            if saved_n is not None:
+                self.n = saved_n
 
     def loop(self, loop, env, guard, mutable):
         condition, *invariants, measure, body = loop.args
@@ -499,8 +538,9 @@ class Proof:
             elif op == "store":
                 val = self.expr(step.args[1], local, guard)
                 idx = self.expr(step.args[0], local, guard)
-                self.prove(step, guard, z3.And(idx >= 0, idx < self.n), "BOUNDS", "store out of bounds")
-                local[step.value] = local[step.value].store(idx, val)
+                vec = local[step.value]
+                self.prove(step, guard, z3.And(idx >= 0, idx < self._vec_len(vec)), "BOUNDS", "store out of bounds")
+                local[step.value] = vec.store(idx, val)
             elif op == "write":
                 self.write(step.args[0], self.expr(step.args[1], local, guard), local, guard)
             elif op == "while":
@@ -533,8 +573,9 @@ class Proof:
 
     def summation(self, e, env, guard, logic):
         """A conservative model of finite sums, shared by code and contracts."""
+        dim_z3 = self.expr(e.args[1], env, guard, logic) if len(e.args) == 2 else self.n
         i = z3.FreshInt()
-        active = z3.And(guard, i >= 0, i < self.n)
+        active = z3.And(guard, i >= 0, i < dim_z3)
         item = self.expr(e.args[0], {**env, e.value: i}, active, logic)
         if self.sigma is None:
             integer = z3.IntSort()
@@ -548,7 +589,7 @@ class Proof:
             if z3.is_sub(x) and x.num_args() == 2:
                 return total(x.arg(0)) - total(x.arg(1))
             vector = z3.Lambda(i, x)
-            return z3.If(self.n == 0, 0, z3.If(self.n == 1, vector[0], self.sigma(self.n, vector)))
+            return z3.If(dim_z3 == 0, 0, z3.If(dim_z3 == 1, vector[0], self.sigma(dim_z3, vector)))
 
         result = total(item)
         if not logic:
@@ -559,7 +600,7 @@ class Proof:
             self.prove(e, z3.And(active, prefix >= 0, prefix <= i * limit),
                        z3.And(prefix + item >= 0, prefix + item <= (i + 1) * limit,
                               fit(prefix + item, "u64")), "OVERFLOW", "sum must fit u64")
-            self.path = z3.And(self.path, z3.Implies(guard, z3.And(result >= 0, result <= self.n * limit)))
+            self.path = z3.And(self.path, z3.Implies(guard, z3.And(result >= 0, result <= dim_z3 * limit)))
         return result
 
     def expr(self, e, env, guard, logic=False):
@@ -576,10 +617,12 @@ class Proof:
         if op == "zeros":
             zero_item = leaves(self.fresh(element(e.kind))[0], lambda _: z3.IntVal(0))
             i = z3.FreshInt()
-            return Vector(leaves(zero_item, lambda x: z3.Lambda(i, x)))
+            return Vector(leaves(zero_item, lambda x: z3.Lambda(i, x)), array_dim(e.kind))
         if op == "gen":
+            d_name = array_dim(e.kind)
+            dim_z3 = self._dim_z3(d_name)
             i = z3.FreshInt()
-            active = z3.And(guard, i >= 0, i < self.n)
+            active = z3.And(guard, i >= 0, i < dim_z3)
             before = self.path
             self.lanes += (i,)
             item = self.expr(args[0], {**env, value: i}, active)
@@ -587,7 +630,7 @@ class Proof:
             # All continuing lanes satisfy their call assumptions. A try
             # already proved the caller's error contract before assuming ok.
             self.path = z3.And(before, z3.ForAll(i, z3.Implies(active, self.path)))
-            return Vector(leaves(item, lambda x: z3.Lambda(i, x)))
+            return Vector(leaves(item, lambda x: z3.Lambda(i, x)), d_name)
         if op == "sum":
             return self.summation(e, env, guard, logic)
         if op in {"all", "any"}:
@@ -651,31 +694,35 @@ class Proof:
             return holds
         if op == "index":
             i = read(args[1])
-            self.prove(e, guard, z3.And(i >= 0, i < self.n), "BOUNDS", "prove the index is in bounds")
+            vec_n = self._vec_len(a)
+            self.prove(e, guard, z3.And(i >= 0, i < vec_n), "BOUNDS", "prove the index is in bounds")
             return a.at(i)
         if op == "len":
-            return self.n
+            return self._vec_len(a)
         if op == "sorted":
-            return ordered(a.columns, self.n, pairs=self.assuming)
+            return ordered(a.columns, self._vec_len(a), pairs=self.assuming)
         if op == "ordered":
             end = read(args[1])
-            self.prove(e, guard, z3.And(0 <= end, end <= self.n), "BOUNDS", "invalid ordered prefix")
+            vec_n = self._vec_len(a)
+            self.prove(e, guard, z3.And(0 <= end, end <= vec_n), "BOUNDS", "invalid ordered prefix")
             return ordered(a.columns, end, pairs=self.assuming)
         if op in {"count", "hits"}:
             key = read(args[1])
-            end = self.n
+            end = self._vec_len(a)
             if op == "hits":
                 end = read(args[2])
-                self.prove(e, guard, z3.And(0 <= end, end <= self.n), "BOUNDS", "invalid count prefix")
+                self.prove(e, guard, z3.And(0 <= end, end <= self._vec_len(a)), "BOUNDS", "invalid count prefix")
             return occurrences(a.columns, key, end)
         if op == "same":
             other = read(args[1])
+            vec_n = self._vec_len(a)
             i = z3.FreshInt()
-            equal = occurrences(a.columns, a.at(i), self.n) == occurrences(other.columns, a.at(i), self.n)
-            return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < self.n), equal))
+            equal = occurrences(a.columns, a.at(i), vec_n) == occurrences(other.columns, a.at(i), self._vec_len(other))
+            return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < vec_n), equal))
         if op == "contains":
+            vec_n = self._vec_len(a)
             i = z3.FreshInt()
-            return z3.Exists(i, z3.And(i >= 0, i < self.n, a.at(i) == read(args[1])))
+            return z3.Exists(i, z3.And(i >= 0, i < vec_n, a.at(i) == read(args[1])))
         if op == "some":
             return Option(z3.BoolVal(True), a)
         if op in {"is_none", "is_some"}:

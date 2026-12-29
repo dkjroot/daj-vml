@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import LANE_OPS, RANGES, Expr, Function, element, type_name, variants, walk
+from core_ir import LANE_OPS, RANGES, Expr, Function, array_dim, element, type_name, variants, walk
 from tree import Diagnostic
 
 
@@ -22,9 +22,10 @@ def extend(site, env, name, kind):
     return {**env, name: kind}
 
 
-def value_type(site, t, types, size=""):
+def value_type(site, t, types, size="", sizes=()):
+    allowed_sizes = set(sizes) | ({size} if size else set())
     if t.startswith("["):
-        need(site, size and t.startswith(f"[{size}]"), "wrong array dimension")
+        need(site, array_dim(t) in allowed_sizes, "wrong array dimension")
         t = element(t)
     while t.startswith("?"):
         t = t[1:]
@@ -41,18 +42,18 @@ class Check:
         fn = self.fn
         need(fn, type(fn) is Function and fn.name not in self.imports)
         env = dict.fromkeys([fn.name, *self.imports])
-        if fn.size:
-            env = extend(fn, env, fn.size, "u32")
-            need(fn, not fn.loan and any(t.startswith("[") for _, t in fn.params))
+        for sz in fn.sizes:
+            env = extend(fn, env, sz, "u32")
+            need(fn, not fn.loan and any(t.startswith(f"[{sz}]") for _, t in fn.params))
         for i, (key, t) in enumerate(fn.params):
             if t.startswith("&"):
                 model = self.types.get(type_name(t))
                 need(fn, i == 0 and model and model.size and t in {"&" + model.name, "&read " + model.name})
             else:
-                value_type(fn, t, self.types, fn.size)
+                value_type(fn, t, self.types, sizes=fn.sizes)
             env = extend(fn, env, key, t)
         base, sep, errors = fn.kind.partition("!")
-        value_type(fn, base, self.types, fn.size)
+        value_type(fn, base, self.types, sizes=fn.sizes)
         if sep:
             need(fn, (errors in self.types and self.types[errors].errors)
                  or (base in self.types and errors == f"Invalid[{base}]"))
@@ -164,20 +165,23 @@ class Check:
             joined = right if left == "never" else left if right in {left, "never"} else None
             need(e, joined == k)
         elif op == "sum":
-            need(e, self.fn and self.fn.size and k == "u64" and len(a) == 1)
+            need(e, self.fn and self.fn.sizes and k == "u64" and len(a) in {1, 2})
+            if len(a) == 2:
+                need(e, a[1].op == "var" and a[1].value in self.fn.sizes)
+                read(a[1], "u32")
             self.expr(a[0], extend(e, env, v, "u32"), logic, "u32")
             lane(a[0])
         elif op in {"all", "any", "gen"}:
             if op == "gen":
-                need(e, self.fn and self.fn.size and k.startswith("[") and len(a) == 1)
-                value_type(e, k, self.types, self.fn.size)
+                need(e, self.fn and self.fn.sizes and k.startswith("[") and len(a) == 1)
+                value_type(e, k, self.types, sizes=self.fn.sizes)
             else:
                 need(e, k == "bool" and len(a) == 3)
                 read(a[0], "u32")
                 read(a[1], "u32")
                 if not logic:
-                    need(e, self.fn and self.fn.size and a[0].op == "int" and a[0].value == "0"
-                         and a[1].op == "var" and a[1].value == self.fn.size)
+                    need(e, self.fn and self.fn.sizes and a[0].op == "int" and a[0].value == "0"
+                         and a[1].op == "var" and a[1].value in self.fn.sizes)
                     lane(a[-1])
             self.expr(a[-1], extend(e, env, v, "u32"), logic, element(k) if op == "gen" else "bool")
         elif op in {"cell", "old"}:
@@ -191,15 +195,30 @@ class Check:
             need(e, a[0].op == "int" or (index.op == "var" and index.value in dict(self.fn.params)),
                  "row index must be constant or an entry parameter")
         elif op == "zeros":
-            need(e, self.fn and self.fn.size and not logic and len(a) == 1 and a[0].op == "var"
-                 and a[0].value == self.fn.size and k.startswith(f"[{self.fn.size}]") and element(k) in RANGES)
+            need(e, self.fn and self.fn.sizes and not logic and len(a) == 1 and a[0].op == "var"
+                 and a[0].value in self.fn.sizes and k.startswith(f"[{a[0].value}]") and element(k) in RANGES)
             read(a[0], "u32")
         elif op == "call":
             target = self.imports.get(v)
             need(e, target and not target.atomic and len(a) == len(target.params))
+            dim_map = {}
+            if target.sizes:
+                need(e, self.fn and self.fn.sizes)
+                for arg, (_, t) in zip(a, target.params, strict=True):
+                    if t.startswith("["):
+                        f_dim = array_dim(t)
+                        a_kind = read(arg)
+                        need(arg, a_kind.startswith("["))
+                        c_dim = array_dim(a_kind)
+                        need(arg, c_dim in self.fn.sizes)
+                        if f_dim in dim_map:
+                            need(arg, dim_map[f_dim] == c_dim, "mismatched array dimensions in call")
+                        dim_map[f_dim] = c_dim
+                need(e, set(dim_map) == set(target.sizes))
             def actual(t):
-                return f"[{self.fn.size}]{element(t)}" if t.startswith("[") else t
-            need(e, not target.size or (self.fn and self.fn.size))
+                if t.startswith("["):
+                    return f"[{dim_map[array_dim(t)]}]{element(t)}"
+                return t
             need(e, k == actual(target.kind))
             for arg, (_, t) in zip(a, target.params, strict=True):
                 if t.startswith("&"):

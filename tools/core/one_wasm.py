@@ -6,7 +6,7 @@ import struct
 
 import wasmtime
 
-from core_ir import RANGES, element, type_name, variants
+from core_ir import RANGES, array_dim, element, type_name, variants
 from domain_core import require
 from domain_library import Catalogue
 from domain_run import Machine
@@ -16,15 +16,16 @@ from tree import Diagnostic
 
 
 class Image:
-    def __init__(self, library, name, *, grant=None, keep_checks=False, optimize=False):
+    def __init__(self, library, name, *, grant=None, keep_checks=False, optimize=False, max_items=MAX_ITEMS):
         self.library = library
         self.fn = library.functions[name]
         self.keep_checks = keep_checks
+        self.max_items = max_items
         fn = self.fn
         require(fn, (not fn.loan and grant is None) or
                 (fn.loan and (fn.atomic or fn.loan[1].startswith("&read ")) and type_name(fn.loan[1]) == grant),
                 "Wasm loans require a matching capability grant", "CAPABILITY")
-        emitter = Emitter(library, name, keep_checks=keep_checks, optimize=optimize)
+        emitter = Emitter(library, name, keep_checks=keep_checks, optimize=optimize, max_items=max_items)
         self.tags = emitter.tags
         self.pre_lowered = emitter.pre_lowered
         self.linked = tuple(emitter.names)
@@ -59,16 +60,18 @@ class Image:
         if isinstance(inputs, dict):
             for k, kind in fn.params:
                 if kind.startswith("[") and isinstance(inputs.get(k), list):
-                    require(fn, len(inputs[k]) <= MAX_ITEMS, "Wasm input exceeds 4096 items", "LIMIT")
+                    require(fn, len(inputs[k]) <= self.max_items, f"Wasm input exceeds {self.max_items} items", "LIMIT")
         guard = Machine(self.library.types, {}, fuel=2_000_000)
         guard.enter(fn, inputs)
         memory = None
         try:
             memory = Arena(self)
             args = [memory.put(t, inputs[k]) for k, t in fn.params]
-            if fn.size:
+            if fn.sizes:
                 memory.length = guard.length
-                args.append(guard.length)
+                memory.lengths = dict(guard.lengths)
+                for sz_name in fn.sizes:
+                    args.append(guard.lengths[sz_name])
             raw = memory.exports["run"](memory.store, *args)
             tag = memory.exports["error"].value(memory.store)
             if tag:
@@ -112,6 +115,7 @@ class Arena:
         self.exports = wasmtime.Instance(self.store, image.module, []).exports(self.store)
         self.memory = self.exports["memory"]
         self.length = 0
+        self.lengths = {}
 
     def words(self, values):
         pointer = self.exports["alloc"](self.store, len(values))
@@ -147,7 +151,8 @@ class Arena:
             (table, row), = domain.fields
             return {table: [self.get(row, item) for item in self.load(raw, domain.size)]}
         if t.startswith("["):
-            return [self.get(element(t), x) for x in self.load(raw, self.length)]
+            out_len = self.lengths.get(array_dim(t), self.length)
+            return [self.get(element(t), x) for x in self.load(raw, out_len)]
         if t.startswith("?"):
             if raw == 0:
                 return None

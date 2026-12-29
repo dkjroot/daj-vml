@@ -54,6 +54,25 @@ class ArenaInfo:
     capacity: int
 
 
+@dataclass(frozen=True)
+class TemplateDescriptor:
+    template_id: int
+    prefix: str
+    kind_name: str
+    raw_template: str
+    hole_names: tuple[str, ...]
+    hole_kinds: tuple[str, ...]
+
+
+TEMPLATE_PREFIX_TO_TYPE = {
+    "sql": "SqlQuery",
+    "html": "HtmlFragment",
+    "url": "SafeUrl",
+    "path": "RelPath",
+}
+TEMPLATE_TYPES = frozenset(TEMPLATE_PREFIX_TO_TYPE.values())
+
+
 @dataclass
 class UnifiedContext:
     module_name: str = "main"
@@ -66,6 +85,12 @@ class UnifiedContext:
     lemma_impls: dict[str, Function] = field(default_factory=dict)
     trap_profiles: dict[str, dict] = field(default_factory=dict)
     synthesized_entries: set[str] = field(default_factory=set)
+    templates: dict[int, TemplateDescriptor] = field(default_factory=dict)
+    platform_storage: list[object] = field(default_factory=list)
+    platform_migrations: list[object] = field(default_factory=list)
+    platform_policies: dict[str, object] = field(default_factory=dict)
+    platform_scopes: list[object] = field(default_factory=list)
+    device_specs: list[object] = field(default_factory=list)
 
     def clone(self, *, module_name: str | None = None) -> "UnifiedContext":
         return UnifiedContext(
@@ -79,6 +104,12 @@ class UnifiedContext:
             lemma_impls=dict(self.lemma_impls),
             trap_profiles=dict(self.trap_profiles),
             synthesized_entries=set(self.synthesized_entries),
+            templates=dict(self.templates),
+            platform_storage=list(self.platform_storage),
+            platform_migrations=list(self.platform_migrations),
+            platform_policies=dict(self.platform_policies),
+            platform_scopes=list(self.platform_scopes),
+            device_specs=list(self.device_specs),
         )
 
 
@@ -129,6 +160,104 @@ def default_core_expr(kind: str, value: object, at: At, types: dict[str, Domain]
 
 
 _FIELD_TYPE_RE = re.compile(r"Field\[([^\[\]]+)\]")
+
+_UTF8_SLICE_RULE_SRC = (
+    "type Utf8RuleProbe = u8 valid "
+    "all i < n: it[i] <= 244 and it[i] != 192 and it[i] != 193 "
+    "and ((194 <= it[i] <= 223) => (i + 1 < n and 128 <= it[i + 1] <= 191)) "
+    "and ((224 <= it[i] <= 239) => (i + 2 < n and 128 <= it[i + 1] <= 191 and 128 <= it[i + 2] <= 191 "
+    "and (it[i] == 224 => it[i + 1] >= 160) and (it[i] == 237 => it[i + 1] <= 159))) "
+    "and ((240 <= it[i] <= 244) => (i + 3 < n and 128 <= it[i + 1] <= 191 and 128 <= it[i + 2] <= 191 "
+    "and 128 <= it[i + 3] <= 191 and (it[i] == 240 => it[i + 1] >= 144) and (it[i] == 244 => it[i + 1] <= 143))) "
+    "and ((128 <= it[i] <= 191) => ((i >= 1 and 194 <= it[i - 1] <= 244) "
+    "or (i >= 2 and 224 <= it[i - 2] <= 244) or (i >= 3 and 240 <= it[i - 3] <= 244)))"
+)
+
+
+def ensure_builtin_slice_refine(name: str, ctx: UnifiedContext) -> None:
+    """Materialize built-in sized slice refinements `Bytes[n]` (`[n]u8`) and `Str[n]` (RFC 3629 UTF-8 `[n]u8`)."""
+    if name in ctx.refines:
+        return
+    if name == "Bytes":
+        rule_ast = Node("bool", At(1, 1), "true")
+        ctx.refines["Bytes"] = RefineInfo("Bytes", "[n]u8", "u8", "n", rule_ast)
+    elif name == "Str":
+        rule_ast = parse(_UTF8_SLICE_RULE_SRC, fragment="types", domain=True).children[0].children[-1].children[0]
+        ctx.refines["Str"] = RefineInfo("Str", "[n]u8", "u8", "n", rule_ast)
+
+
+def ensure_template_types_in_kind(kind_str: str, types: dict[str, Domain], ctx: UnifiedContext) -> None:
+    """Materialize unforgeable opaque context-typed builders (`SqlQuery`, `HtmlFragment`, `SafeUrl`, `RelPath`)."""
+    for t_name in TEMPLATE_TYPES:
+        if t_name in kind_str and t_name not in types:
+            src = f"type {t_name} = {{template_id: u32, hole_count: u32, h0: u64, h1: u64}} valid hole_count <= 8"
+            from domain_core import typed_domain
+            saved_owner = ctx.module_name
+            try:
+                ctx.module_name = "__daj_templates__"
+                dom = typed_domain(parse(src, fragment="types", domain=True).children[0], types, ctx=ctx)
+                validate_rule(dom, types)
+                types[t_name] = dom
+                ctx.opaques[t_name] = OpaqueInfo(t_name, "__daj_templates__")
+                ctx.synthesized_entries.add(t_name)
+            finally:
+                ctx.module_name = saved_owner
+
+
+def render_template_value(ctx: UnifiedContext, raw_val: dict, bindings: dict | None = None):
+    """Materialize a verified runtime template record into `SqlQuery`, `HtmlFragment`, `SafeUrl`, or `RelPath`."""
+    from templates import HtmlFragment, html_template, parse_rel_path, sql_template, url_template
+
+    if "ok" in raw_val and isinstance(raw_val["ok"], dict):
+        raw_val = raw_val["ok"]
+    tid = int(raw_val["template_id"])
+    desc = ctx.templates.get(tid)
+    if desc is None:
+        raise Diagnostic("E-TEMPLATE-ID", At(1, 1), f"unknown compiled template descriptor {tid}")
+    if desc.prefix == "path":
+        return parse_rel_path(desc.raw_template)
+    resolved: dict[str, object] = {}
+    bindings = bindings or {}
+    for idx, (h_name, h_kind) in enumerate(zip(desc.hole_names, desc.hole_kinds)):
+        if h_name in bindings:
+            v = bindings[h_name]
+            if isinstance(v, list) and h_kind.startswith("[") and h_kind.endswith("]u8"):
+                v = bytes(v).decode("utf-8", errors="strict")
+            elif isinstance(v, dict) and "template_id" in v and h_kind == "HtmlFragment":
+                v = render_template_value(ctx, v, bindings)
+            resolved[h_name] = v
+        elif idx in (0, 1):
+            v_slot = raw_val["h0"] if idx == 0 else raw_val["h1"]
+            if h_kind == "HtmlFragment":
+                child_tid = int(v_slot)
+                child_desc = ctx.templates.get(child_tid)
+                if child_desc is None:
+                    raise Diagnostic("E-TEMPLATE-ID", At(1, 1), f"unknown nested HtmlFragment template {child_tid}")
+                resolved[h_name] = render_template_value(
+                    ctx,
+                    {"template_id": child_tid, "hole_count": len(child_desc.hole_names), "h0": 0, "h1": 0},
+                    bindings,
+                )
+            else:
+                resolved[h_name] = (
+                    bool(v_slot)
+                    if h_kind == "bool"
+                    else (v_slot - 2**64 if h_kind == "i32" and v_slot >= 2**63 else v_slot)
+                )
+        else:
+            raise Diagnostic("E-TEMPLATE-BIND", At(1, 1), f"missing runtime value for template hole '{h_name}'")
+    if desc.prefix == "sql":
+        return sql_template(desc.raw_template, resolved)
+    if desc.prefix == "html":
+        for k, val in list(resolved.items()):
+            if isinstance(val, dict) and "template_id" in val:
+                resolved[k] = render_template_value(ctx, val, bindings)
+            elif isinstance(val, HtmlFragment):
+                pass
+        return html_template(desc.raw_template, resolved)
+    if desc.prefix == "url":
+        return url_template(desc.raw_template, resolved)
+    raise ValueError(f"unsupported template prefix {desc.prefix}")
 
 
 def ensure_field_types_in_kind(kind_str: str, types: dict[str, Domain], ctx: UnifiedContext, *,

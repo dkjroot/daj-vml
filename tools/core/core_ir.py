@@ -49,10 +49,19 @@ class Function:
     atomic: str = ""
     idempotent: str | None = None  # None absent, empty for a pure transformation.
     size: str = ""
+    extra_sizes: tuple = ()
+
+    @property
+    def sizes(self):
+        return ((self.size,) if self.size else ()) + self.extra_sizes
 
     @property
     def loan(self):
         return self.params[0] if self.params and self.params[0][1].startswith("&") else None
+
+
+def array_dim(kind):
+    return kind[1:].partition("]")[0] if kind.startswith("[") else ""
 
 
 def type_name(kind):

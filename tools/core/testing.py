@@ -58,13 +58,17 @@ def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None
                 f"expected some(...) or none for {expected_kind}", "EXAMPLE")
         return {"some": _eval_value_literal(ch[0], expected_kind[1:], types, ctx=ctx)}
     if expected_kind.startswith("["):
-        require(node, tag == "array", f"expected array literal for {expected_kind}", "EXAMPLE")
         elem_kind = element(expected_kind)
+        if tag == "bytes_lit" and elem_kind == "u8":
+            return list(val.encode("utf-8"))
+        require(node, tag == "array", f"expected array literal for {expected_kind}", "EXAMPLE")
         return [_eval_value_literal(item, elem_kind, types, ctx=ctx) for item in ch]
     if expected_kind == "bool":
         require(node, tag == "bool", "expected true or false in example", "EXAMPLE")
         return val == "true"
     if expected_kind in RANGES:
+        if tag == "bytes_lit" and expected_kind == "u8" and len(val.encode("utf-8")) == 1:
+            return val.encode("utf-8")[0]
         if tag == "number":
             num = int(val)
         elif tag == "unary" and val == "-" and ch[0].tag == "number":

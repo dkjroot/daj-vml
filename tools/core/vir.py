@@ -11,7 +11,7 @@ import z3
 
 from builtins_lib import eval_builtin
 from core_check import validate
-from core_ir import RANGES, Expr, Function, element, walk
+from core_ir import RANGES, Expr, Function, array_dim, element, walk
 from domain_core import Checker
 from domain_library import Catalogue, function as parse_domain_fn
 from domain_proof import verify as verify_domain_fn
@@ -43,6 +43,7 @@ class VirFunction:
     instructions: tuple[VirInstr, ...]
     perceus_stats: dict = field(default_factory=dict)
     size_param: str = ""
+    size_params: tuple[str, ...] = ()
     loan_param: tuple[str, str] | None = None
 
 
@@ -98,6 +99,8 @@ class _VirLowerer:
         self.boxed_muts = boxed_muts
         self.slot_kinds: dict[str, str] = {}
         self.size_ssa: str = ""
+        self.size_ssas: dict[str, str] = {}
+        self.default_size: str = ""
         self.instrs: list[VirInstr] = []
         self.counter = 0
 
@@ -155,9 +158,13 @@ class _VirLowerer:
                 env[p_name] = self.emit("loan_param", p_kind, imm=p_name, at=fn.at)
             else:
                 env[p_name] = self.emit("param", p_kind, imm=p_name, at=fn.at)
-        if fn.size:
-            self.size_ssa = self.emit("param", "u32", imm=fn.size, at=fn.at)
-            env[fn.size] = self.size_ssa
+        for sz in fn.sizes:
+            sz_ssa = self.emit("param", "u32", imm=sz, at=fn.at)
+            self.size_ssas[sz] = sz_ssa
+            if not self.size_ssa:
+                self.size_ssa = sz_ssa
+                self.default_size = sz
+            env[sz] = sz_ssa
         res_ssa = self.lower_block(fn.body, env, top_level=True)
         if res_ssa and fn.body.kind != "never":
             self.emit("return", fn.kind, (res_ssa,), void=True, at=fn.at)
@@ -169,6 +176,7 @@ class _VirLowerer:
             verified=self.verified,
             instructions=tuple(self.instrs),
             size_param=fn.size,
+            size_params=fn.sizes,
             loan_param=fn.loan,
         )
         return perceus_analyze(raw_vir, self.types)
@@ -359,14 +367,15 @@ class _VirLowerer:
                              region_meta=tuple((f"arg{i}", a.kind) for i, a in enumerate(args)), at=e.at)
         if op == "len":
             arr = self.lower_expr(args[0], env)
-            return self.emit("len", "u32", (arr,), at=e.at)
+            return self.emit("len", "u32", (arr,), region_meta=(("dim", array_dim(args[0].kind)),), at=e.at)
         if op == "zeros":
             n_ssa = self.lower_expr(args[0], env)
             return self.emit("zeros", k, (n_ssa,), at=e.at)
         if op == "index":
             arr = self.lower_expr(args[0], env)
             idx = self.lower_expr(args[1], env)
-            return self.emit("index", k, (arr, idx), facts={"in_bounds"} if self.verified else set(), at=e.at)
+            return self.emit("index", k, (arr, idx), region_meta=(("dim", array_dim(args[0].kind)),),
+                             facts={"in_bounds"} if self.verified else set(), at=e.at)
         if op == "cell":
             idx = self.lower_expr(args[0], env)
             return self.emit("cell_read", k, (idx,), imm=v, facts={"in_bounds"} if self.verified else set(), at=e.at)
@@ -405,7 +414,8 @@ class _VirLowerer:
         if op == "call":
             c_args = tuple(self.lower_expr(a, env) for a in args)
             facts = {"pre_proved"} if self.verified else set()
-            return self.emit("call", k, c_args, imm=v, facts=facts, at=e.at)
+            arg_dims = tuple((f"arg_dim_{i}", array_dim(a.kind)) for i, a in enumerate(args) if a.kind.startswith("["))
+            return self.emit("call", k, c_args, imm=v, region_meta=arg_dims, facts=facts, at=e.at)
         if op == "block":
             return self.lower_block(e, env)
         if op == "if":
@@ -465,7 +475,8 @@ class _VirLowerer:
                 return item_s
 
             gen_reg, _ = self._capture_region(build_gen)
-            return self.emit("gen_region", k, (self.size_ssa,), imm=idx_ssa, regions=(gen_reg,), at=e.at)
+            dim_ssa = self.size_ssas[array_dim(k)]
+            return self.emit("gen_region", k, (dim_ssa,), imm=idx_ssa, regions=(gen_reg,), at=e.at)
         if op == "sum":
             idx_ssa = self.fresh("%idx")
 
@@ -476,7 +487,8 @@ class _VirLowerer:
                 return item_s
 
             sum_reg, _ = self._capture_region(build_sum)
-            return self.emit("sum_region", "u64", (self.size_ssa,), imm=idx_ssa, regions=(sum_reg,), at=e.at)
+            sum_dim = args[1].value if len(args) == 2 else self.default_size
+            return self.emit("sum_region", "u64", (self.size_ssas[sum_dim],), imm=idx_ssa, regions=(sum_reg,), at=e.at)
         if op in {"all", "any"}:
             lo_ssa = self.lower_expr(args[0], env)
             hi_ssa = self.lower_expr(args[1], env)
@@ -609,23 +621,34 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
         return cid
 
     env: dict[str, object] = {}
-    inferred_n = None
-    for _, v in inputs.items():
-        if isinstance(v, list):
-            inferred_n = len(v)
-            break
+    inferred_dims: dict[str, int] = {}
+    for p_name, p_kind in vir.params:
+        if p_kind.startswith("[") and isinstance(inputs.get(p_name), list):
+            inferred_dims[array_dim(p_kind)] = len(inputs[p_name])
+    inferred_n = next(iter(inferred_dims.values()), None)
+    if inferred_n is None:
+        for _, v in inputs.items():
+            if isinstance(v, list):
+                inferred_n = len(v)
+                break
 
     for ins in vir.instructions:
         op = ins.op
         if op == "param":
-            if ins.imm not in inputs and inferred_n is not None:
-                env[ins.dst] = inferred_n
+            if ins.imm not in inputs and (ins.imm in inferred_dims or inferred_n is not None):
+                env[ins.dst] = inferred_dims.get(ins.imm, inferred_n)
             else:
                 val = inputs[ins.imm]
                 if _is_heap_aggregate(ins.kind, types):
                     env[ins.dst] = alloc_cell(val)
                 else:
                     env[ins.dst] = val
+        elif op == "len":
+            cid = env[ins.args[0]]
+            assert heap[cid]["rc"] >= 1, f"use-after-free on cell {cid}"
+            env[ins.dst] = len(heap[cid]["data"])
+        elif op == "zeros":
+            env[ins.dst] = alloc_cell([0] * int(env[ins.args[0]]))
         elif op == "const_int":
             env[ins.dst] = int(ins.imm)
         elif op == "const_bool":

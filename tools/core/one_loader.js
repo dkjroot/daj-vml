@@ -31,7 +31,7 @@ async function loadOne(bytes, name, snapshot) {
   return inputs => {
     shape(inputs, abi.params);
     const host = new WebAssembly.Instance(module).exports;
-    let n = null;
+    const dims = new Map();
     const view = () => new DataView(host.memory.buffer);
     function check(type, word) {
       if (host[type.check](word) !== 1n) throw Error("INVALID");
@@ -46,9 +46,10 @@ async function loadOne(bytes, name, snapshot) {
     }
     function put(kind, x) {
       if (kind.startsWith("[")) {
-        if (!Array.isArray(x) || x.length > abi.capacity || (n !== null && n !== x.length))
+        const dim = kind.slice(1, kind.indexOf("]"));
+        if (!Array.isArray(x) || x.length > abi.capacity || (dims.has(dim) && dims.get(dim) !== x.length))
           throw Error("INPUT");
-        n = x.length;
+        dims.set(dim, x.length);
         const item = kind.split("]")[1];
         return store(Array.from(x, value => put(item, value)));
       }
@@ -72,8 +73,10 @@ async function loadOne(bytes, name, snapshot) {
         return mem.getBigInt64(addr, true);
       };
       if (kind.startsWith("[")) {
+        const dim = kind.slice(1, kind.indexOf("]"));
+        const outLen = dims.has(dim) ? dims.get(dim) : [...dims.values()][0];
         const item = kind.split("]")[1];
-        return Array.from({length:n}, (_,i) => get(item,load(i)));
+        return Array.from({length:outLen}, (_,i) => get(item,load(i)));
       }
       if (kind.startsWith("?")) {
         if (word === 0n) return null;
@@ -94,7 +97,11 @@ async function loadOne(bytes, name, snapshot) {
       return Number(word);
     }
     const args = abi.params.map(([key,t]) => put(t,inputs[key]));
-    if (n !== null) args.push(BigInt(n));
+    if (abi.sizes) {
+      for (const d of abi.sizes) args.push(BigInt(dims.get(d)));
+    } else if (dims.size) {
+      args.push(BigInt([...dims.values()][0]));
+    }
     let word;
     try {
       word = host.run(...args);

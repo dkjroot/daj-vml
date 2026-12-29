@@ -34,6 +34,10 @@ def _type_host_reason(type_str: str, types: dict[str, Domain] | None = None, *, 
         return f"boxed optional type {type_str} is host-only"
     if type_str.startswith(("Secret[", "Guarded[", "Decision[", "DurableDecision[")):
         return f"policy-guarded type {type_str} is host-only"
+    if type_str in {"SqlQuery", "HtmlFragment", "SafeUrl", "RelPath"}:
+        return f"context-typed builder {type_str} is host-only"
+    if type_str.startswith(("Bytes[", "Str[")):
+        return None
     if type_str.startswith("["):
         return _type_host_reason(element(type_str), types, seen=seen)
     if type_str in {"u64", "i64", "f64", "ieee32", "ieee64", "Str", "Bytes"}:
@@ -98,6 +102,8 @@ def infer_function_plane(
                 host_reasons.append(f"runtime validation valid[{sub.value}](...) returns a checked host result")
             elif sub.tag == "policy_call":
                 host_reasons.append(f"policy gate operation {sub.value} is host-only")
+            elif sub.tag == "template_lit":
+                host_reasons.append(f"{sub.value} context-typed builder is host-only")
             elif sub.tag == "sum":
                 host_reasons.append("sum[n](...) widens to host-only u64 accumulator")
             elif sub.tag == "unary" and sub.value == "try":
