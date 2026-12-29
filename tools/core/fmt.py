@@ -84,8 +84,13 @@ def _needs_parens(child: Node, min_prec: int, *, embedded: bool = True) -> bool:
 
 
 def _format_pattern(node: Node) -> str:
+    if node.tag == "adt_group_pattern":
+        return " | ".join([node.value, *(c.value for c in node.children)])
     if not node.children:
         return node.value
+    if node.value == "err" and len(node.children) == 1 and node.children[0].tag == "adt_err_pat":
+        inner = node.children[0]
+        return f"err({inner.value}(" + ", ".join(c.value for c in inner.children) + "))"
     sep = " | " if node.value == "err" and len(node.children) > 1 else ", "
     return f"{node.value}(" + sep.join(c.value for c in node.children) + ")"
 
@@ -179,10 +184,15 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
     if tag == "try_else":
         inner_s = _format_expr(ch[0], single_line=single_line)
         if val:
-            maps = ", ".join(f"{m.value}: {m.children[0].value}" for m in ch[1:])
+            maps = ", ".join(f"{m.value}: {_format_expr(m.children[-1], single_line=True)}" for m in ch[1:])
             return f"try_map[{val}]({inner_s}, {maps})"
-        maps = " ".join(f"{m.value} => {m.children[0].value}," for m in ch[1:])
-        return f"try {inner_s} else {{ {maps} }}"
+        arm_strs = []
+        for m in ch[1:]:
+            binders = [c.value for c in m.children[:-1]]
+            lhs_m = f"{m.value}({', '.join(binders)})" if binders else m.value
+            rhs_m = _format_expr(m.children[-1], single_line=True)
+            arm_strs.append(f"{lhs_m} => {rhs_m},")
+        return f"try {inner_s} else {{ {' '.join(arm_strs)} }}"
     if tag in ("gen", "sum"):
         return f"{tag}[{_format_expr(ch[0], single_line=single_line)}]({_format_expr(ch[1], single_line=single_line)})"
     if tag == "call":
@@ -353,7 +363,9 @@ class _Emitter:
             rule = _format_expr(valid.children[0], single_line=True)
             var_strs = []
             for v in node.children[:-1]:
-                if v.children:
+                if v.tag == "include_error":
+                    var_strs.append(v.value)
+                elif v.children:
                     fs = ", ".join(self.emit_named_type(f) for f in v.children)
                     var_strs.append(f"{v.value}({fs})")
                 else:

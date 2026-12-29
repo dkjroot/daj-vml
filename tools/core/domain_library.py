@@ -442,7 +442,7 @@ class Catalogue:
             for name in scc_names:
                 node, review, checker, array, fn, arr_proof, proof_fn, proof_calls = checked_entries[name]
                 anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
-                infallible_sig = "!" not in fn.kind and not fn.atomic
+                infallible_sig = "!" not in fn.kind and fn.kind not in self.ctx.payload_outcomes and not fn.atomic
                 require_stack_bound = (not self.draft) and (
                     "notrap" in anns or "guaranteed" in anns or infallible_sig
                 )
@@ -569,7 +569,7 @@ class Catalogue:
                 reused = scc_reused[name]
                 plane_info = scc_planes[name]
                 anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
-                infallible_sig = "!" not in fn.kind and not fn.atomic
+                infallible_sig = "!" not in fn.kind and fn.kind not in self.ctx.payload_outcomes and not fn.atomic
                 trapping_callees = [
                     c for c in sorted(checker.calls)
                     if (local_may_trap[c] if c in scc_set else self.ctx.trap_profiles.get(c, {}).get("may_trap", False))
@@ -861,6 +861,12 @@ class Catalogue:
         if fn.loan:
             return dict(result=result, state={fn.loan[0]: machine.state})
         return result
+
+    def decode(self, name_or_kind: str, raw: object) -> object:
+        """Decode an ADT or payload `T ! E` outcome returned by Core (`cat.run`) or Wasm (`Image.run`)."""
+        from unified_frontend import decode_adt_value
+        kind = self.functions[name_or_kind].kind if name_or_kind in self.functions else name_or_kind
+        return decode_adt_value(self.ctx, kind, raw)
 
     def render_template(self, name: str, inputs: dict, *, wasm: bool = False):
         """Execute a verified `.daj` template-building function and materialize its `SqlQuery`/`HtmlFragment`/`SafeUrl`/`RelPath`."""

@@ -4,7 +4,7 @@ import re
 
 from tree import At, Diagnostic, Node
 
-TOKEN = re.compile(r'"[^"\r\n]*"|[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|::|:=|->|=>|==|!=|<=|>=|\.\.|'
+TOKEN = re.compile(r'"[^"\r\n]*"|_(?![a-zA-Z0-9_])|[a-zA-Z][a-zA-Z0-9_]*|[0-9]+|::|:=|->|=>|==|!=|<=|>=|\.\.|'
                    r"@par\b|[!&?\\.,:;{}\[\]()+*/%=<>|-]|[ \t]+|#.*")
 NAME = re.compile("[a-z][a-z0-9_]*")
 TYPE = re.compile("[A-Z][a-zA-Z0-9_]*")
@@ -532,19 +532,11 @@ class Parser:
         self.need("=")
         if self.accept("{"):
             parts = self.comma_list("}", lambda: self.named_type("field"))
-        elif self.domain and TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "|":
-            parts = []
-            while True:
-                v_at = self.token.at
-                if TYPE.fullmatch(self.text):
-                    parts.append(Node("include_error", v_at, self.typename()))
-                else:
-                    parts.append(Node("variant", v_at, self.name()))
-                if not self.accept("|"):
-                    break
-            return Node("type", start.at, name, tuple(parts))
-        elif (self.text in ("u8", "u32", "i32", "bool", "?", "[") or TYPE.fullmatch(self.text)
-              or (self.domain and self.text == "u64")):
+        elif not (self.domain and TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "|") and (
+            self.text in ("u8", "u32", "i32", "bool", "?", "[")
+            or TYPE.fullmatch(self.text)
+            or (self.domain and self.text == "u64")
+        ):
             parts = (self.base(),)
         else:
             if not self.domain:
@@ -568,12 +560,10 @@ class Parser:
                         raw_variants.append(Node("variant", v_at, v_name))
                 if not self.accept("|"):
                     break
-            if not has_payload:
+            if not has_payload and self.text != "valid":
                 return Node("type", start.at, name, tuple(raw_variants))
-            if any(p.tag == "include_error" for p in raw_variants):
-                self.error("payload sum types cannot include error-set names")
             adt_variants = tuple(
-                p if p.tag == "adt_variant" else Node("adt_variant", p.at, p.value)
+                p if p.tag in {"adt_variant", "include_error"} else Node("adt_variant", p.at, p.value)
                 for p in raw_variants
             )
             val_at = self.token.at
@@ -834,10 +824,14 @@ class Parser:
                 arms = []
                 while not self.accept("}"):
                     m_at, src_v = self.token.at, self.name()
+                    binders = (
+                        tuple(Node("binder", b.at, b.value) for b in self.comma_list(")", self._binder_node))
+                        if self.accept("(") else ()
+                    )
                     self.need("=>")
-                    dst_at, dst_v = self.token.at, self.name()
+                    rhs_e = self.expr()
                     self.need(",")
-                    arms.append(Node("err_map", m_at, src_v, (Node("name", dst_at, dst_v),)))
+                    arms.append(Node("err_map", m_at, src_v, (*binders, rhs_e)))
                 if not arms:
                     self.error("empty try-else error mapping", code="ERROR")
                 return Node("try_else", start.at, "", (operand, *arms))
@@ -871,6 +865,19 @@ class Parser:
                 value = Node("get", at, self.name(), (value,))
         return value
 
+    def _binder_node(self):
+        at = self.token.at
+        if self.domain and self.accept("_"):
+            return Node("name", at, "_")
+        return Node("name", at, self.name())
+
+    def _variant_ref_name(self):
+        if TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "::":
+            prefix = self.typename()
+            self.take()
+            return f"{prefix}::{self.name()}"
+        return self.name()
+
     def pattern(self):
         at = self.token.at
         if self.domain and self.text == "_":
@@ -880,22 +887,39 @@ class Parser:
         if self.text in ("some", "ok", "err"):
             variant = self.take()
             self.need("(")
-            args = [Node("name", self.token.at, self.name())]
-            while self.domain and variant.text == "err" and self.accept("|"):
-                args.append(Node("name", self.token.at, self.name()))
+            if self.domain and variant.text == "err":
+                inner_at = self.token.at
+                v_ref = self._variant_ref_name()
+                if self.accept("("):
+                    binders = self.comma_list(")", self._binder_node)
+                    self.need(")")
+                    return Node("pattern", at, "err", (Node("adt_err_pat", inner_at, v_ref, binders),))
+                if "::" in v_ref:
+                    self.need(")")
+                    return Node("pattern", at, "err", (Node("name", inner_at, v_ref),))
+                args = [Node("name", inner_at, v_ref)]
+                while self.accept("|"):
+                    args.append(Node("name", self.token.at, self.name()))
+                self.need(")")
+                return Node("pattern", at, "err", tuple(args))
+            arg_node = self._binder_node() if self.domain else Node("name", self.token.at, self.name())
             self.need(")")
-            return Node("pattern", at, variant.text, tuple(args))
+            return Node("pattern", at, variant.text, (arg_node,))
         if not self.domain:
             self.error("expected a variant pattern")
-        if TYPE.fullmatch(self.text) and self.tokens[self.i + 1].text == "::":
-            prefix = self.typename()
-            self.take()
-            pat_name = f"{prefix}::{self.name()}"
-        else:
-            pat_name = self.name()
-        binders = (self.comma_list(")", lambda: Node("name", self.token.at, self.name()))
-                   if self.accept("(") else ())
-        return Node("pattern", at, pat_name, binders)
+        pat_name = self._variant_ref_name()
+        if self.accept("("):
+            binders = self.comma_list(")", self._binder_node)
+            return Node("pattern", at, pat_name, binders)
+        if self.text == "|":
+            extras = []
+            while self.accept("|"):
+                ex_at = self.token.at
+                if self.text == "_":
+                    self.error("wildcard '_' is forbidden in match", code="MATCH")
+                extras.append(Node("name", ex_at, self._variant_ref_name()))
+            return Node("adt_group_pattern", at, pat_name, tuple(extras))
+        return Node("pattern", at, pat_name, ())
 
     def selection(self):
         at = self.take().at

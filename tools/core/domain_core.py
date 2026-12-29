@@ -34,9 +34,14 @@ def check_kind(node, kind, types, *, result=False, size="", sizes=(), ctx=None):
             (base in types and not types[base].errors and not types[base].size),
             f"unknown value type {base}")
     if sep:
+        is_payload_err = bool(ctx is not None and errors in ctx.adts)
         require(node, result and ((errors in types and types[errors].errors)
+                                 or is_payload_err
                                  or (kind.startswith(base + "!") and base in types and errors == f"Invalid[{base}]")),
                 f"expected a declared error set on a function result, got {kind}")
+        if is_payload_err:
+            require(node, not kind.startswith("["),
+                    "sized array results currently pair with flat error sets; use Buf for dynamic buffers with payload errors")
 
 
 def bind(env, node, name, kind):
@@ -236,6 +241,10 @@ class Checker:
                 if ret_r_info is not None and not (ret_r_info.rule_ast.tag == "bool" and ret_r_info.rule_ast.value == "true"):
                     synth_post_info = (ret_r_info, ret_r_dim)
                 check_kind(p, self.output, self.types, result=True, sizes=self.sizes, ctx=self.ctx)
+                out_base, out_sep, out_err = self.output.partition("!")
+                if out_sep and out_err in self.ctx.adts:
+                    from unified_frontend import ensure_payload_outcome_type
+                    self.output = ensure_payload_outcome_type(out_base, out_err, self.types, self.ctx)
                 if self.sizes:
                     for sz_decl in self.sizes:
                         require(p, any(k.startswith(f"[{sz_decl}]") for _, k in params),
@@ -309,7 +318,8 @@ class Checker:
             required = f"{atomic}.audit" + (f", {atomic}.receipts[{key}]" if key else "")
             require(fn, effects == ({"get", "index"} if key else {"get"}),
                     f"include {required} in changes", "FRAME")
-        require(fn, "guaranteed" not in annotations or ("!" not in self.output and not atomic),
+        require(fn, "guaranteed" not in annotations or (
+                "!" not in self.output and self.output not in self.ctx.payload_outcomes and not atomic),
                 "@guaranteed cannot declare checked failures or a fallible store protocol", "GUARANTEE")
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
@@ -487,9 +497,84 @@ class Checker:
         require(node, not operand or kind not in {"unit", "never"}, "operand branch needs a value")
         return Expr("if", kind, node.at, args=(condition, left, right))
 
+    def _construct_adt_variant_expr(self, site, adt_name: str, v_name: str, arg_nodes, env, *, logic: bool = False) -> Expr:
+        from unified_frontend import default_core_expr, ensure_field_types_in_kind
+        ensure_field_types_in_kind(adt_name, self.types, self.ctx)
+        require(site, not self._is_hidden_opaque(adt_name),
+                f"external module '{self.caller_module}' cannot construct opaque type {adt_name}", "E-OPAQUE")
+        adt_info = self.ctx.adts.get(adt_name)
+        require(site, adt_info is not None, f"unknown payload sum type {adt_name}")
+        hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
+        require(site, hit is not None, f"unknown variant {v_name} on {adt_name}", "TYPE")
+        v_idx, v_info = hit
+        require(site, len(arg_nodes) == len(v_info.fields),
+                f"{adt_name}::{v_name} expects {len(v_info.fields)} argument(s), got {len(arg_nodes)}")
+        active_vals = {
+            f"{v_name}_{f_name}": (arg_n if isinstance(arg_n, Expr) else self.expr(arg_n, env, f_type, logic=logic))
+            for arg_n, (f_name, f_type) in zip(arg_nodes, v_info.fields)
+        }
+        field_exprs = [Expr("field", "u8", site.at, "tag", (Expr("int", "u8", site.at, str(v_idx)),))]
+        for v2 in adt_info.variants:
+            for fn2, ft2 in v2.fields:
+                col = f"{v2.name}_{fn2}"
+                val_e = active_vals[col] if col in active_vals else default_core_expr(
+                    ft2, adt_info.inactive_defaults[col], site.at, self.types
+                )
+                field_exprs.append(Expr("field", ft2, site.at, col, (val_e,)))
+        return Expr("construct", adt_name, site.at, adt_name, tuple(field_exprs))
+
+    def _construct_outcome_ok(self, site, out_info, ok_expr: Expr) -> Expr:
+        from unified_frontend import default_core_expr
+        def_err_e = default_core_expr(out_info.err_type, out_info.default_err, site.at, self.types)
+        return Expr("construct", out_info.outcome_type, site.at, out_info.outcome_type, (
+            Expr("field", "u8", site.at, "is_err", (Expr("int", "u8", site.at, "0"),)),
+            Expr("field", out_info.ok_type, site.at, "ok_val", (ok_expr,)),
+            Expr("field", out_info.err_type, site.at, "err_val", (def_err_e,)),
+        ))
+
+    def _construct_outcome_err(self, site, out_info, err_expr: Expr) -> Expr:
+        from unified_frontend import default_core_expr
+        def_ok_e = default_core_expr(out_info.ok_type, out_info.default_ok, site.at, self.types)
+        return Expr("construct", out_info.outcome_type, site.at, out_info.outcome_type, (
+            Expr("field", "u8", site.at, "is_err", (Expr("int", "u8", site.at, "1"),)),
+            Expr("field", out_info.ok_type, site.at, "ok_val", (def_ok_e,)),
+            Expr("field", out_info.err_type, site.at, "err_val", (err_expr,)),
+        ))
+
+    def _widen_adt_expr(self, site, src_ref: Expr, src_adt_name: str, dst_adt_name: str) -> Expr:
+        if src_adt_name == dst_adt_name:
+            return src_ref
+        src_info = self.ctx.adts[src_adt_name]
+        dst_info = self.ctx.adts[dst_adt_name]
+        dst_by_v = {v.name: v for v in dst_info.variants}
+        for sv in src_info.variants:
+            dv = dst_by_v.get(sv.name)
+            require(site, dv is not None and dv.fields == sv.fields,
+                    f"try needs caller error type {dst_adt_name} to include variant {sv.name}", "ERROR")
+
+        def build_widen_chain(pos: int) -> Expr:
+            sv = src_info.variants[pos]
+            projs = [Expr("get", ft, site.at, f"{sv.name}_{fn}", (src_ref,)) for fn, ft in sv.fields]
+            built = self._construct_adt_variant_expr(site, dst_adt_name, sv.name, projs, {})
+            yes_blk = Expr("block", dst_adt_name, site.at, args=(built,))
+            if pos == len(src_info.variants) - 1:
+                return yes_blk
+            no_e = build_widen_chain(pos + 1)
+            no_blk = no_e if no_e.op == "block" else Expr("block", dst_adt_name, site.at, args=(no_e,))
+            cond = Expr("==", "bool", site.at, "", (
+                Expr("get", "u8", site.at, "tag", (src_ref,)),
+                Expr("int", "u8", site.at, str(pos)),
+            ))
+            return Expr("if", dst_adt_name, site.at, args=(cond, yes_blk, no_blk))
+
+        res = build_widen_chain(0)
+        return res.args[0] if (res.op == "block" and len(res.args) == 1) else res
+
     def selection(self, node, env, mutable, expected=None, *, operand=False):
         args = node.children
         subject = self.expr(args[0], env)
+        if subject.kind in self.ctx.payload_outcomes:
+            return self._outcome_selection(node, subject, args[1:], env, mutable, expected, operand=operand)
         if subject.kind in self.ctx.adts:
             return self._adt_selection(node, subject, args[1:], env, mutable, expected, operand=operand)
         require(node, not node.value, f"expected ADT {node.value}, got {subject.kind}")
@@ -500,6 +585,8 @@ class Checker:
         for arm in args[1:]:
             pattern, value = arm.children
             require(pattern, pattern.value in {"ok", "err"}, "use ok and err patterns")
+            require(pattern, all(c.tag != "adt_err_pat" for c in pattern.children),
+                    f"{subject.kind} uses flat error variants without payloads", "ERROR")
             pat_keys = [c.value for c in pattern.children]
             pat_variants = [None] if pattern.value == "ok" else pat_keys
             require(pattern, pattern.value != "ok" or len(pat_keys) == 1, "ok pattern binds one value")
@@ -507,22 +594,159 @@ class Checker:
                 require(arm, variant in remaining, "unknown or repeated match arm", "ERROR")
                 remaining.remove(variant)
             local = env.copy()
+            ok_binder = pat_keys[0]
             if pattern.value == "ok":
-                bind(local, pattern, pat_keys[0], subject.kind.split("!")[0])
+                if ok_binder == "_":
+                    ok_binder = self._fresh_local("ignok", local)
+                bind(local, pattern, ok_binder, subject.kind.split("!")[0])
             if value.tag == "block":
                 branch = self.block(value, local, mutable, kind, operand=operand)
             else:
                 branch = self.expr(value, local, kind)
             if branch.kind != "never":
                 kind = branch.kind
-            for k_name in pat_keys:
-                arms.append(Expr(pattern.value, branch.kind, arm.at, k_name, (branch,)))
+            if pattern.value == "ok":
+                arms.append(Expr("ok", branch.kind, arm.at, ok_binder, (branch,)))
+            else:
+                for k_name in pat_keys:
+                    arms.append(Expr("err", branch.kind, arm.at, k_name, (branch,)))
         require(node, not remaining, "match must handle success and every error", "ERROR")
         result_kind = kind if kind is not None else "never"
         require(node, not operand or result_kind not in {"unit", "never"}, "operand match needs a value")
         if expected and result_kind != "never":
             self.check_expected(node, result_kind, expected)
         return Expr("match", result_kind, node.at, args=(subject, *arms))
+
+    def _outcome_selection(self, node, subject: Expr, arm_nodes, env, mutable, expected=None, *, operand=False) -> Expr:
+        out_info = self.ctx.payload_outcomes[subject.kind]
+        adt_info = self.ctx.adts[out_info.err_type]
+        by_variant = {v.name: (idx, v) for idx, v in enumerate(adt_info.variants)}
+        ok_branch: Expr | None = None
+        err_branches: dict[str, Expr] = {}
+        kind = expected
+
+        subj_var = self._fresh_local("outsubj", env)
+        base_env = {**env, subj_var: subject.kind}
+        subj_ref = Expr("var", subject.kind, node.at, subj_var)
+        err_ref = Expr("get", out_info.err_type, node.at, "err_val", (subj_ref,))
+
+        for arm in arm_nodes:
+            pat, rhs = arm.children
+            require(pat, pat.value in {"ok", "err"}, "use ok and err patterns", "ERROR")
+            if pat.value == "ok":
+                require(arm, ok_branch is None, "duplicate ok match arm", "ERROR")
+                require(pat, len(pat.children) == 1, "ok pattern binds one value", "ERROR")
+                b_node = pat.children[0]
+                arm_env = base_env.copy()
+                binder_lets = []
+                if b_node.value != "_":
+                    bind(arm_env, b_node, b_node.value, out_info.ok_type)
+                    proj = Expr("get", out_info.ok_type, b_node.at, "ok_val", (subj_ref,))
+                    binder_lets.append(Expr("let", out_info.ok_type, b_node.at, b_node.value, (proj,)))
+                branch_e = (self.block(rhs, arm_env, mutable, kind, operand=operand)
+                            if rhs.tag == "block" else self.expr(rhs, arm_env, kind))
+                if branch_e.kind != "never":
+                    kind = branch_e.kind
+                used_in_arm = {x.value for x in walk(branch_e) if x.op == "var"}
+                kept_lets = [lt for lt in binder_lets if lt.value in used_in_arm]
+                ok_branch = (Expr("block", branch_e.kind, arm.at, args=(*kept_lets, *branch_e.args))
+                             if branch_e.op == "block" else Expr("block", branch_e.kind, arm.at, args=(*kept_lets, branch_e)))
+            else:
+                if len(pat.children) == 1 and pat.children[0].tag == "adt_err_pat":
+                    inner = pat.children[0]
+                    raw_v = inner.value
+                    if "::" in raw_v:
+                        p_type, _, v_name = raw_v.partition("::")
+                        require(inner, p_type == out_info.err_type,
+                                f"pattern {raw_v} does not belong to {out_info.err_type}", "ERROR")
+                    else:
+                        v_name = raw_v
+                    require(inner, v_name in by_variant and v_name not in err_branches,
+                            f"unknown or repeated error variant {v_name}", "ERROR")
+                    _, v_info = by_variant[v_name]
+                    require(inner, len(inner.children) == len(v_info.fields),
+                            f"error variant {v_name} has {len(v_info.fields)} field(s), pattern bound {len(inner.children)}",
+                            "ERROR")
+                    arm_env = base_env.copy()
+                    binder_lets = []
+                    for b_node, (f_name, f_type) in zip(inner.children, v_info.fields):
+                        if b_node.value != "_":
+                            bind(arm_env, b_node, b_node.value, f_type)
+                            proj = Expr("get", f_type, b_node.at, f"{v_name}_{f_name}", (err_ref,))
+                            binder_lets.append(Expr("let", f_type, b_node.at, b_node.value, (proj,)))
+                    branch_e = (self.block(rhs, arm_env, mutable, kind, operand=operand)
+                                if rhs.tag == "block" else self.expr(rhs, arm_env, kind))
+                    if branch_e.kind != "never":
+                        kind = branch_e.kind
+                    used_in_arm = {x.value for x in walk(branch_e) if x.op == "var"}
+                    kept_lets = [lt for lt in binder_lets if lt.value in used_in_arm]
+                    err_branches[v_name] = (
+                        Expr("block", branch_e.kind, arm.at, args=(*kept_lets, *branch_e.args))
+                        if branch_e.op == "block" else Expr("block", branch_e.kind, arm.at, args=(*kept_lets, branch_e))
+                    )
+                else:
+                    v_names = []
+                    for c_node in pat.children:
+                        raw_v = c_node.value
+                        if "::" in raw_v:
+                            p_type, _, v_name = raw_v.partition("::")
+                            require(c_node, p_type == out_info.err_type,
+                                    f"pattern {raw_v} does not belong to {out_info.err_type}", "ERROR")
+                        else:
+                            v_name = raw_v
+                        require(c_node, v_name != "_", "wildcard '_' is forbidden on error types", "MATCH")
+                        require(c_node, v_name in by_variant and v_name not in err_branches and v_name not in v_names,
+                                f"unknown or repeated error variant {v_name}", "ERROR")
+                        _, v_info = by_variant[v_name]
+                        require(c_node, len(v_info.fields) == 0,
+                                f"error variant {v_name} carries {len(v_info.fields)} field(s); bind or ignore them with {v_name}(...)",
+                                "ERROR")
+                        v_names.append(v_name)
+                    arm_env = base_env.copy()
+                    branch_e = (self.block(rhs, arm_env, mutable, kind, operand=operand)
+                                if rhs.tag == "block" else self.expr(rhs, arm_env, kind))
+                    if branch_e.kind != "never":
+                        kind = branch_e.kind
+                    arm_blk = branch_e if branch_e.op == "block" else Expr("block", branch_e.kind, arm.at, args=(branch_e,))
+                    for vn in v_names:
+                        err_branches[vn] = arm_blk
+
+        expected_v = {v.name for v in adt_info.variants}
+        require(node, ok_branch is not None and set(err_branches) == expected_v,
+                "match must handle success and every error", "ERROR")
+        result_kind = kind if kind is not None else "never"
+        require(node, not operand or result_kind not in {"unit", "never"}, "operand match needs a value")
+        if expected and result_kind != "never":
+            self.check_expected(node, result_kind, expected)
+
+        def build_err_chain(pos: int) -> Expr:
+            v_info = adt_info.variants[pos]
+            yes_blk = err_branches[v_info.name]
+            if pos == len(adt_info.variants) - 1:
+                return yes_blk
+            no_e = build_err_chain(pos + 1)
+            no_blk = no_e if no_e.op == "block" else Expr("block", no_e.kind, node.at, args=(no_e,))
+            cond = Expr("==", "bool", yes_blk.at, "", (
+                Expr("get", "u8", yes_blk.at, "tag", (err_ref,)),
+                Expr("int", "u8", yes_blk.at, str(pos)),
+            ))
+            joined = no_blk.kind if yes_blk.kind == "never" else (
+                yes_blk.kind if no_blk.kind in {yes_blk.kind, "never"} else result_kind
+            )
+            return Expr("if", joined, yes_blk.at, args=(cond, yes_blk, no_blk))
+
+        err_tree = build_err_chain(0)
+        err_blk = err_tree if err_tree.op == "block" else Expr("block", err_tree.kind, node.at, args=(err_tree,))
+        is_ok_cond = Expr("==", "bool", node.at, "", (
+            Expr("get", "u8", node.at, "is_err", (subj_ref,)),
+            Expr("int", "u8", node.at, "0"),
+        ))
+        top_joined = err_blk.kind if ok_branch.kind == "never" else (
+            ok_branch.kind if err_blk.kind in {ok_branch.kind, "never"} else result_kind
+        )
+        top_if = Expr("if", top_joined, node.at, args=(is_ok_cond, ok_branch, err_blk))
+        subj_let = Expr("let", subject.kind, node.at, subj_var, (subject,))
+        return Expr("block", top_if.kind, node.at, args=(subj_let, top_if))
 
     def _adt_selection(self, node, subject: Expr, arm_nodes, env, mutable, expected=None, *, operand=False) -> Expr:
         adt_name = subject.kind
@@ -542,6 +766,36 @@ class Checker:
 
         for arm in arm_nodes:
             pat, rhs = arm.children
+            if pat.tag == "adt_group_pattern":
+                raw_list = [(pat, pat.value), *((c, c.value) for c in pat.children)]
+                group_names = []
+                for p_site, raw_v in raw_list:
+                    if "::" in raw_v:
+                        p_type, _, v_name = raw_v.partition("::")
+                        require(p_site, p_type == adt_name, f"pattern {raw_v} does not belong to {adt_name}", "MATCH")
+                    else:
+                        v_name = raw_v
+                    require(p_site, v_name != "_", f"wildcard '_' is forbidden in ADT match on {adt_name}", "MATCH")
+                    require(p_site, v_name in by_variant, f"unknown variant '{v_name}' on {adt_name}", "MATCH")
+                    require(p_site, v_name not in seen_arms and v_name not in group_names,
+                            f"duplicate variant arm '{v_name}' in match on {adt_name}", "MATCH")
+                    _, v_info = by_variant[v_name]
+                    require(p_site, len(v_info.fields) == 0,
+                            f"grouped variant '{v_name}' carries {len(v_info.fields)} field(s); match it individually",
+                            "MATCH")
+                    group_names.append(v_name)
+                arm_env = base_env.copy()
+                branch_e = (self.block(rhs, arm_env, mutable, kind, operand=operand)
+                            if rhs.tag == "block" else self.expr(rhs, arm_env, kind))
+                if branch_e.kind != "never":
+                    kind = branch_e.kind
+                arm_block = (branch_e if branch_e.op == "block"
+                             else Expr("block", branch_e.kind, arm.at, args=(branch_e,)))
+                for vn in group_names:
+                    seen_arms[vn] = arm
+                    arm_branches[vn] = arm_block
+                continue
+
             raw_v = pat.value
             if "::" in raw_v:
                 p_type, _, v_name = raw_v.partition("::")
@@ -558,6 +812,8 @@ class Checker:
             arm_env = base_env.copy()
             binder_lets = []
             for b_node, (f_name, f_type) in zip(pat.children, v_info.fields):
+                if b_node.value == "_":
+                    continue
                 bind(arm_env, b_node, b_node.value, f_type)
                 proj = Expr("get", f_type, b_node.at, f"{v_name}_{f_name}", (subj_ref,))
                 binder_lets.append(Expr("let", f_type, b_node.at, b_node.value, (proj,)))
@@ -647,7 +903,7 @@ class Checker:
                     ann, _, _ = self._expand_sized_type(item.children[0], item.children[0].value)
                     check_kind(item.children[0], ann, self.types, sizes=self.sizes, ctx=self.ctx)
                 value = self.expr(item.children[-1], local, ann)
-                require(item, "!" not in value.kind,
+                require(item, "!" not in value.kind and value.kind not in self.ctx.payload_outcomes,
                         "handle checked results immediately with try or match", "ERROR")
                 require(item, value.kind not in {"unit", "never"}, "binding needs a value")
                 bind(local, item, item.value, value.kind)
@@ -752,6 +1008,11 @@ class Checker:
             if not self.ghost_mode and name in self.ghost_vars:
                 raise Diagnostic("E-GHOST-LEAK", node.at,
                                  f"ghost binding '{name}' cannot be used in executable runtime code")
+            if not env.get(name) and not logic and expected in self.ctx.adts:
+                adt_info = self.ctx.adts[expected]
+                if any(v.name == name and len(v.fields) == 0 for v in adt_info.variants):
+                    built = self._construct_adt_variant_expr(node, expected, name, (), env)
+                    return make(built.op, built.kind, built.value, built.args)
             require(node, env.get(name), f"unbound name {name}", "NAME")
             require(node, not env[name].startswith("&"), "loans cannot be copied or escape", "CAPABILITY")
             return make("var", env[name], name)
@@ -973,29 +1234,63 @@ class Checker:
         if tag == "is":
             subject, pattern = args
             value = read(subject)
+            if value.kind in self.ctx.payload_outcomes:
+                require(node, logic and pattern.value == "err" and len(pattern.children) == 1,
+                        "use match in code or 'r is ok(v) => ...' / 'r is err(...) => ...' in a postcondition")
+                out_info = self.ctx.payload_outcomes[value.kind]
+                adt_info = self.ctx.adts[out_info.err_type]
+                err_proj = Expr("get", out_info.err_type, node.at, "err_val", (value,))
+                is_err_flag = Expr("==", "bool", node.at, "", (
+                    Expr("get", "u8", node.at, "is_err", (value,)),
+                    Expr("int", "u8", node.at, "1"),
+                ))
+                inner_p = pattern.children[0]
+                raw_v = inner_p.value.partition("::")[2] if "::" in inner_p.value else inner_p.value
+                hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
+                require(inner_p, hit is not None, f"undeclared error {raw_v}")
+                v_idx, v_info = hit
+                if inner_p.tag == "adt_err_pat":
+                    require(inner_p, len(inner_p.children) == len(v_info.fields)
+                            and all(b.value == "_" for b in inner_p.children),
+                            f"use 'r is err({raw_v}(...)) => ...' to bind error payload fields", "MATCH")
+                else:
+                    require(inner_p, len(v_info.fields) == 0,
+                            f"error variant {raw_v} carries {len(v_info.fields)} field(s); write err({raw_v}(_)) or bind with '=>'",
+                            "MATCH")
+                tag_eq = Expr("==", "bool", node.at, "", (
+                    Expr("get", "u8", node.at, "tag", (err_proj,)),
+                    Expr("int", "u8", node.at, str(v_idx)),
+                ))
+                return make("and", "bool", children=[is_err_flag, tag_eq])
             if value.kind in self.ctx.adts:
                 require(node, not self._is_hidden_opaque(value.kind),
                         f"external module '{self.caller_module}' cannot inspect opaque type {value.kind}", "E-OPAQUE")
+                require(pattern, pattern.tag != "adt_group_pattern",
+                        "grouped patterns belong in match arms, not 'is' expressions", "MATCH")
                 adt_info = self.ctx.adts[value.kind]
                 raw_v = pattern.value.partition("::")[2] if "::" in pattern.value else pattern.value
                 hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
                 require(pattern, hit is not None, f"unknown variant {raw_v} on {value.kind}", "MATCH")
                 v_idx, v_info = hit
-                require(pattern, len(pattern.children) == 0,
-                        f"use 'match' or '{subject.value if subject.tag == 'name' else '...'} is {raw_v}(...) => ...' to bind payload fields",
-                        "MATCH")
-                require(pattern, len(v_info.fields) == 0,
-                        f"variant {raw_v} carries {len(v_info.fields)} field(s); bind them in match or '=>'", "MATCH")
+                if len(v_info.fields) > 0:
+                    require(pattern, len(pattern.children) == len(v_info.fields)
+                            and all(b.value == "_" for b in pattern.children),
+                            f"use 'match', '{raw_v}(_)', or '... is {raw_v}(...) => ...' for payload variant {raw_v}",
+                            "MATCH")
+                else:
+                    require(pattern, len(pattern.children) == 0,
+                            f"variant {raw_v} has 0 fields", "MATCH")
                 return make("==", "bool", children=[
                     Expr("get", "u8", node.at, "tag", (value,)),
                     Expr("int", "u8", node.at, str(v_idx)),
                 ])
             if value.kind.startswith("?") and "!" not in value.kind:
                 require(node, pattern.value in {"none", "some"}, "expected an option pattern")
-                if pattern.children:
+                if pattern.children and pattern.children[0].value != "_":
                     bind(env.copy(), pattern.children[0], pattern.children[0].value, value.kind[1:])
                 return make("is_" + pattern.value, "bool", children=[value])
-            require(node, logic and "!" in value.kind and pattern.value == "err" and len(pattern.children) == 1,
+            require(node, logic and "!" in value.kind and pattern.value == "err" and len(pattern.children) == 1
+                    and pattern.children[0].tag != "adt_err_pat",
                     "use match in code or 'r is ok(v) => ...' in a postcondition")
             error = pattern.children[0].value
             require(node, error in variants(self.types, value.kind), f"undeclared error {error}")
@@ -1006,6 +1301,58 @@ class Checker:
             if name == "=>" and left.tag == "is":
                 subject, pattern = left.children
                 subj_val = read(subject)
+                if subj_val.kind in self.ctx.payload_outcomes:
+                    out_info = self.ctx.payload_outcomes[subj_val.kind]
+                    if pattern.value == "ok":
+                        require(pattern, len(pattern.children) == 1, "ok pattern binds one value")
+                        local = env.copy()
+                        subst_map = {}
+                        b_name = pattern.children[0].value
+                        if b_name != "_":
+                            bind(local, pattern, b_name, out_info.ok_type)
+                            subst_map[b_name] = Expr("get", out_info.ok_type, pattern.at, "ok_val", (subj_val,))
+                        rhs_checked = self.expr(right, local, "bool", logic=True)
+                        def _subst_ok(ce: Expr) -> Expr:
+                            if ce.op == "var" and ce.value in subst_map:
+                                return subst_map[ce.value]
+                            return Expr(ce.op, ce.kind, ce.at, ce.value, tuple(_subst_ok(c) for c in ce.args))
+                        is_ok_cond = Expr("==", "bool", left.at, "", (
+                            Expr("get", "u8", left.at, "is_err", (subj_val,)),
+                            Expr("int", "u8", left.at, "0"),
+                        ))
+                        return make("=>", "bool", children=[is_ok_cond, _subst_ok(rhs_checked)])
+                    if pattern.value == "err" and len(pattern.children) == 1 and pattern.children[0].tag == "adt_err_pat":
+                        inner_p = pattern.children[0]
+                        adt_info = self.ctx.adts[out_info.err_type]
+                        raw_v = inner_p.value.partition("::")[2] if "::" in inner_p.value else inner_p.value
+                        hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == raw_v), None)
+                        require(inner_p, hit is not None, f"unknown error variant {raw_v}", "ERROR")
+                        v_idx, v_info = hit
+                        require(inner_p, len(inner_p.children) == len(v_info.fields),
+                                f"error variant {raw_v} has {len(v_info.fields)} field(s)", "ERROR")
+                        err_proj = Expr("get", out_info.err_type, left.at, "err_val", (subj_val,))
+                        local = env.copy()
+                        subst_map = {}
+                        for b_node, (f_name, f_type) in zip(inner_p.children, v_info.fields):
+                            if b_node.value != "_":
+                                bind(local, b_node, b_node.value, f_type)
+                                subst_map[b_node.value] = Expr("get", f_type, b_node.at, f"{raw_v}_{f_name}", (err_proj,))
+                        rhs_checked = self.expr(right, local, "bool", logic=True)
+                        def _subst_err(ce: Expr) -> Expr:
+                            if ce.op == "var" and ce.value in subst_map:
+                                return subst_map[ce.value]
+                            return Expr(ce.op, ce.kind, ce.at, ce.value, tuple(_subst_err(c) for c in ce.args))
+                        cond_e = Expr("and", "bool", left.at, "", (
+                            Expr("==", "bool", left.at, "", (
+                                Expr("get", "u8", left.at, "is_err", (subj_val,)),
+                                Expr("int", "u8", left.at, "1"),
+                            )),
+                            Expr("==", "bool", left.at, "", (
+                                Expr("get", "u8", left.at, "tag", (err_proj,)),
+                                Expr("int", "u8", left.at, str(v_idx)),
+                            )),
+                        ))
+                        return make("=>", "bool", children=[cond_e, _subst_err(rhs_checked)])
                 if subj_val.kind in self.ctx.adts and pattern.children:
                     adt_info = self.ctx.adts[subj_val.kind]
                     raw_v = pattern.value.partition("::")[2] if "::" in pattern.value else pattern.value
@@ -1017,8 +1364,9 @@ class Checker:
                     local = env.copy()
                     subst_map = {}
                     for b_node, (f_name, f_type) in zip(pattern.children, v_info.fields):
-                        bind(local, b_node, b_node.value, f_type)
-                        subst_map[b_node.value] = Expr("get", f_type, b_node.at, f"{raw_v}_{f_name}", (subj_val,))
+                        if b_node.value != "_":
+                            bind(local, b_node, b_node.value, f_type)
+                            subst_map[b_node.value] = Expr("get", f_type, b_node.at, f"{raw_v}_{f_name}", (subj_val,))
                     rhs_checked = self.expr(right, local, "bool", logic=True)
                     def _subst_core(ce: Expr) -> Expr:
                         if ce.op == "var" and ce.value in subst_map:
@@ -1036,6 +1384,8 @@ class Checker:
                 require(node, (value.kind.startswith("?") and "!" not in value.kind) if option
                         else "!" in value.kind, "wrong result or option pattern")
                 local, key = env.copy(), pattern.children[0].value
+                if key == "_":
+                    key = self._fresh_local("ignw", local)
                 bind(local, pattern, key, value.kind[1:] if option else value.kind.split("!")[0])
                 return make("when_" + pattern.value, "bool", key,
                             [value, self.expr(right, local, "bool", logic=True)])
@@ -1088,6 +1438,49 @@ class Checker:
             return self.branch(node, env, {}, expected, operand=True)
         if tag == "unary" and name == "try":
             operand = read(args[0])
+            if operand.kind in self.ctx.payload_outcomes:
+                src_out = self.ctx.payload_outcomes[operand.kind]
+                dst_out = self.ctx.payload_outcomes.get(self.output)
+                require(node, dst_out is not None,
+                        "try on payload error requires caller declaring a compatible payload error set", "ERROR")
+                tmp_var = self._fresh_local("tryp", env)
+                tmp_ref = Expr("var", operand.kind, node.at, tmp_var)
+                src_err_ref = Expr("get", src_out.err_type, node.at, "err_val", (tmp_ref,))
+                widened_err = self._widen_adt_expr(node, src_err_ref, src_out.err_type, dst_out.err_type)
+                ret_err = self._construct_outcome_err(node, dst_out, widened_err)
+                is_err_c = Expr("==", "bool", node.at, "", (
+                    Expr("get", "u8", node.at, "is_err", (tmp_ref,)),
+                    Expr("int", "u8", node.at, "1"),
+                ))
+                check_if = Expr("if", "unit", node.at, args=(
+                    is_err_c,
+                    Expr("block", "never", node.at, args=(Expr("return", "never", node.at, args=(ret_err,)),)),
+                    Expr("block", "unit", node.at),
+                ))
+                ok_proj = Expr("get", src_out.ok_type, node.at, "ok_val", (tmp_ref,))
+                return make("block", src_out.ok_type, children=[
+                    Expr("let", operand.kind, node.at, tmp_var, (operand,)),
+                    check_if,
+                    ok_proj,
+                ])
+            if "!" in operand.kind and self.output in self.ctx.payload_outcomes:
+                src_errs = variants(self.types, operand.kind)
+                dst_out = self.ctx.payload_outcomes[self.output]
+                dst_adt = self.ctx.adts[dst_out.err_type]
+                dst_flat = {v.name for v in dst_adt.variants if len(v.fields) == 0}
+                require(node, src_errs and set(src_errs) <= dst_flat,
+                        "try needs a caller declaring all propagated errors", "ERROR")
+                payload_k = operand.kind.split("!")[0]
+                ok_var = self._fresh_local("tryok", env)
+                ok_arm = Expr("ok", payload_k, node.at, ok_var, (Expr("var", payload_k, node.at, ok_var),))
+                err_arms = []
+                for sv in src_errs:
+                    ev_e = self._construct_adt_variant_expr(node, dst_out.err_type, sv, (), env)
+                    ret_out = self._construct_outcome_err(node, dst_out, ev_e)
+                    err_arms.append(Expr("err", "never", node.at, sv, (
+                        Expr("block", "never", node.at, args=(Expr("return", "never", node.at, args=(ret_out,)),)),
+                    )))
+                return make("match", payload_k, children=[operand, ok_arm, *err_arms])
             errors = variants(self.types, operand.kind)
             require(node, errors and set(errors) <= set(variants(self.types, self.output)),
                     "try needs a caller declaring all propagated errors", "ERROR")
@@ -1095,6 +1488,15 @@ class Checker:
         if tag == "match":
             return self.selection(node, env, {}, expected, operand=True)
         if tag == "call" and name in {"ok", "err"}:
+            if expected and expected in self.ctx.payload_outcomes:
+                require(node, len(args) == 1, f"unexpected {name}", "ERROR")
+                out_info = self.ctx.payload_outcomes[expected]
+                if name == "ok":
+                    built = self._construct_outcome_ok(node, out_info, read(args[0], out_info.ok_type))
+                    return make(built.op, built.kind, built.value, built.args)
+                err_expr = read(args[0], out_info.err_type)
+                built = self._construct_outcome_err(node, out_info, err_expr)
+                return make(built.op, built.kind, built.value, built.args)
             require(node, expected and "!" in expected and len(args) == 1, f"unexpected {name}", "ERROR")
             if name == "ok":
                 return make("ok", expected, children=[read(args[0], expected.split("!")[0])])
@@ -1103,33 +1505,39 @@ class Checker:
             return make("err", expected, args[0].value)
         if tag == "adt_construct":
             adt_name, _, v_name = name.partition("::")
-            from unified_frontend import default_core_expr, ensure_field_types_in_kind
-            ensure_field_types_in_kind(adt_name, self.types, self.ctx)
-            require(node, not self._is_hidden_opaque(adt_name),
-                    f"external module '{self.caller_module}' cannot construct opaque type {adt_name}", "E-OPAQUE")
-            adt_info = self.ctx.adts.get(adt_name)
-            require(node, adt_info is not None, f"unknown payload sum type {adt_name}")
-            hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
-            require(node, hit is not None, f"unknown variant {v_name} on {adt_name}", "TYPE")
-            v_idx, v_info = hit
-            require(node, len(args) == len(v_info.fields),
-                    f"{adt_name}::{v_name} expects {len(v_info.fields)} argument(s), got {len(args)}")
-            field_exprs = [Expr("field", "u8", node.at, "tag", (Expr("int", "u8", node.at, str(v_idx)),))]
-            active_vals = {
-                f"{v_name}_{f_name}": read(arg_n, f_type)
-                for arg_n, (f_name, f_type) in zip(args, v_info.fields)
-            }
-            for v2 in adt_info.variants:
-                for fn2, ft2 in v2.fields:
-                    col = f"{v2.name}_{fn2}"
-                    val_e = active_vals[col] if col in active_vals else default_core_expr(
-                        ft2, adt_info.inactive_defaults[col], node.at, self.types
-                    )
-                    field_exprs.append(Expr("field", ft2, node.at, col, (val_e,)))
-            return make("construct", adt_name, adt_name, field_exprs)
+            built = self._construct_adt_variant_expr(node, adt_name, v_name, args, env)
+            return make(built.op, built.kind, built.value, built.args)
+        if (tag == "call" and expected in self.ctx.adts
+                and name not in env and name not in self.functions and name not in self.types):
+            adt_info = self.ctx.adts[expected]
+            if any(v.name == name for v in adt_info.variants):
+                built = self._construct_adt_variant_expr(node, expected, name, args, env)
+                return make(built.op, built.kind, built.value, built.args)
         if tag == "val_unwrap" or (tag == "call" and name == "val" and name not in env and name not in self.functions):
             require(node, len(args) == 1, "val(...) takes one checked result argument")
             inner = read(args[0])
+            if inner.kind in self.ctx.payload_outcomes:
+                out_info = self.ctx.payload_outcomes[inner.kind]
+                if tag == "val_unwrap":
+                    require(node, name == out_info.err_type,
+                            f"val[{name}] expected error set {name}, got {out_info.err_type}", "ERROR")
+                tmp_var = self._fresh_local("valp", env)
+                tmp_ref = Expr("var", inner.kind, node.at, tmp_var)
+                probe_res_k = f"{inner.kind}!Invalid[{inner.kind}]"
+                is_ok_c = Expr("==", "bool", node.at, "", (
+                    Expr("get", "u8", node.at, "is_err", (tmp_ref,)),
+                    Expr("int", "u8", node.at, "0"),
+                ))
+                probe_if = Expr("if", probe_res_k, node.at, args=(
+                    is_ok_c,
+                    Expr("block", probe_res_k, node.at, args=(Expr("ok", probe_res_k, node.at, args=(tmp_ref,)),)),
+                    Expr("block", probe_res_k, node.at, args=(Expr("err", probe_res_k, node.at, "invalid"),)),
+                ))
+                unwrapped = Expr("val_unwrap", inner.kind, node.at, args=(probe_if,))
+                return make("block", out_info.ok_type, children=[
+                    Expr("let", inner.kind, node.at, tmp_var, (inner,)),
+                    Expr("get", out_info.ok_type, node.at, "ok_val", (unwrapped,)),
+                ])
             src_errs = variants(self.types, inner.kind)
             require(node, src_errs, "val(...) expects a checked result T ! E", "ERROR")
             if tag == "val_unwrap":
@@ -1139,35 +1547,108 @@ class Checker:
             return make("val_unwrap", inner.kind.split("!")[0], children=[inner])
         if tag == "try_else":
             inner = read(args[0])
+            dst_is_payload = self.output in self.ctx.payload_outcomes
+            dst_flat_errs = set(variants(self.types, self.output)) if not dst_is_payload else set()
+            require(node, dst_is_payload or bool(dst_flat_errs),
+                    "try-else needs a caller declaring a checked result", "ERROR")
+
+            def _build_dst_return_err(m_at, rhs_node, arm_env) -> Expr:
+                if dst_is_payload:
+                    dst_out = self.ctx.payload_outcomes[self.output]
+                    err_e = self.expr(rhs_node, arm_env, dst_out.err_type)
+                    ret_val = self._construct_outcome_err(rhs_node, dst_out, err_e)
+                else:
+                    require(rhs_node, rhs_node.tag == "name" and rhs_node.value in dst_flat_errs,
+                            f"undeclared caller error variant {rhs_node.value!r}", "ERROR")
+                    ret_val = Expr("err", self.output, m_at, rhs_node.value)
+                return Expr("block", "never", m_at, args=(
+                    Expr("return", "never", m_at, args=(ret_val,)),
+                ))
+
+            if inner.kind in self.ctx.payload_outcomes:
+                src_out = self.ctx.payload_outcomes[inner.kind]
+                src_adt = self.ctx.adts[src_out.err_type]
+                if name:
+                    require(node, name == src_out.err_type,
+                            f"try_map[{name}] expected error set {name}, got {src_out.err_type}", "ERROR")
+                by_v = {v.name: (idx, v) for idx, v in enumerate(src_adt.variants)}
+                tmp_var = self._fresh_local("tryep", env)
+                base_env = {**env, tmp_var: inner.kind}
+                tmp_ref = Expr("var", inner.kind, node.at, tmp_var)
+                err_ref = Expr("get", src_out.err_type, node.at, "err_val", (tmp_ref,))
+                mapped_arms: dict[str, Expr] = {}
+                for m_node in args[1:]:
+                    src_v = m_node.value
+                    require(m_node, src_v not in mapped_arms and src_v in by_v,
+                            f"unknown or duplicate mapped error variant {src_v}", "ERROR")
+                    _, v_info = by_v[src_v]
+                    binders = m_node.children[:-1]
+                    rhs_node = m_node.children[-1]
+                    require(m_node, len(binders) == len(v_info.fields),
+                            f"error variant {src_v} has {len(v_info.fields)} field(s), try-else bound {len(binders)}",
+                            "ERROR")
+                    arm_env = base_env.copy()
+                    binder_lets = []
+                    for b_node, (f_name, f_type) in zip(binders, v_info.fields):
+                        if b_node.value != "_":
+                            bind(arm_env, b_node, b_node.value, f_type)
+                            proj = Expr("get", f_type, b_node.at, f"{src_v}_{f_name}", (err_ref,))
+                            binder_lets.append(Expr("let", f_type, b_node.at, b_node.value, (proj,)))
+                    ret_blk = _build_dst_return_err(m_node.at, rhs_node, arm_env)
+                    used_in_ret = {x.value for x in walk(ret_blk) if x.op == "var"}
+                    kept_lets = [lt for lt in binder_lets if lt.value in used_in_ret]
+                    mapped_arms[src_v] = Expr("block", "never", m_node.at, args=(*kept_lets, *ret_blk.args))
+                expected_vs = tuple(v.name for v in src_adt.variants)
+                if set(mapped_arms) != set(expected_vs):
+                    raise Diagnostic("ERROR", node.at,
+                                     f"error mapping must cover exact variants {expected_vs}, got {sorted(mapped_arms)}")
+
+                def build_map_err_chain(pos: int) -> Expr:
+                    sv = src_adt.variants[pos]
+                    yes_blk = mapped_arms[sv.name]
+                    if pos == len(src_adt.variants) - 1:
+                        return yes_blk
+                    no_e = build_map_err_chain(pos + 1)
+                    no_blk = no_e if no_e.op == "block" else Expr("block", "never", node.at, args=(no_e,))
+                    cond = Expr("==", "bool", yes_blk.at, "", (
+                        Expr("get", "u8", yes_blk.at, "tag", (err_ref,)),
+                        Expr("int", "u8", yes_blk.at, str(pos)),
+                    ))
+                    return Expr("if", "never", yes_blk.at, args=(cond, yes_blk, no_blk))
+
+                err_dispatch = build_map_err_chain(0)
+                err_disp_blk = err_dispatch if err_dispatch.op == "block" else Expr("block", "never", node.at, args=(err_dispatch,))
+                is_err_c = Expr("==", "bool", node.at, "", (
+                    Expr("get", "u8", node.at, "is_err", (tmp_ref,)),
+                    Expr("int", "u8", node.at, "1"),
+                ))
+                guard_if = Expr("if", "unit", node.at, args=(is_err_c, err_disp_blk, Expr("block", "unit", node.at)))
+                return make("block", src_out.ok_type, children=[
+                    Expr("let", inner.kind, node.at, tmp_var, (inner,)),
+                    guard_if,
+                    Expr("get", src_out.ok_type, node.at, "ok_val", (tmp_ref,)),
+                ])
+
             src_errs = variants(self.types, inner.kind)
             require(node, src_errs, "try-else expects a checked result T ! E", "ERROR")
             if name:
                 dom = self.types.get(name)
                 require(node, dom is not None and dom.errors == src_errs,
                         f"try_map[{name}] expected error set {name}, got {inner.kind}", "ERROR")
-            dst_errs = set(variants(self.types, self.output))
-            require(node, dst_errs, "try-else needs a caller declaring a checked result", "ERROR")
             mapping = {}
             for m_node in args[1:]:
                 src_v = m_node.value
-                require(m_node, m_node.children[0].tag == "name", "expected destination error variant name", "ERROR")
-                dst_v = m_node.children[0].value
+                require(m_node, len(m_node.children) == 1,
+                        f"flat error variant {src_v} has no payload binders", "ERROR")
                 require(m_node, src_v not in mapping, f"duplicate mapped error variant {src_v}", "ERROR")
-                require(m_node, dst_v in dst_errs, f"undeclared caller error variant {dst_v}", "ERROR")
-                mapping[src_v] = (m_node.at, dst_v)
+                mapping[src_v] = _build_dst_return_err(m_node.at, m_node.children[0], env)
             if set(mapping) != set(src_errs):
                 raise Diagnostic("ERROR", node.at,
                                  f"error mapping must cover exact variants {src_errs}, got {sorted(mapping)}")
             payload_k = inner.kind.split("!")[0]
             ok_var = self._fresh_local("tryok", env)
             ok_arm = Expr("ok", payload_k, node.at, ok_var, (Expr("var", payload_k, node.at, ok_var),))
-            err_arms = []
-            for sv in src_errs:
-                m_at, dv = mapping[sv]
-                ret_blk = Expr("block", "never", m_at, args=(
-                    Expr("return", "never", m_at, args=(Expr("err", self.output, m_at, dv),)),
-                ))
-                err_arms.append(Expr("err", "never", m_at, sv, (ret_blk,)))
+            err_arms = [Expr("err", "never", node.at, sv, (mapping[sv],)) for sv in src_errs]
             return make("match", payload_k, children=[inner, ok_arm, *err_arms])
         if tag in {"record", "update"} or tag == "validate" or (tag == "call" and name in self.types):
             kind = expected if tag == "record" else env.get(name) if tag == "update" else name

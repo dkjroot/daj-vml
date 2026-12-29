@@ -32,6 +32,15 @@ class AdtInfo:
 
 
 @dataclass(frozen=True)
+class PayloadOutcomeInfo:
+    outcome_type: str
+    ok_type: str
+    err_type: str
+    default_ok: object
+    default_err: object
+
+
+@dataclass(frozen=True)
 class RefineInfo:
     name: str
     base_type: str
@@ -91,6 +100,7 @@ class UnifiedContext:
     platform_policies: dict[str, object] = field(default_factory=dict)
     platform_scopes: list[object] = field(default_factory=list)
     device_specs: list[object] = field(default_factory=list)
+    payload_outcomes: dict[str, PayloadOutcomeInfo] = field(default_factory=dict)
 
     def clone(self, *, module_name: str | None = None) -> "UnifiedContext":
         return UnifiedContext(
@@ -110,6 +120,7 @@ class UnifiedContext:
             platform_policies=dict(self.platform_policies),
             platform_scopes=list(self.platform_scopes),
             device_specs=list(self.device_specs),
+            payload_outcomes=dict(self.payload_outcomes),
         )
 
 
@@ -309,26 +320,42 @@ def register_adt_node(node: Node, types: dict[str, Domain], ctx: UnifiedContext,
     valid_node = node.children[-1]
     require(node, len(variant_nodes) >= 1, f"ADT {name} requires at least one variant")
 
+    expanded_specs: list[tuple[Node, str, list[tuple[Node, str, str]]]] = []
+    for v_node in variant_nodes:
+        if v_node.tag == "include_error":
+            inc_name = v_node.value
+            if inc_name in ctx.adts:
+                for inc_v in ctx.adts[inc_name].variants:
+                    expanded_specs.append(
+                        (v_node, inc_v.name, [(v_node, fn, ft) for fn, ft in inc_v.fields])
+                    )
+            elif inc_name in types and types[inc_name].errors:
+                for ev in types[inc_name].errors:
+                    expanded_specs.append((v_node, ev, []))
+            else:
+                raise Diagnostic("ERROR", v_node.at, f"unknown included error set {inc_name}")
+        else:
+            expanded_specs.append(
+                (v_node, v_node.value, [(f_node, f_node.value, f_node.children[0].value) for f_node in v_node.children])
+            )
+
     seen_v: set[str] = set()
     variants_info: list[VariantInfo] = []
     fields: list[tuple[str, str]] = [("tag", "u8")]
     inactive_defaults: dict[str, object] = {}
-    zero_clauses: list[str] = [f"tag < {len(variant_nodes)}"]
+    zero_clauses: list[str] = [f"tag < {len(expanded_specs)}"]
 
-    for idx, v_node in enumerate(variant_nodes):
-        v_name = v_node.value
-        require(v_node, NAME.fullmatch(v_name) and v_name not in seen_v,
-                f"invalid or duplicate variant {v_name}", "NAME")
+    for idx, (site_n, v_name, raw_fields) in enumerate(expanded_specs):
+        require(site_n, NAME.fullmatch(v_name) and v_name not in seen_v,
+                f"invalid or duplicate variant {v_name}", "ERROR" if site_n.tag == "include_error" else "NAME")
         seen_v.add(v_name)
         v_fields: list[tuple[str, str]] = []
         seen_f: set[str] = set()
-        for f_node in v_node.children:
-            f_name = f_node.value
-            f_type = f_node.children[0].value
-            require(f_node, f_name not in seen_f, f"duplicate field {f_name} in variant {v_name}", "NAME")
+        for f_site, f_name, f_type in raw_fields:
+            require(f_site, f_name not in seen_f, f"duplicate field {f_name} in variant {v_name}", "NAME")
             seen_f.add(f_name)
             ensure_field_types_in_kind(f_type, types, ctx, timeout_ms=timeout_ms)
-            check_kind(f_node, f_type, types, ctx=ctx)
+            check_kind(f_site, f_type, types, ctx=ctx)
             col = f"{v_name}_{f_name}"
             fields.append((col, f_type))
             v_fields.append((f_name, f_type))
@@ -361,6 +388,88 @@ def register_adt_node(node: Node, types: dict[str, Domain], ctx: UnifiedContext,
     types[name] = dom
     ctx.adts[name] = AdtInfo(name, tuple(variants_info), inactive_defaults)
     return dom
+
+
+def ensure_payload_outcome_type(
+    ok_type: str,
+    err_type: str,
+    types: dict[str, Domain],
+    ctx: UnifiedContext,
+    *,
+    timeout_ms: int = 5000,
+) -> str:
+    """Materialize a tagged-product `Outcome__<ok>__<err>` Domain for `T ! PayloadErr` return signatures."""
+    from domain_core import Checker
+    from domain_proof import Proof
+
+    s_ok = re.sub(r"[^A-Za-z0-9_]", "_", ok_type)
+    out_name = f"Outcome__{s_ok}__{err_type}"
+    if out_name in ctx.payload_outcomes and out_name in types:
+        return out_name
+
+    ensure_field_types_in_kind(ok_type, types, ctx, timeout_ms=timeout_ms)
+    def_ok = sample_inhabitant(ok_type, types, timeout_ms=timeout_ms)
+    def_err = sample_inhabitant(err_type, types, timeout_ms=timeout_ms)
+
+    zero_clauses = ["is_err <= 1"]
+    if ok_type in RANGES and def_ok == 0:
+        zero_clauses.append("(is_err == 1 => ok_val == 0)")
+    elif ok_type == "bool" and def_ok is False:
+        zero_clauses.append("(is_err == 1 => not ok_val)")
+    elif ok_type.startswith("?"):
+        zero_clauses.append("(is_err == 1 => (ok_val is none))")
+    if isinstance(def_err, dict) and "tag" in def_err:
+        zero_clauses.append(f"(is_err == 0 => err_val.tag == {int(def_err['tag'])})")
+        v0 = ctx.adts[err_type].variants[int(def_err["tag"])]
+        for fn0, ft0 in v0.fields:
+            col0 = f"{v0.name}_{fn0}"
+            sv0 = def_err[col0]
+            if ft0 in RANGES:
+                zero_clauses.append(f"(is_err == 0 => err_val.{col0} == {int(sv0)})")
+            elif ft0 == "bool" and sv0 is False:
+                zero_clauses.append(f"(is_err == 0 => not err_val.{col0})")
+
+    fields = (("is_err", "u8"), ("ok_val", ok_type), ("err_val", err_type))
+    rule_ast = parse(
+        f"type T = u8 valid {' and '.join(zero_clauses)}",
+        fragment="types",
+        domain=True,
+    ).children[0].children[-1].children[0]
+    rule_expr = Checker(types, {}, ctx=ctx).expr(rule_ast, dict(fields), "bool", logic=True)
+    dom = Domain(out_name, fields=fields, rule=rule_expr)
+    validate_rule(dom, types)
+    Proof(types, timeout_ms).check_type(dom)
+    types[out_name] = dom
+    ctx.payload_outcomes[out_name] = PayloadOutcomeInfo(out_name, ok_type, err_type, def_ok, def_err)
+    ctx.synthesized_entries.add(out_name)
+    return out_name
+
+
+def decode_adt_value(ctx: UnifiedContext, kind: str, raw: object) -> object:
+    """Decode a Core/Wasm/C99 tagged-product ADT or payload `Outcome` value into human-readable JSON."""
+    if kind in ctx.payload_outcomes and isinstance(raw, dict):
+        info = ctx.payload_outcomes[kind]
+        if int(raw["is_err"]) == 0:
+            return {"ok": decode_adt_value(ctx, info.ok_type, raw["ok_val"])}
+        return {"err": decode_adt_value(ctx, info.err_type, raw["err_val"])}
+    if kind in ctx.adts and isinstance(raw, dict):
+        adt = ctx.adts[kind]
+        v = adt.variants[int(raw["tag"])]
+        if not v.fields:
+            return {"variant": v.name}
+        return {
+            "variant": v.name,
+            "fields": {fn: decode_adt_value(ctx, ft, raw[f"{v.name}_{fn}"]) for fn, ft in v.fields},
+        }
+    if kind.startswith("[") and isinstance(raw, list):
+        elem = element(kind)
+        return [decode_adt_value(ctx, elem, item) for item in raw]
+    if kind.startswith("?"):
+        if raw is None:
+            return None
+        if isinstance(raw, dict) and "some" in raw:
+            return {"some": decode_adt_value(ctx, kind[1:], raw["some"])}
+    return raw
 
 
 def register_refine_node(node: Node, types: dict[str, Domain], ctx: UnifiedContext, *,
@@ -464,8 +573,8 @@ def register_arena_node(
 
     require(node, 1 <= capacity <= 8, "One Core capability arena capacity must be 1..8", "LIMIT")
     node_dom = types.get(node_type)
-    require(node_t_node, node_dom and node_dom.fields and not node_dom.size and node_type not in ctx.adts,
-            f"arena node type {node_type} must be a declared record type")
+    require(node_t_node, node_dom and node_dom.fields and not node_dom.size,
+            f"arena node type {node_type} must be a declared record or sum type")
     require(node, arena_name not in types and handle_name not in types and arena_name not in ctx.arenas,
             f"duplicate arena or handle name {arena_name} / {handle_name}", "NAME")
 
@@ -477,8 +586,9 @@ def register_arena_node(
         ctx.synthesized_entries.add("ArenaError")
         added_types.append(("ArenaError", t_err, err_src))
 
+    is_adt_node = node_type in ctx.adts
     slot_name = f"{arena_name}Slot"
-    slot_fields = [("used", "u32"), *node_dom.fields]
+    slot_fields = [("used", "u32"), ("item", node_type)] if is_adt_node else [("used", "u32"), *node_dom.fields]
     slot_s = ", ".join(f"{k}: {v}" for k, v in slot_fields)
     decl_specs = [
         (handle_name, f"type {handle_name} = u32 valid it < {capacity}"),
@@ -498,36 +608,63 @@ def register_arena_node(
     ctx.arenas[arena_name] = ArenaInfo(arena_name, handle_name, node_type, capacity)
 
     low = arena_name.lower()
-    proj_pairs = ", ".join(f"{k}: a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
-    post_eqs = " and ".join(f"r.{k} == a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
-    changes_set = ", ".join(f"a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
-    writes_set = "\n".join(f"  a.slots[u32(id)].{k} = val.{k};" for k, _ in node_dom.fields)
-    post_set = "\n".join(f"  post a.slots[u32(id)].{k} == val.{k}" for k, _ in node_dom.fields)
-
-    all_slot_changes = ["a.slots[0].used"] + [
-        f"a.slots[{idx}].{k}" for idx in range(capacity) for k, _ in node_dom.fields
-    ]
-    branches = []
-    for idx in range(capacity):
-        w_lines = [f"a.slots[{idx}].{k} = val.{k};" for k, _ in node_dom.fields]
-        w_lines.append(f"a.slots[0].used = {idx + 1};")
-        w_lines.append(f"ok({handle_name}({idx}))")
-        branches.append((idx, "{ " + " ".join(w_lines) + " }"))
+    if is_adt_node:
+        get_body = "{\n  a.slots[u32(id)].item\n}\n"
+        post_eqs = " and ".join(
+            f"r.{k} == a.slots[u32(id)].item.{k}" for k, fk in node_dom.fields if fk in RANGES or fk == "bool"
+        ) or "true"
+        changes_set = "a.slots[u32(id)].item"
+        writes_set = "  a.slots[u32(id)].item = val;"
+        post_set_lines = [
+            f"  post a.slots[u32(id)].item.{k} == val.{k}" for k, fk in node_dom.fields if fk in RANGES or fk == "bool"
+        ]
+        post_set = "\n".join(post_set_lines) if post_set_lines else "  post true"
+        all_slot_changes = ["a.slots[0].used", *(f"a.slots[{idx}].item" for idx in range(capacity))]
+        branches = [
+            (idx, f"{{ a.slots[{idx}].item = val; a.slots[0].used = {idx + 1}; ok({handle_name}({idx})) }}")
+            for idx in range(capacity)
+        ]
+        scalar_cols = [k for k, fk in node_dom.fields if fk in RANGES or fk == "bool"]
+        slot_post_clauses = [
+            f"  post r is ok(h) => (u32(h) == {slot_i} => ({' and '.join(f'a.slots[{slot_i}].item.{k} == val.{k}' for k in scalar_cols)}))"
+            for slot_i in range(capacity)
+            if scalar_cols
+        ]
+        preserve_posts = [
+            f"  post {prev_i} < old(a.slots[0].used) => ({' and '.join(f'a.slots[{prev_i}].item.{k} == old(a.slots[{prev_i}].item).{k}' for k in scalar_cols)})"
+            for prev_i in range(capacity)
+            if scalar_cols
+        ]
+    else:
+        proj_pairs = ", ".join(f"{k}: a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
+        get_body = f"{{\n  {{{proj_pairs}}}\n}}\n"
+        post_eqs = " and ".join(f"r.{k} == a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
+        changes_set = ", ".join(f"a.slots[u32(id)].{k}" for k, _ in node_dom.fields)
+        writes_set = "\n".join(f"  a.slots[u32(id)].{k} = val.{k};" for k, _ in node_dom.fields)
+        post_set = "\n".join(f"  post a.slots[u32(id)].{k} == val.{k}" for k, _ in node_dom.fields)
+        all_slot_changes = ["a.slots[0].used"] + [
+            f"a.slots[{idx}].{k}" for idx in range(capacity) for k, _ in node_dom.fields
+        ]
+        branches = []
+        for idx in range(capacity):
+            w_lines = [f"a.slots[{idx}].{k} = val.{k};" for k, _ in node_dom.fields]
+            w_lines.append(f"a.slots[0].used = {idx + 1};")
+            w_lines.append(f"ok({handle_name}({idx}))")
+            branches.append((idx, "{ " + " ".join(w_lines) + " }"))
+        slot_post_clauses = [
+            f"  post r is ok(h) => (u32(h) == {slot_i} => ({' and '.join(f'a.slots[{slot_i}].{k} == val.{k}' for k, _ in node_dom.fields)}))"
+            for slot_i in range(capacity)
+        ]
+        preserve_posts = [
+            f"  post {prev_i} < old(a.slots[0].used) => ({' and '.join(f'a.slots[{prev_i}].{k} == old(a.slots[{prev_i}].{k})' for k, _ in node_dom.fields)})"
+            for prev_i in range(capacity)
+        ]
 
     def build_alloc_if(pos: int) -> str:
         idx, blk = branches[pos]
         if pos == capacity - 1:
             return f"if cur == {idx} {blk} else {{ err(arena_full) }}"
         return f"if cur == {idx} {blk} else {{ {build_alloc_if(pos + 1)} }}"
-
-    slot_post_clauses = [
-        f"  post r is ok(h) => (u32(h) == {slot_i} => ({' and '.join(f'a.slots[{slot_i}].{k} == val.{k}' for k, _ in node_dom.fields)}))"
-        for slot_i in range(capacity)
-    ]
-    preserve_posts = [
-        f"  post {prev_i} < old(a.slots[0].used) => ({' and '.join(f'a.slots[{prev_i}].{k} == old(a.slots[{prev_i}].{k})' for k, _ in node_dom.fields)})"
-        for prev_i in range(capacity)
-    ]
 
     prim_defs = [
         (
@@ -539,7 +676,7 @@ def register_arena_node(
             f"{low}_get",
             f"fn {low}_get(a: &read {arena_name}, id: {handle_name}) -> r: {node_type}\n"
             f"  pre u32(id) < a.slots[0].used\n  post {post_eqs}\n",
-            f"{{\n  {{{proj_pairs}}}\n}}\n",
+            get_body,
         ),
         (
             f"{low}_set",

@@ -28,7 +28,7 @@ def _type_host_reason(type_str: str, types: dict[str, Domain] | None = None, *, 
     seen = seen or set()
     if type_str.startswith("&"):
         return f"capability loan {type_str} is host-only"
-    if "!" in type_str:
+    if "!" in type_str or type_str.startswith("Outcome__"):
         return f"checked error result {type_str} is host-only"
     if type_str.startswith("?"):
         return f"boxed optional type {type_str} is host-only"

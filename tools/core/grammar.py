@@ -19,8 +19,8 @@ refine-decl     ::= "refine" ws1 type-id size-param? ws "=" ws base-type ws1 "va
 opaque-decl     ::= "opaque" ws1 "type" ws1 type-id ws "=" ws type-rep ws1 "valid" ws1 single-expr
 arena-decl      ::= "arena" ws1 type-id "[" number "]" ws1 "of" ws1 type-id ws1 "as" ws1 type-id
 type-rhs        ::= adt-rhs | variant-list | (type-rep ws1 "valid" ws1 single-expr)
-adt-rhs         ::= adt-variant (ws "|" ws adt-variant)* ws1 "valid" ws1 single-expr
-adt-variant     ::= ident ("(" ws field-decl (ws "," ws field-decl)* ws ")")?
+adt-rhs         ::= (adt-variant | type-id) (ws "|" ws (adt-variant | type-id))* ws1 "valid" ws1 single-expr
+adt-variant     ::= ident ("(" ws (field-decl | base-type) (ws "," ws (field-decl | base-type))* ws ")")?
 variant-list    ::= (ident | type-id) (ws "|" ws (ident | type-id))*
 type-rep        ::= base-type | record-type
 record-type     ::= "{" ws field-decl (ws "," ws field-decl)* ws "}"
@@ -85,11 +85,14 @@ not-expr        ::= ("not" ws1 not-expr) | cmp-expr
 cmp-expr        ::= is-expr (ws cmp-op ws is-expr)*
 cmp-op          ::= "==" | "!=" | "<=" | ">=" | "<" | ">"
 is-expr         ::= add-expr (ws1 "is" ws1 pattern)?
-pattern         ::= "none" | (("some" | "ok") "(" ident ")") | ("err(" ident (ws "|" ws ident)* ")") | ((type-id "::")? ident ("(" ws ident (ws "," ws ident)* ws ")")?)
+pattern         ::= "none" | (("some" | "ok") "(" binder ")") | ("err(" (adt-pat | (ident (ws "|" ws ident)*)) ")") | adt-group-pat | adt-pat
+binder          ::= "_" | ident
+adt-pat         ::= (type-id "::")? ident ("(" ws binder (ws "," ws binder)* ws ")")?
+adt-group-pat   ::= (type-id "::")? ident (ws "|" ws (type-id "::")? ident)+
 add-expr        ::= mul-expr (ws ("+" | "-") ws mul-expr)*
 mul-expr        ::= prefix-expr (ws ("*" | "/" | "%") ws prefix-expr)*
 prefix-expr     ::= try-expr | (("-" | "&read " | "&" | "@par ") prefix-expr) | quant-expr | lambda-expr | postfix-expr
-try-expr        ::= "try " prefix-expr (ws1 "else" ws "{" (ws ident ws "=>" ws ident ",")+ ws "}")?
+try-expr        ::= "try " prefix-expr (ws1 "else" ws "{" (ws ident ("(" ws binder (ws "," ws binder)* ws ")")? ws "=>" ws expr ",")+ ws "}")?
 quant-expr      ::= ("all" | "any") ws1 ident ws (( "<" ws single-expr) | ("in" ws1 single-expr ".." single-expr)) ":" ws single-expr
 lambda-expr     ::= "\\" ident (ws "," ws ident)* ws "->" ws single-expr
 postfix-expr    ::= atom ( ("[" ws expr ws "]") | ("." ident) )*

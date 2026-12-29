@@ -26,6 +26,45 @@ _CMP = {"==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
 def _eval_value_literal(node: Node, expected_kind: str, types: dict, *, ctx=None) -> object:
     """Evaluate a pure literal/constructor expression for example clauses."""
     tag, val, ch = node.tag, node.value, node.children
+    if ctx is not None and expected_kind in ctx.payload_outcomes:
+        out_info = ctx.payload_outcomes[expected_kind]
+        require(node, tag == "call" and val in ("ok", "err") and len(ch) == 1,
+                f"expected ok(...) or err(...) for {expected_kind}", "EXAMPLE")
+        if val == "ok":
+            raw = {
+                "is_err": 0,
+                "ok_val": _eval_value_literal(ch[0], out_info.ok_type, types, ctx=ctx),
+                "err_val": deepcopy(out_info.default_err),
+            }
+        else:
+            raw = {
+                "is_err": 1,
+                "ok_val": deepcopy(out_info.default_ok),
+                "err_val": _eval_value_literal(ch[0], out_info.err_type, types, ctx=ctx),
+            }
+        Machine(types, {}).admit(node, expected_kind, raw, expected_kind)
+        return raw
+    if ctx is not None and expected_kind in ctx.adts and tag in {"adt_construct", "name", "call"}:
+        from unified_frontend import ensure_field_types_in_kind
+        ensure_field_types_in_kind(expected_kind, types, ctx)
+        adt_info = ctx.adts[expected_kind]
+        if tag == "adt_construct":
+            adt_name, _, v_name = val.partition("::")
+            require(node, adt_name == expected_kind, f"expected {expected_kind}, got {adt_name}", "EXAMPLE")
+            arg_nodes = ch
+        elif tag == "name":
+            v_name, arg_nodes = val, ()
+        else:
+            v_name, arg_nodes = val, ch
+        hit = next(((idx, v) for idx, v in enumerate(adt_info.variants) if v.name == v_name), None)
+        require(node, hit is not None and len(arg_nodes) == len(hit[1].fields),
+                f"invalid variant constructor {val} in example for {expected_kind}", "EXAMPLE")
+        v_idx, v_info = hit
+        raw = {"tag": v_idx, **adt_info.inactive_defaults}
+        for arg_n, (f_name, f_type) in zip(arg_nodes, v_info.fields):
+            raw[f"{v_name}_{f_name}"] = _eval_value_literal(arg_n, f_type, types, ctx=ctx)
+        Machine(types, {}).admit(node, expected_kind, raw, expected_kind)
+        return raw
     if tag == "adt_construct" and ctx is not None:
         adt_name, _, v_name = val.partition("::")
         from unified_frontend import ensure_field_types_in_kind
@@ -158,6 +197,20 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
             if not t.size:
                 Proof(types, 5000).check_type(t)
             types[t.name] = t
+
+    if domain or catalogue is not None:
+        for fn_node in (c for c in ast.children if c.tag == "fn"):
+            has_b = bool(fn_node.children and fn_node.children[-1].tag == "block")
+            h_node = replace(fn_node, children=fn_node.children[:-1] if has_b else fn_node.children)
+            h_fn = Checker(types, {}, ctx=ctx, caller_module=ctx.module_name).function(h_node)
+            validate(h_fn, types, {}, declaration=True)
+            headers[fn_node.value] = h_fn
+        for fn_node in (c for c in ast.children if c.tag == "fn"):
+            if fn_node.children and fn_node.children[-1].tag == "block":
+                chk_pre = Checker(types, headers, ctx=ctx, caller_module=ctx.module_name)
+                f_pre = chk_pre.function(fn_node)
+                validate(f_pre, types, {k: headers[k] for k in chk_pre.calls})
+                functions[f_pre.name] = f_pre
 
     checked = []
 
