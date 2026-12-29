@@ -96,8 +96,8 @@ class Proof:
             return self.dims[dim_name]
         return self.n
 
-    def _vec_len(self, vec: Vector):
-        return self._dim_z3(vec.dim)
+    def _vec_len(self, vec):
+        return self._dim_z3(getattr(vec, "dim", ""))
 
     def symbol(self, sort):
         # A helper may return a different permitted value on every lane.
@@ -108,7 +108,12 @@ class Proof:
     def scope(self, fn, env):
         if not fn.sizes:
             return env
-        return {**env, **{d: self.dims[d] for d in fn.sizes if d in self.dims}}
+        dim_bindings = {d: self.dims[d] for d in fn.sizes if d in self.dims}
+        if hasattr(self, "n"):
+            for d in fn.sizes:
+                if d not in dim_bindings:
+                    dim_bindings[d] = self.n
+        return {**env, **dim_bindings}
 
     def decode(self, model, value):
         if isinstance(value, Vector):
