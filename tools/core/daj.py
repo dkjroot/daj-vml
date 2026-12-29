@@ -101,6 +101,28 @@ def main(argv=None):
     corpus_cmd.add_argument("--no-repairs", action="store_true")
     train_cmd = sub.add_parser("train-kit", help="build the 7-kind Core training kit, leakage audit and 24GB QLoRA bundle")
     train_cmd.add_argument("--out", type=Path, help="fresh output directory for train.jsonl, val.jsonl, GBNF and QLoRA config")
+    lora_cmd = sub.add_parser("train-lora", help="preflight, prepare, expert-filter or run local offline 24GB QLoRA fine-tuning")
+    lora_cmd.add_argument("--out", type=Path, help="fresh output directory for QLoRA workspace or filtered SFT rollouts")
+    lora_cmd.add_argument("--preflight", action="store_true", help="inspect local 24GB GPU, packages, and offline base model status")
+    lora_cmd.add_argument("--base-model", type=Path, help="local HuggingFace base model checkpoint directory")
+    lora_cmd.add_argument("--train", action="store_true", help="launch local 4-bit NF4 QLoRA training subprocess")
+    lora_cmd.add_argument("--epochs", type=float, help="override num_train_epochs")
+    lora_cmd.add_argument("--max-steps", type=int, default=-1, help="optional max_steps cap")
+    lora_cmd.add_argument("--allow-download", action="store_true", help="explicitly permit remote HF Hub downloads (off by default)")
+    lora_cmd.add_argument("--expert-filter", type=Path, help="JSON file of model rollouts to screen for Expert Iteration")
+    lora_cmd.add_argument("--model-id", default="local-adapter", help="provenance model label for expert iteration")
+    eval_cmd = sub.add_parser("eval-bench", help="run the offline loopback MCP model evaluation, paired edit/context & sorting trials")
+    eval_cmd.add_argument("--port", type=int, default=8011, help="local loopback TCP port (127.0.0.1)")
+    eval_cmd.add_argument("--model", default="local-chat", help="model identifier served on 127.0.0.1")
+    eval_cmd.add_argument("--setup", choices=("base_with_card", "adapter_no_card", "adapter_with_card", "previous_adapter", "compact_primer"),
+                          default="base_with_card")
+    eval_cmd.add_argument("--rounds", type=int, default=2, help="max verifier repair rounds per task")
+    eval_cmd.add_argument("--max-tokens", type=int, default=2048)
+    eval_cmd.add_argument("--timeout", type=int, default=180)
+    eval_cmd.add_argument("--gbnf", action="store_true", help="send DAJ v0 GBNF grammar constraint to llama-server")
+    eval_cmd.add_argument("--reasoning-effort", help="optional local reasoning_effort setting (e.g. low)")
+    eval_cmd.add_argument("--skip-sorting", action="store_true", help="skip the 3 sorting repair trials")
+    eval_cmd.add_argument("--out", type=Path, help="fresh JSON output path for benchmark evidence")
     planes_cmd = sub.add_parser("planes", help="infer and verify @shared, @host and @device execution planes")
     planes_cmd.add_argument("path", nargs="?", type=Path)
     planes_cmd.add_argument("--catalogue", type=Path)
@@ -328,6 +350,12 @@ def main(argv=None):
             return command(args)
         if args.command == "train-kit":
             from training_pipeline import command
+            return command(args)
+        if args.command == "train-lora":
+            from qlora_runner import command
+            return command(args)
+        if args.command == "eval-bench":
+            from eval_harness import command
             return command(args)
         if args.command == "planes":
             from planes import command

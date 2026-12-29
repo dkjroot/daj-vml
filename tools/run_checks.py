@@ -91,6 +91,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_unified_pipeline"], TOOLS / "core"))
         checks.append(("verified paper-trading bot and broker recovery",
                        [sys.executable, "-m", "unittest", "-q", "test_trading_bot"], TOOLS / "core"))
+        checks.append(("expanded corpus, MCP eval harness and offline 24GB QLoRA loop",
+                       [sys.executable, "-m", "unittest", "-q", "test_eval_and_qlora"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

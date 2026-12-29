@@ -277,7 +277,7 @@ def apply_structured_edit(
                 fn_n = parse_domain_fn(candidate, body=True)
                 headers = {k: replace(f, body=None) for k, f in catalogue.functions.items()
                            if catalogue.records[k].get("mixed_callable", True) and k != fn_n.value}
-                chk = Checker(catalogue.types, headers)
+                chk = Checker(catalogue.types, headers, ctx=getattr(catalogue, "ctx", None))
                 checked_fn = chk.function(fn_n)
                 used = {k: headers[k] for k in chk.calls}
                 validate(checked_fn, catalogue.types, used)

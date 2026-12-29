@@ -252,6 +252,9 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
     if manifests is None:
         manifests = [
             STDLIB_MANIFEST,
+            HERE / "unified_examples" / "patch_doc.daj",
+            HERE / "trading" / "trading.toml",
+            HERE / "bootstrap" / "bootstrap.toml",
             EXAMPLES / "quotation" / "quotation.toml",
             EXAMPLES / "orders" / "orders.toml",
             EXAMPLES / "documents" / "documents.toml",
@@ -262,21 +265,34 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
             EXAMPLES / "desk" / "dispatch.toml",
         ]
 
+    no_pure_manifests = {
+        STDLIB_MANIFEST.resolve(),
+        (HERE / "unified_examples" / "patch_doc.daj").resolve(),
+        (HERE / "trading" / "trading.toml").resolve(),
+        (HERE / "bootstrap" / "bootstrap.toml").resolve(),
+    }
+
     seen_core_hashes: set[str] = set()
     quarantined: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
 
     for manifest_path in manifests:
-        use_pure = None if manifest_path == STDLIB_MANIFEST else pure_lib
+        skip_pure = manifest_path.resolve() in no_pure_manifests or manifest_path.suffix == ".daj"
+        use_pure = None if skip_pure else pure_lib
         cat = Catalogue.load(manifest_path, pure=use_pure)
         srv = ToolServer(
             default_catalogue=manifest_path,
-            default_library=None if manifest_path == STDLIB_MANIFEST else (EXAMPLES / "library.toml"),
+            default_library=None if skip_pure else (EXAMPLES / "library.toml"),
         )
         iface_bundle = build_interface_view(catalogue=cat)
         iface_context = iface_bundle["interface"]
 
-        for name, (raw_spec, raw_impl) in sorted(cat.raw.items()):
+        for name, raw_entry in sorted(cat.raw.items()):
+            raw_spec, raw_impl = (
+                (raw_entry.spec, raw_entry.body)
+                if hasattr(raw_entry, "spec")
+                else (raw_entry[0], raw_entry[1])
+            )
             fn = cat.functions[name]
             core_hash = revision(fn)
             if core_hash in seen_core_hashes:
@@ -297,6 +313,12 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
             explanation = render_english(explain_source(canon_spec, catalogue=cat))
             lex_cov = lexicon_coverage(canon_impl, lex_words)
 
+            provenance = {
+                "origin": "hand_written_verified_seed",
+                "toolchain": PIPELINE_VERSION,
+                "licence": "MIT-or-Apache-2.0-project-seed",
+            }
+
             # 1. seed_program
             records.append({
                 "format": "daj.train.v2",
@@ -306,6 +328,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                 "manifest": manifest_path.name,
                 "lexicon_coverage": lex_cov,
                 "source": canon_impl,
+                **provenance,
             })
 
             # 2. task_to_spec
@@ -317,6 +340,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                 "manifest": manifest_path.name,
                 "prompt": f"Write the canonical DAJ contract declaration for `{name}` matching this plain-English requirement:\n{explanation}",
                 "target": canon_spec,
+                **provenance,
             })
 
             # 3. spec_to_impl (with body-free interface context)
@@ -329,6 +353,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                 "interface_context": iface_context,
                 "spec": canon_spec,
                 "target": canon_impl,
+                **provenance,
             })
 
             # 4. spec_to_explain
@@ -340,6 +365,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                 "manifest": manifest_path.name,
                 "spec": canon_spec,
                 "target": explanation,
+                **provenance,
             })
 
             # 5. spec_change_patch (when available)
@@ -351,6 +377,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                     "name": name,
                     "core_hash": core_hash,
                     "manifest": manifest_path.name,
+                    **provenance,
                     **evo,
                 })
 
@@ -362,6 +389,11 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                     continue
                 verdict = srv.call_tool("daj_verify", {"replace": name, "source": mut_canon})
                 if verdict.get("status") == "rejected" and "issue" in verdict:
+                    mut_prov = {
+                        "origin": f"compiler_verified_mutation:{name}:{mut_kind}",
+                        "toolchain": PIPELINE_VERSION,
+                        "licence": "MIT-or-Apache-2.0-project-seed",
+                    }
                     records.append({
                         "format": "daj.train.v2",
                         "kind": "mutation_repair",
@@ -372,6 +404,7 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                         "broken_source": mut_canon,
                         "diagnostic": verdict["issue"],
                         "target": canon_impl,
+                        **mut_prov,
                     })
 
                     fixed_verdict = srv.call_tool("daj_verify", {"replace": name, "source": canon_impl})
@@ -381,10 +414,11 @@ def build_seven_kind_dataset(*, near_dup_threshold: float = 0.80,
                             "kind": "tool_use_transcript",
                             "name": name,
                             "core_hash": core_hash,
+                            **mut_prov,
                             "turns": [
                                 {"role": "user", "content": f"Implement and verify `{name}` against its approved contract."},
-                                {"role": "assistant_tool_call", "tool": "daj_index", "arguments": {}},
-                                {"role": "tool_result", "tool": "daj_index", "summary_entries": len(cat.records)},
+                                {"role": "assistant_tool_call", "tool": "daj_view", "arguments": {}},
+                                {"role": "tool_result", "tool": "daj_view", "token_ratio": iface_bundle["token_ratio"]},
                                 {"role": "assistant_tool_call", "tool": "daj_verify",
                                  "arguments": {"replace": name, "source": mut_canon}},
                                 {"role": "tool_result", "tool": "daj_verify",
@@ -453,6 +487,81 @@ def qlora_24gb_config() -> dict[str, Any]:
     }
 
 
+def record_to_sft_messages(rec: dict[str, Any]) -> dict[str, Any]:
+    """Render any 7-kind Core training record into a ChatML `messages` training example (`training.md` §§3–5)."""
+    sys_msg = (
+        "You are a verified Rust-style DAJ compiler assistant. "
+        "Preserve approved contracts exactly, never weaken validation rules or add unproved runtime checks, "
+        "and emit canonical DAJ source."
+    )
+    kind = rec["kind"]
+    if kind == "seed_program":
+        user = f"Write the canonical verified DAJ implementation for `{rec['name']}`."
+        assistant = rec["source"]
+    elif kind == "task_to_spec":
+        user = rec["prompt"]
+        assistant = rec["target"]
+    elif kind == "spec_to_impl":
+        user = (
+            f"Interface context:\n{rec['interface_context']}\n"
+            f"Implement the following approved DAJ specification without altering its header or clauses:\n{rec['spec']}"
+        )
+        assistant = rec["target"]
+    elif kind == "spec_to_explain":
+        user = f"Explain this DAJ specification in plain English for a designer review:\n{rec['spec']}"
+        assistant = rec["target"]
+    elif kind == "spec_change_patch":
+        user = (
+            f"Change request: {rec['change_summary']}\n"
+            f"Previous verified implementation:\n{rec['old_impl']}\n"
+            f"Updated approved specification:\n{rec['new_spec']}\n"
+            f"Return the updated verified DAJ implementation."
+        )
+        assistant = rec["new_impl"]
+    elif kind == "mutation_repair":
+        user = (
+            f"Repair this broken DAJ implementation so it verifies against its approved contract.\n"
+            f"Candidate:\n{rec['broken_source']}\n"
+            f"Compiler diagnostic:\n{json.dumps(rec['diagnostic'], sort_keys=True)}"
+        )
+        assistant = rec["target"]
+    elif kind == "tool_use_transcript":
+        msgs = [{"role": "system", "content": sys_msg}]
+        for turn in rec["turns"]:
+            role = turn["role"]
+            if role == "user":
+                msgs.append({"role": "user", "content": turn["content"]})
+            elif role == "assistant_tool_call":
+                msgs.append({
+                    "role": "assistant",
+                    "content": json.dumps({"tool": turn["tool"], "arguments": turn["arguments"]}, sort_keys=True),
+                })
+            elif role == "tool_result":
+                payload = {k: v for k, v in turn.items() if k != "role"}
+                msgs.append({"role": "user", "content": f"TOOL_RESULT: {json.dumps(payload, sort_keys=True)}"})
+            elif role == "assistant":
+                msgs.append({"role": "assistant", "content": turn["content"]})
+        return {
+            "kind": kind,
+            "name": rec["name"],
+            "core_hash": rec["core_hash"],
+            "messages": msgs,
+        }
+    else:
+        raise ValueError(f"unsupported training record kind {kind!r}")
+
+    return {
+        "kind": kind,
+        "name": rec["name"],
+        "core_hash": rec["core_hash"],
+        "messages": [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": assistant},
+        ],
+    }
+
+
 def export_train_kit(out_dir: Path, *, near_dup_threshold: float = 0.80,
                      manifests: list[Path] | None = None) -> dict[str, Any]:
     out_dir = Path(out_dir)
@@ -470,6 +579,9 @@ def export_train_kit(out_dir: Path, *, near_dup_threshold: float = 0.80,
         bucket = int(rec["core_hash"][:8], 16) % 10
         (val_rows if bucket == 0 else train_rows).append(rec)
 
+    sft_train = [record_to_sft_messages(r) for r in train_rows]
+    sft_val = [record_to_sft_messages(r) for r in val_rows]
+
     (out_dir / "train.jsonl").write_text(
         "\n".join(json.dumps(r, sort_keys=True) for r in train_rows) + "\n",
         encoding="utf-8",
@@ -477,6 +589,16 @@ def export_train_kit(out_dir: Path, *, near_dup_threshold: float = 0.80,
     )
     (out_dir / "val.jsonl").write_text(
         "\n".join(json.dumps(r, sort_keys=True) for r in val_rows) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (out_dir / "sft_messages_train.jsonl").write_text(
+        "\n".join(json.dumps(r, sort_keys=True) for r in sft_train) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (out_dir / "sft_messages_val.jsonl").write_text(
+        "\n".join(json.dumps(r, sort_keys=True) for r in sft_val) + "\n",
         encoding="utf-8",
         newline="\n",
     )

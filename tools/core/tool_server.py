@@ -817,6 +817,33 @@ class ToolServer:
                 return pure.prove(mod, approved, timeout_ms=timeout_ms)
             return verify_pure(lower_program(mod), approved, timeout_ms=timeout_ms)
         except Diagnostic as exc:
+            # Fallback to standalone One Core / unified domain verification when annotations or domain types are present
+            try:
+                node = parse_domain_fn(source, body=True)
+                if against:
+                    decl_node = parse_domain_fn(against, body=False)
+                    require(node, replace(node, children=node.children[:-1]) == decl_node,
+                            f"{node.value} changed its approved declaration", "FIXED")
+                mod_cat = Catalogue.from_module(
+                    source,
+                    timeout_ms=timeout_ms,
+                    pure=self._load_pure(args.get("library")),
+                    draft=draft,
+                )
+                rec = mod_cat.records[node.value]
+                return dict(
+                    status=rec.get("status", "verified"),
+                    profile="one_core",
+                    name=node.value,
+                    plane=rec.get("plane", "host"),
+                    guaranteed=rec.get("guaranteed", False),
+                    checks=rec.get("checks", 0),
+                )
+            except Diagnostic as dom_exc:
+                if "@" in source or "Field[" in source or "!" in source:
+                    return dict(status="rejected", profile="one_core", issue=diagnostic_dict(dom_exc))
+            except Inconclusive as inc_exc:
+                return dict(status="inconclusive", profile="one_core", reason=str(inc_exc))
             return dict(status="rejected", profile="pure", issue=diagnostic_dict(exc))
 
     def _run(self, args: dict) -> dict:

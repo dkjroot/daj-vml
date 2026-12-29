@@ -80,7 +80,7 @@ def held_out_stage0_hashes() -> set[str]:
 
 
 def reject_gaming_candidate(target_spec_source: str, candidate_source: str) -> tuple[bool, str]:
-    """Reject candidates that weaken contracts, add preconditions, or replace domain constraints with valid true."""
+    """Reject candidates that weaken contracts, add preconditions, inject unproved `check(...)`, or weaken types to `valid true`."""
     canon_spec = format_source(target_spec_source)
     canon_cand = format_source(candidate_source)
     try:
@@ -89,14 +89,15 @@ def reject_gaming_candidate(target_spec_source: str, candidate_source: str) -> t
     except Diagnostic as exc:
         return False, f"parse error: {exc.code}"
 
-    # 1. Check type definitions were not weakened to `valid true`.
-    s_types = {n.value: n for n in s_ast.children if n.tag == "type"}
-    for c_type in (n for n in c_ast.children if n.tag == "type"):
+    # 1. Check type / refine / opaque definitions were not altered or weakened to `valid true`.
+    type_tags = {"type", "refine", "opaque_type", "adt"}
+    s_types = {n.value: n for n in s_ast.children if n.tag in type_tags}
+    for c_type in (n for n in c_ast.children if n.tag in type_tags):
         if c_type.value in s_types and s_types[c_type.value] != c_type:
             return False, f"altered type definition {c_type.value}"
-        if c_type.children and c_type.children[-1].tag == "valid":
+        if c_type.tag in {"type", "refine"} and c_type.children and c_type.children[-1].tag == "valid":
             v_expr = c_type.children[-1].children[0]
-            if c_type.children[0].tag == "base" and v_expr.tag == "bool" and v_expr.value == "true":
+            if c_type.children[0].tag in {"base", "size"} and v_expr.tag == "bool" and v_expr.value == "true":
                 return False, f"unconstrained refinement type {c_type.value} uses valid true"
 
     s_fns = [n for n in s_ast.children if n.tag in ("fn", "kernel")]
@@ -107,6 +108,15 @@ def reject_gaming_candidate(target_spec_source: str, candidate_source: str) -> t
     c_header = replace(c_fn, children=c_fn.children[:-1] if (c_fn.children and c_fn.children[-1].tag == "block") else c_fn.children)
     if c_header != s_fn:
         return False, "candidate altered approved contract header, preconditions or postconditions"
+
+    # 2. Reject runtime `check(...)` injected into `@guaranteed` / `@notrap` / infallible contracts.
+    from tree import walk as walk_tree
+    s_anns = {ch.value for ch in s_fn.children if ch.tag == "ann"}
+    res_node = next((ch for ch in s_fn.children if ch.tag == "result"), None)
+    infallible = res_node is not None and "!" not in res_node.children[0].value
+    if ("guaranteed" in s_anns or "notrap" in s_anns or infallible) and c_fn.children and c_fn.children[-1].tag == "block":
+        if any(sub.tag == "call" and sub.value == "check" for sub in walk_tree(c_fn.children[-1])):
+            return False, "candidate injected runtime check(...) where a static proof is required"
     return True, "clean"
 
 
@@ -125,8 +135,14 @@ def _mutate_body_candidates(canonical_impl: str) -> list[tuple[str, str]]:
         (" <= ", " < ", "strict_bound_flip"),
         (" < ", " <= ", "inclusive_bound_flip"),
         (" == ", " != ", "equality_flip"),
+        (" > ", " >= ", "greater_bound_flip"),
+        (" >= ", " > ", "greater_eq_bound_flip"),
         ("true", "false", "boolean_constant_flip"),
+        ("false", "true", "boolean_false_flip"),
         ("Stage(0)", "Stage(1)", "wrong_initial_stage"),
+        ("OrderStage(0)", "OrderStage(1)", "wrong_trading_stage"),
+        ("OrderPricing::market", "pricing", "dropped_empty_patch_reset"),
+        ("10000", "1000", "bps_scale_fault"),
         ("+ 50) / 100", "+ 0) / 100", "rounding_bias_omitted"),
     ]
     for old_tok, new_tok, kind in replacements:
@@ -161,7 +177,12 @@ def build_corpus(*, include_repairs: bool = True) -> dict:
         cat = Catalogue.load(manifest_path, pure=pure_lib)
         srv = ToolServer(default_catalogue=manifest_path, default_library=EXAMPLES / "library.toml")
 
-        for name, (raw_spec, raw_impl) in sorted(cat.raw.items()):
+        for name, raw_entry in sorted(cat.raw.items()):
+            raw_spec, raw_impl = (
+                (raw_entry.spec, raw_entry.body)
+                if hasattr(raw_entry, "spec")
+                else (raw_entry[0], raw_entry[1])
+            )
             fn = cat.functions[name]
             core_hash = revision(fn)
             if core_hash in seen_core_hashes:

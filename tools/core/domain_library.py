@@ -553,8 +553,7 @@ class Catalogue:
 
     @staticmethod
     def _replace_fn_in_module_source(src: str, fn_name: str, new_fn_src: str) -> tuple[str, bool]:
-        from fmt import _Emitter, _brace_map
-        from parser import lex as _lex
+        from ast_edit import _rebuild_source_from_ast
         ast = parse(src, "rust", fragment="module", domain=True)
         rep_node = function(new_fn_src, body=True)
         require(rep_node, rep_node.value == fn_name,
@@ -569,10 +568,7 @@ class Catalogue:
                 new_children.append(ch)
         if not found:
             return src, False
-        combined = src + "\n" + new_fn_src
-        em = _Emitter(_brace_map(_lex(combined, domain=True)))
-        em.emit_module(replace(ast, children=tuple(new_children)), domain=True)
-        return "\n".join("  " * ln.indent + ln.text for ln in em.lines) + "\n", True
+        return _rebuild_source_from_ast(replace(ast, children=tuple(new_children))), True
 
     @classmethod
     def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None, draft=False):

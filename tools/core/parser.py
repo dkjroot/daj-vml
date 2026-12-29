@@ -386,6 +386,10 @@ class Parser:
             parts.append(Node(tag, start.at, argument))
         kernel = self.accept("kernel")
         if self.rust and not kernel:
+            if self.text == "pub":
+                err = Diagnostic("SYNTAX", self.token.at, "expected 'fn'")
+                err.hint = "Omit 'pub'; DAJ module declarations take no visibility modifier."
+                raise err
             self.need("fn")
         name = self.name()
         if self.accept("["):
