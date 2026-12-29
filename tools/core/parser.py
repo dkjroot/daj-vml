@@ -115,7 +115,9 @@ class Parser:
             size = self.take().text if self.text.isdigit() else self.name()
             self.need("]")
             text = "[" + size + "]" + self.base().value
-        elif self.text in ("bool", "u8", "u32", "i32") or (self.domain and self.text == "u64"):
+        elif self.text in ("bool", "u8", "u32", "i32") or (
+            self.domain and self.text in ("u64", "i32x4", "u8x16", "f32", "ieee32")
+        ):
             text = self.take().text
         else:
             text = self.typename()
@@ -612,8 +614,9 @@ class Parser:
                 items.append(self.function())
         if not items or not any(n.tag in {
             "fn", "kernel", "lemma", "persist_decl", "migrate_decl", "scope_decl", "pipeline_decl",
+            "combinator_decl", "workgroup_decl", "float_fn_decl", "float_reduce_decl", "simd_fn_decl",
         } for n in items):
-            self.error("expected at least one function, kernel, lemma or platform declaration")
+            self.error("expected at least one function, kernel, lemma, platform or device declaration")
         self.end()
         return Node("module", at, "", tuple(items))
 
@@ -633,6 +636,16 @@ class Parser:
                 argument = self.name()
                 self.need(")")
             parts.append(Node(tag, start.at, argument))
+        if self.domain and self.text == "combinator":
+            return self.combinator_decl(at, parts)
+        if self.domain and self.text == "workgroup":
+            return self.workgroup_decl(at, parts)
+        if self.domain and self.text == "float_fn":
+            return self.float_fn_decl(at, parts)
+        if self.domain and self.text == "float_reduce":
+            return self.float_reduce_decl(at, parts)
+        if self.domain and self.text == "simd_fn":
+            return self.simd_fn_decl(at, parts)
         kernel = self.accept("kernel")
         if self.rust and not kernel:
             if self.text == "pub":
@@ -1034,6 +1047,158 @@ class Parser:
             return Node("call", start.at, name, self.comma_list(")", self.expr))
         return Node("name", start.at, name)
 
+
+    def combinator_decl(self, at, ann_parts):
+        self.take()  # combinator
+        name = self.name()
+        self.need("=")
+        op_at = self.token.at
+        op_kind = self.name()
+        if op_kind not in {"reduce_scan", "scatter", "keep", "window", "map"}:
+            self.error(f"unknown parallel combinator {op_kind!r}", code="UNSUPPORTED")
+        self.need("(")
+        kv_pairs = []
+        if not self.accept(")"):
+            while True:
+                k_at, k_name = self.token.at, self.name()
+                self.need(":")
+                v_at = self.token.at
+                if self.accept("["):
+                    arr_items = self.comma_list("]", lambda: Node("name", self.token.at, self.name()))
+                    v_node = Node("array", v_at, "", arr_items)
+                elif self.text.isdigit():
+                    v_node = Node("number", v_at, self.take().text)
+                else:
+                    v_node = Node("name", v_at, self.name())
+                kv_pairs.append(Node("pair", k_at, k_name, (v_node,)))
+                if self.accept(")"):
+                    break
+                self.need(",")
+        self.need(";")
+        return Node("combinator_decl", at, name, (*ann_parts, Node("comb_op", op_at, op_kind, tuple(kv_pairs))))
+
+    def workgroup_decl(self, at, ann_parts):
+        self.take()  # workgroup
+        name = self.name()
+        self.need("[")
+        w_at = self.token.at
+        if not self.text.isdigit():
+            self.error("expected integer workgroup size W")
+        w_str = self.take().text
+        self.need(",")
+        s_at = self.token.at
+        if not self.text.isdigit():
+            self.error("expected integer shared tile size S")
+        s_str = self.take().text
+        self.need("]")
+        self.need("(")
+        params = self.comma_list(")", lambda: self.named_type("param"))
+        self.need("->")
+        res = self.named_type("result")
+        blk = self.block()
+        return Node("workgroup_decl", at, name, (
+            *ann_parts,
+            Node("wg_dims", w_at, f"{w_str},{s_str}", (Node("number", w_at, w_str), Node("number", s_at, s_str))),
+            *params,
+            res,
+            blk,
+        ))
+
+    def _read_float_literal(self):
+        at = self.token.at
+        sign = ""
+        if self.accept("-"):
+            sign = "-"
+        if not self.text.isdigit():
+            self.error("expected floating-point literal (e.g. 1.0)")
+        whole = self.take().text
+        self.need(".")
+        if not self.text.isdigit():
+            self.error("expected fractional digits after '.' in float literal")
+        frac = self.take().text
+        return Node("float_lit", at, f"{sign}{whole}.{frac}")
+
+    def _float_expr(self, minimum=1):
+        left = self._float_atom()
+        while self.text in {"+", "-", "*", "/"} and PRECEDENCE[self.text] >= minimum:
+            op_tok = self.take()
+            power = PRECEDENCE[op_tok.text]
+            right = self._float_expr(power + 1)
+            left = Node("binary", op_tok.at, op_tok.text, (left, right))
+        return left
+
+    def _float_atom(self):
+        at = self.token.at
+        if self.accept("("):
+            inner = self._float_expr()
+            self.need(")")
+            return inner
+        if self.text == "-" and self.tokens[self.i + 1].text.isdigit() and self.tokens[self.i + 2].text == ".":
+            return self._read_float_literal()
+        if self.text.isdigit() and self.tokens[self.i + 1].text == ".":
+            return self._read_float_literal()
+        if self.accept("-"):
+            return Node("unary", at, "-", (self._float_atom(),))
+        ident = self.name()
+        if self.accept("("):
+            args = self.comma_list(")", self._float_expr)
+            return Node("call", at, ident, args)
+        return Node("name", at, ident)
+
+    def float_fn_decl(self, at, ann_parts):
+        self.take()  # float_fn
+        name = self.name()
+        self.need("(")
+        f_params = []
+        if not self.accept(")"):
+            while True:
+                p_at, p_name = self.token.at, self.name()
+                self.need(":")
+                if self.text != "f32":
+                    self.error("float_fn parameters must have interval type f32[lo..hi]")
+                self.take()
+                self.need("[")
+                lo_lit = self._read_float_literal()
+                self.need("..")
+                hi_lit = self._read_float_literal()
+                self.need("]")
+                f_params.append(Node("float_param", p_at, p_name, (lo_lit, hi_lit)))
+                if self.accept(")"):
+                    break
+                self.need(",")
+        self.need("->")
+        r_at, r_name = self.token.at, self.name()
+        self.need(":")
+        if self.text != "f32":
+            self.error("float_fn return type must be f32")
+        b_at = self.take().at
+        res_node = Node("result", r_at, r_name, (Node("base", b_at, "f32"),))
+        b_open = self.token.at
+        self.need("{")
+        body_expr = self._float_expr()
+        self.need("}")
+        blk = Node("block", b_open, "", (Node("tail", body_expr.at, "", (body_expr,)),))
+        return Node("float_fn_decl", at, name, (*ann_parts, *f_params, res_node, blk))
+
+    def float_reduce_decl(self, at, ann_parts):
+        self.take()  # float_reduce
+        name = self.name()
+        self.need("=")
+        op_at, op_name = self.token.at, self.name()
+        if op_name != "tree_sum_f32":
+            self.error("expected tree_sum_f32 for float_reduce")
+        self.need(";")
+        return Node("float_reduce_decl", at, name, (*ann_parts, Node("name", op_at, op_name)))
+
+    def simd_fn_decl(self, at, ann_parts):
+        self.take()  # simd_fn
+        name = self.name()
+        self.need("(")
+        params = self.comma_list(")", lambda: self.named_type("param"))
+        self.need("->")
+        res = self.named_type("result")
+        blk = self.block()
+        return Node("simd_fn_decl", at, name, (*ann_parts, *params, res, blk))
 
     def test_case(self):
         start = self.take()

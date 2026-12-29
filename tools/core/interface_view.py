@@ -243,6 +243,22 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
                 type_lines.append(f"scope {child.value} drain_ms {child.children[1].value}")
             elif child.tag == "pipeline_decl":
                 type_lines.append(f"pipeline {child.value} drain_ms {child.children[0].value}")
+            elif child.tag == "combinator_decl":
+                op_n = next(c for c in child.children if c.tag == "comb_op")
+                type_lines.append(f"@device combinator {child.value} = {op_n.value}(...)")
+            elif child.tag == "workgroup_decl":
+                dims_n = next(c for c in child.children if c.tag == "wg_dims")
+                type_lines.append(f"@device workgroup {child.value}[{dims_n.value}](...)")
+            elif child.tag == "float_fn_decl":
+                fps = [f"{c.value}: f32[{c.children[0].value}..{c.children[1].value}]"
+                       for c in child.children if c.tag == "float_param"]
+                type_lines.append(f"float_fn {child.value}({', '.join(fps)}) -> f32")
+            elif child.tag == "float_reduce_decl":
+                type_lines.append(f"@device float_reduce {child.value} = tree_sum_f32")
+            elif child.tag == "simd_fn_decl":
+                ps = [f"{c.value}: {c.children[0].value}" for c in child.children if c.tag == "param"]
+                res_n = next(c for c in child.children if c.tag == "result")
+                type_lines.append(f"simd_fn {child.value}({', '.join(ps)}) -> {res_n.children[0].value}")
             elif child.tag in {"fn", "kernel"}:
                 text, meta = _render_fn_interface(child, types=types, callee_planes=callee_planes)
                 callee_planes[meta["name"]] = meta["plane"]

@@ -499,6 +499,7 @@ class Catalogue:
         """Compile and verify a unified multi-item `.daj` module directly into a `Catalogue`."""
         from fmt import _Emitter, _brace_map
         from parser import lex as _lex
+        from unified_device import compile_module_device
         from unified_platform import ast_uses_guarded, compile_module_platform, preprocess_guarded_ast
 
         raw_ast = parse(source, "rust", fragment="module", domain=True)
@@ -571,6 +572,7 @@ class Catalogue:
             previous=previous,
             base_catalogue=base_catalogue,
         )
+        compile_module_device(cat, ast, closing)
         return cat
 
     @staticmethod

@@ -146,7 +146,7 @@ def _format_inline_block(block: Node) -> str:
 
 def _format_expr(node: Node, *, single_line: bool = False) -> str:
     tag, val, ch = node.tag, node.value, node.children
-    if tag in ("number", "bool", "name"):
+    if tag in ("number", "bool", "name", "float_lit"):
         return val
     if tag == "bytes_lit":
         return f'b"{val}"'
@@ -427,6 +427,76 @@ class _Emitter:
                          p.at.line, _max_line(p, self.closing))
         if block is not None:
             self.emit_block(block, indent, standalone_open=True)
+
+    DEVICE_TAGS = {"combinator_decl", "workgroup_decl", "float_fn_decl", "float_reduce_decl", "simd_fn_decl"}
+
+    def emit_device_decl(self, node: Node, indent: int = 0):
+        end = _max_line(node, self.closing)
+        ann_tags = {
+            "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking",
+            "host", "device", "shared", "notrap", "ghost",
+        }
+        anns = [c for c in node.children if c.tag in ann_tags]
+        for ann in anns:
+            arg = f"({ann.value})" if ann.value else ""
+            self.add(indent, f"@{ann.tag}{arg}", ann.at.line)
+        rest = [c for c in node.children if c.tag not in ann_tags]
+        sig_line = max(node.at.line, anns[-1].at.line) if anns else node.at.line
+
+        if node.tag == "combinator_decl":
+            op_n = rest[0]
+            kvs = []
+            for p in op_n.children:
+                v_s = _format_expr(p.children[0], single_line=True)
+                kvs.append(f"{p.value}: {v_s}")
+            self.add(indent, f"combinator {node.value} = {op_n.value}({', '.join(kvs)});", sig_line, end)
+            return
+        if node.tag == "float_reduce_decl":
+            op_n = rest[0]
+            self.add(indent, f"float_reduce {node.value} = {op_n.value};", sig_line, end)
+            return
+        if node.tag == "workgroup_decl":
+            dims_n = rest[0]
+            w_n, s_n = dims_n.children
+            params = [c for c in rest if c.tag == "param"]
+            res = next(c for c in rest if c.tag == "result")
+            blk = rest[-1]
+            params_s = ", ".join(self.emit_named_type(p) for p in params)
+            self.add(
+                indent,
+                f"workgroup {node.value}[{w_n.value}, {s_n.value}]({params_s}) -> {self.emit_named_type(res)}",
+                sig_line,
+                res.at.line,
+            )
+            self.emit_block(blk, indent, standalone_open=True)
+            return
+        if node.tag == "float_fn_decl":
+            f_params = [c for c in rest if c.tag == "float_param"]
+            res = next(c for c in rest if c.tag == "result")
+            blk = rest[-1]
+            p_strs = [f"{fp.value}: f32[{fp.children[0].value}..{fp.children[1].value}]" for fp in f_params]
+            self.add(
+                indent,
+                f"float_fn {node.value}({', '.join(p_strs)}) -> {self.emit_named_type(res)}",
+                sig_line,
+                res.at.line,
+            )
+            self.emit_block(blk, indent, standalone_open=True)
+            return
+        if node.tag == "simd_fn_decl":
+            params = [c for c in rest if c.tag == "param"]
+            res = next(c for c in rest if c.tag == "result")
+            blk = rest[-1]
+            params_s = ", ".join(self.emit_named_type(p) for p in params)
+            self.add(
+                indent,
+                f"simd_fn {node.value}({params_s}) -> {self.emit_named_type(res)}",
+                sig_line,
+                res.at.line,
+            )
+            self.emit_block(blk, indent, standalone_open=True)
+            return
+        raise ValueError(f"unknown device declaration {node.tag}")
 
     def emit_test(self, node: Node, indent: int = 0):
         block = node.children[0]
@@ -927,7 +997,7 @@ def detect_kind(source: str, fragment: str = "auto"):
             return "scope", tokens
         except Diagnostic:
             return "module", tokens
-    if first == "pipeline":
+    if first in {"pipeline", "combinator", "workgroup", "float_fn", "float_reduce", "simd_fn"}:
         return "module", tokens
     if first == "reduce":
         return "reduce", tokens
@@ -1002,6 +1072,7 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
 
     _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "policy_decl"}
     _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
+    _DEVICE_TAGS = _Emitter.DEVICE_TAGS
     em = _Emitter(closing)
     if kind == "tests":
         for child in ast.children:
@@ -1009,6 +1080,8 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
                 em.emit_type_decl(child)
             elif child.tag in _PLATFORM_TAGS:
                 em.emit_platform_decl(child)
+            elif child.tag in _DEVICE_TAGS:
+                em.emit_device_decl(child)
             elif child.tag == "lemma":
                 em.emit_lemma(child)
             elif child.tag == "test":
@@ -1021,6 +1094,8 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
                 em.emit_type_decl(child)
             elif child.tag in _PLATFORM_TAGS:
                 em.emit_platform_decl(child)
+            elif child.tag in _DEVICE_TAGS:
+                em.emit_device_decl(child)
             elif child.tag == "lemma":
                 em.emit_lemma(child)
             else:
