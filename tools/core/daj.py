@@ -224,6 +224,26 @@ def main(argv=None):
     domain.add_argument("--library", type=Path, help="link a reverified pure .dajlib snapshot")
     domain.add_argument("--draft", action="store_true",
                         help="allow unproved runtime checks as safe task traps during iteration")
+    domain.add_argument("--tier1", action="store_true",
+                        help="verify at Tier 1 safety floor (proving memory/arithmetic/domain/termination safety)")
+    domain.add_argument("--cache-dir", type=Path,
+                        help="persistent content-addressed proof cache directory")
+    build_cmd = sub.add_parser("build", help="link a multi-module .daj project into standalone Wasm and/or ISO C99")
+    build_cmd.add_argument("path", type=Path, help="entry .daj module or .toml manifest")
+    build_cmd.add_argument("--entry", required=True, help="entry function name to compile and export")
+    build_cmd.add_argument("--wasm-out", type=Path, help="fresh destination for standalone .wasm binary")
+    build_cmd.add_argument("--c-out", type=Path, help="fresh destination for UB-audited ISO C99 source")
+    build_cmd.add_argument("--cache-dir", type=Path, help="persistent content-addressed proof cache directory")
+    build_cmd.add_argument("--search-path", type=Path, action="append", default=[],
+                           help="additional module search directory for 'use' imports")
+    build_cmd.add_argument("--tier1", action="store_true",
+                           help="verify at Tier 1 safety floor (skipping functional postconditions)")
+    build_cmd.add_argument("--draft", action="store_true",
+                           help="compile in draft mode with runtime check(...) traps active")
+    build_cmd.add_argument("--optimize", action="store_true",
+                           help="run translation-validated VIR optimizations")
+    build_cmd.add_argument("--inputs", type=Path, help="optional JSON inputs to execute across emitted targets")
+    build_cmd.add_argument("--json", action="store_true")
     storage = sub.add_parser("persist", help="prove a versioned mapping and inspect generated SQLite access")
     storage.add_argument("path", type=Path)
     storage.add_argument("--catalogue", type=Path, required=True)
@@ -424,6 +444,9 @@ def main(argv=None):
                 return 2
         if args.command in {"domain", "one"}:
             from domain_library import command
+            return command(args)
+        if args.command == "build":
+            from project_build import command
             return command(args)
         if args.command == "persist":
             from persistence import command

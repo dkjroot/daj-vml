@@ -670,7 +670,7 @@ class _TestRunner:
         raise Diagnostic("UNSUPPORTED", node.at, f"unsupported test expression {tag} {val}")
 
 
-def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict:
+def run_tests_source(source: str, *, catalogue=None, wasm: bool = False, search_paths=()) -> dict:
     """Verify any local functions and execute all simulated-capability test blocks."""
     from unified_frontend import (
         UnifiedContext,
@@ -684,13 +684,23 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict
     )
 
     ast = parse(source, "rust", fragment="tests", domain=True)
+    use_nodes = tuple(c for c in ast.children if c.tag == "use_decl")
+    if use_nodes:
+        catalogue = Catalogue._resolve_use_imports(
+            use_nodes,
+            base_catalogue=catalogue,
+            search_paths=tuple(Path(p) for p in search_paths),
+            import_stack=(),
+            loaded_paths=[],
+            timeout_ms=5000,
+        )
     types = _base_types(catalogue)
     ctx = catalogue.ctx.clone() if (catalogue is not None and hasattr(catalogue, "ctx")) else UnifiedContext()
     functions = dict(catalogue.functions) if catalogue is not None else {}
     headers = {k: replace(f, body=None) for k, f in functions.items()}
 
     for child in ast.children:
-        if child.tag == "grant":
+        if child.tag in {"grant", "use_decl"}:
             continue
         if child.tag == "provider":
             model = types.get(child.value)
@@ -731,6 +741,7 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict
                 {k: all_h[k] for k in chk.proof_calls},
                 5000,
                 implementations={**functions, **ctx.lemma_impls},
+                tier1=fn.tier1,
             )
             functions[fn.name] = fn
             headers[fn.name] = replace(fn, body=None)
@@ -749,10 +760,10 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict
     )
 
 
-def run_source(source: str, *, catalogue=None, library=None, wasm: bool = False) -> dict:
+def run_source(source: str, *, catalogue=None, library=None, wasm: bool = False, search_paths=()) -> dict:
     kind, _ = detect_kind(source)
     if kind == "tests":
-        return run_tests_source(source, catalogue=catalogue, wasm=wasm)
+        return run_tests_source(source, catalogue=catalogue, wasm=wasm, search_paths=search_paths)
     return check_examples_source(source, catalogue=catalogue, library=library, wasm=wasm)
 
 
@@ -761,7 +772,13 @@ def command(args) -> int:
     pure = load_pure_library(args.library) if args.library else None
     if args.catalogue:
         catalogue = Catalogue.load(args.catalogue, pure=pure)
-    report = run_source(read(args.path), catalogue=catalogue, library=pure, wasm=args.wasm)
+    report = run_source(
+        read(args.path),
+        catalogue=catalogue,
+        library=pure,
+        wasm=args.wasm,
+        search_paths=(args.path.resolve().parent,),
+    )
     if args.json:
         print(json.dumps(report, indent=2))
     elif report["kind"] == "tests":

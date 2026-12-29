@@ -32,7 +32,7 @@ def lex(source, *, domain=False):
         while i < len(line):
             if domain and line[i] == "@":
                 annotation = re.match(
-                    r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking|host|device|shared|notrap|ghost)\b",
+                    r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking|host|device|shared|notrap|ghost|tier1)\b",
                     line[i:],
                 )
                 if annotation:
@@ -200,6 +200,14 @@ class Parser:
             self.error(f"{cap} requires an explicit quoted scope", code="E-GRANT-SCOPE")
         self.newline()
         return Node("grant", start.at, cap, scope_children)
+
+    def use_decl(self):
+        start = self.take()
+        segs = [self.name()]
+        while self.accept("::"):
+            segs.append(self.name())
+        self.need(";")
+        return Node("use_decl", start.at, "::".join(segs))
 
     def refine_decl(self):
         start = self.take()
@@ -621,11 +629,13 @@ class Parser:
                     break
             self.end()
             return Node("module", at, "", tuple(items))
-        while self.text == "grant":
-            items.append(self.grant_decl())
+        while self.text in {"grant", "use"}:
+            items.append(self.grant_decl() if self.text == "grant" else self.use_decl())
         while self.text:
             if self.text == "grant":
                 self.error("grant declarations belong at the top of the module", code="E-GRANT-SYNTAX")
+            elif self.text == "use":
+                self.error("use declarations belong at the top of the module", code="E-USE-SYNTAX")
             elif self._is_type_item():
                 items.append(self._read_type_item())
             elif self.text == "lemma":
@@ -643,8 +653,9 @@ class Parser:
         if not items or not any(n.tag in {
             "fn", "kernel", "lemma", "persist_decl", "migrate_decl", "scope_decl", "pipeline_decl",
             "combinator_decl", "workgroup_decl", "float_fn_decl", "float_reduce_decl", "simd_fn_decl",
+            "type", "adt", "opaque_type", "refine", "cap", "arena", "buf_decl", "symmap_decl",
         } for n in items):
-            self.error("expected at least one function, kernel, lemma, platform or device declaration")
+            self.error("expected at least one type, function, kernel, lemma, platform or device declaration")
         self.end()
         return Node("module", at, "", tuple(items))
 
@@ -653,7 +664,7 @@ class Parser:
         parts = []
         while self.domain and self.text in {
             "@guaranteed", "@atomic", "@idempotent", "@concurrent", "@nonblocking",
-            "@host", "@device", "@shared", "@notrap", "@ghost",
+            "@host", "@device", "@shared", "@notrap", "@ghost", "@tier1",
         }:
             start = self.take()
             tag = start.text[1:]
@@ -1285,15 +1296,15 @@ def parse(source, style="rust", *, fragment="module", domain=False):
             root = p.module()
         elif fragment == "types" and domain:
             declarations = []
-            while p.text == "grant":
-                declarations.append(p.grant_decl())
+            while p.text in {"grant", "use"}:
+                declarations.append(p.grant_decl() if p.text == "grant" else p.use_decl())
             while p._is_type_item():
                 declarations.append(p._read_type_item())
             root = Node("types", p.token.at, "", tuple(declarations))
         elif fragment == "tests" and domain:
             items = []
-            while p.text == "grant":
-                items.append(p.grant_decl())
+            while p.text in {"grant", "use"}:
+                items.append(p.grant_decl() if p.text == "grant" else p.use_decl())
             while p.text:
                 if p._is_type_item():
                     items.append(p._read_type_item())

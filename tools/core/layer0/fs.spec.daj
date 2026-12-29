@@ -1,0 +1,105 @@
+buf FsBuf[4096] of u8
+buf FsPath[128] of u8
+type FsSlotId = u32 valid it < 8
+type FsError = BufError | not_found | permission_denied | io_fault | quota_exceeded | path_escaped
+type FsSlot = {present: bool, name_hash: u64, byte_len: u32, tag_sum: u32, synced: bool} valid byte_len <= 4096
+cap DirRead model slots: [8]FsSlot
+cap DirWrite model slots: [8]FsSlot
+fn fs_path_is_safe(path: FsPath) -> r: bool
+  post path.used == 0 => not r
+  post r => path.used > 0 and path.used <= 128 and path.data[0] != 47 and path.data[0] != 92
+{
+  if path.used == 0 or path.used > 128 { return false; }
+  let first: u8 = path.data[0];
+  if first == 47 or first == 92 { return false; }
+  let mut idx: u32 = 0;
+  while idx < path.used
+    inv idx <= path.used
+    measure path.used - idx
+  {
+    let ch: u8 = path.data[idx];
+    if ch < 32 or ch == 127 or ch == 58 or ch == 92 { return false; }
+    if ch == 46 and idx + 1 < path.used and path.data[idx + 1] == 46 { return false; }
+    idx = idx + 1;
+  }
+  if path.used == 1 and path.data[0] == 46 { return false; }
+  true
+}
+fn fs_checksum_bytes(buf_in: FsBuf) -> r: u32
+  post true
+{
+  let mut idx: u32 = 0;
+  let mut acc: u32 = 17;
+  while idx < buf_in.used
+    inv idx <= buf_in.used
+    measure buf_in.used - idx
+  {
+    acc = wrap_add(wrap_add(acc, acc), u32(buf_in.data[idx]) + 1);
+    idx = idx + 1;
+  }
+  acc
+}
+fn fs_stat_slot(dir: &read DirRead, slot: FsSlotId, path: FsPath) -> r: FsSlot ! FsError
+  post path.used == 0 => r is err(path_escaped)
+{
+  if not fs_path_is_safe(path) { return err(path_escaped); }
+  let h: u64 = fspath_hash(path, 0, path.used);
+  if not dir.slots[u32(slot)].present or dir.slots[u32(slot)].name_hash != h {
+    err(not_found)
+  } else {
+    ok({present: dir.slots[u32(slot)].present, name_hash: dir.slots[u32(slot)].name_hash, byte_len: dir.slots[u32(slot)].byte_len, tag_sum: dir.slots[u32(slot)].tag_sum, synced: dir.slots[u32(slot)].synced})
+  }
+}
+fn fs_write_atomic(dir: &DirWrite, slot: FsSlotId, path: FsPath, payload: FsBuf) -> r: u32 ! FsError
+  changes dir.slots[u32(slot)].present, dir.slots[u32(slot)].name_hash, dir.slots[u32(slot)].byte_len, dir.slots[u32(slot)].tag_sum, dir.slots[u32(slot)].synced
+  post path.used == 0 => r is err(path_escaped)
+  post r is ok(written) => written == payload.used and dir.slots[u32(slot)].present and dir.slots[u32(slot)].synced
+{
+  if not fs_path_is_safe(path) { return err(path_escaped); }
+  let h: u64 = fspath_hash(path, 0, path.used);
+  let tag: u32 = fs_checksum_bytes(payload);
+  dir.slots[u32(slot)].present = true;
+  dir.slots[u32(slot)].name_hash = h;
+  dir.slots[u32(slot)].byte_len = payload.used;
+  dir.slots[u32(slot)].tag_sum = tag;
+  dir.slots[u32(slot)].synced = true;
+  ok(payload.used)
+}
+fn fs_append_frame(dir: &DirWrite, slot: FsSlotId, path: FsPath, frame: FsBuf) -> r: u32 ! FsError
+  changes dir.slots[u32(slot)].present, dir.slots[u32(slot)].name_hash, dir.slots[u32(slot)].byte_len, dir.slots[u32(slot)].tag_sum, dir.slots[u32(slot)].synced
+  post path.used == 0 => r is err(path_escaped)
+  post r is ok(total) => dir.slots[u32(slot)].present and total == dir.slots[u32(slot)].byte_len and total >= frame.used
+{
+  if not fs_path_is_safe(path) { return err(path_escaped); }
+  let h: u64 = fspath_hash(path, 0, path.used);
+  let prior_len: u32 = if dir.slots[u32(slot)].present and dir.slots[u32(slot)].name_hash == h {
+    dir.slots[u32(slot)].byte_len
+  } else {
+    0
+  };
+  if prior_len + frame.used > 4096 { return err(quota_exceeded); }
+  let prior_tag: u32 = if dir.slots[u32(slot)].present and dir.slots[u32(slot)].name_hash == h {
+    dir.slots[u32(slot)].tag_sum
+  } else {
+    0
+  };
+  let ftag: u32 = fs_checksum_bytes(frame);
+  let new_len: u32 = prior_len + frame.used;
+  dir.slots[u32(slot)].present = true;
+  dir.slots[u32(slot)].name_hash = h;
+  dir.slots[u32(slot)].byte_len = new_len;
+  dir.slots[u32(slot)].tag_sum = wrap_add(prior_tag, ftag);
+  dir.slots[u32(slot)].synced = false;
+  ok(new_len)
+}
+fn fs_sync_dir(dir: &DirWrite, slot: FsSlotId) -> r: bool ! FsError
+  changes dir.slots[u32(slot)].synced
+  post r is ok(done) => done and dir.slots[u32(slot)].synced
+{
+  if not dir.slots[u32(slot)].present {
+    err(not_found)
+  } else {
+    dir.slots[u32(slot)].synced = true;
+    ok(true)
+  }
+}

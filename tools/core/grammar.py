@@ -11,9 +11,10 @@ from tree import Diagnostic
 
 DAJ_GBNF = r"""# DAJ Verified Meta-Language — Rust-style v0 GBNF grammar (llama.cpp compatible)
 root            ::= ws top-item (ws top-item)* ws
-top-item        ::= grant-decl | type-decl | refine-decl | opaque-decl | arena-decl | buf-decl | symmap-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
+top-item        ::= grant-decl | use-decl | type-decl | refine-decl | opaque-decl | arena-decl | buf-decl | symmap-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
 
 grant-decl      ::= "grant" ws1 (("fs.read" | "fs.write" | "net.https") ws1 string-lit | ("clock" | "gpu"))
+use-decl        ::= "use" ws1 ident ("::" ident)* ";"
 type-decl       ::= "type" ws1 type-id ws "=" ws type-rhs
 refine-decl     ::= "refine" ws1 type-id size-param? ws "=" ws base-type ws1 "valid" ws1 single-expr
 opaque-decl     ::= "opaque" ws1 "type" ws1 type-id ws "=" ws type-rep ws1 "valid" ws1 single-expr
@@ -35,7 +36,7 @@ lemma-decl      ::= "lemma" ws1 ident size-param? "(" ws param-list? ws ")" (ws 
 fn-decl         ::= (annotation nl)* "fn" ws1 ident size-param? "(" ws param-list? ws ")" ws "->" ws ident ws ":" ws result-type clauses (nl block)?
 kernel-decl     ::= "kernel" ws1 ident "[" ident "]" "(" ws param-list ws ")" ws "->" ws ident ws ":" ws base-type nl indent "each" ws1 ident ws1 "in" ws1 single-expr ".." single-expr clauses (nl block)?
 
-annotation      ::= "@guaranteed" | ("@atomic" ("(" ident ")")?) | ("@idempotent" ("(" ident ")")?) | "@concurrent" | "@nonblocking" | "@shared" | "@host" | "@device" | "@notrap" | "@ghost"
+annotation      ::= "@guaranteed" | ("@atomic" ("(" ident ")")?) | ("@idempotent" ("(" ident ")")?) | "@concurrent" | "@nonblocking" | "@shared" | "@host" | "@device" | "@notrap" | "@ghost" | "@tier1"
 size-param      ::= "[" ident (ws "," ws ident)* "]"
 param-list      ::= param-decl (ws "," ws param-decl)*
 param-decl      ::= ident ws ":" ws param-type

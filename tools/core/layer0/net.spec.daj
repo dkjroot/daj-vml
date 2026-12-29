@@ -1,0 +1,40 @@
+buf NetFrame[2048] of u8
+type NetError = BufError | disconnected | timeout | outcome_unknown | quota_exceeded
+type NetChannel = {connected: bool, fault_code: u8, tx_frames: u32, rx_frames: u32, quota_left: u32, last_len: u32} valid quota_left <= 1048576 and last_len <= 2048 and tx_frames <= 1000000 and rx_frames <= 1000000
+cap NetStream model chan: [1]NetChannel
+fn net_send_frame(net: &NetStream, frame: NetFrame) -> r: u32 ! NetError
+  changes net.chan[0].tx_frames, net.chan[0].quota_left, net.chan[0].last_len
+  post not old(net.chan[0].connected) => r is err(disconnected)
+  post r is ok(sent) => sent == frame.used and net.chan[0].quota_left == old(net.chan[0].quota_left) - frame.used
+{
+  if not net.chan[0].connected { return err(disconnected); }
+  if frame.used > net.chan[0].quota_left or net.chan[0].tx_frames == 1000000 {
+    return err(quota_exceeded);
+  }
+  if net.chan[0].fault_code == 1 { return err(timeout); }
+  if net.chan[0].fault_code == 2 {
+    net.chan[0].quota_left = net.chan[0].quota_left - frame.used;
+    return err(outcome_unknown);
+  }
+  net.chan[0].tx_frames = net.chan[0].tx_frames + 1;
+  net.chan[0].quota_left = net.chan[0].quota_left - frame.used;
+  net.chan[0].last_len = frame.used;
+  ok(frame.used)
+}
+fn net_recv_frame(net: &NetStream, expected_max: u32) -> r: u32 ! NetError
+  pre expected_max <= 2048
+  changes net.chan[0].rx_frames, net.chan[0].quota_left
+  post not old(net.chan[0].connected) => r is err(disconnected)
+  post r is ok(got) => got <= expected_max
+{
+  if not net.chan[0].connected { return err(disconnected); }
+  if expected_max > net.chan[0].quota_left or net.chan[0].rx_frames == 1000000 {
+    return err(quota_exceeded);
+  }
+  if net.chan[0].fault_code == 1 { return err(timeout); }
+  if net.chan[0].fault_code == 2 { return err(outcome_unknown); }
+  let got: u32 = min(expected_max, net.chan[0].last_len);
+  net.chan[0].rx_frames = net.chan[0].rx_frames + 1;
+  net.chan[0].quota_left = net.chan[0].quota_left - got;
+  ok(got)
+}

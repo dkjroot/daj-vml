@@ -1,0 +1,30 @@
+buf CliBuf[1024] of u8
+type CliError = BufError | arg_out_of_range | io_fault | quota_exceeded
+type CliState = {argc: u32, stdout_bytes: u32, quota_left: u32} valid argc <= 64 and quota_left <= 1048576 and stdout_bytes <= 1048576
+cap CliEnv model env: [1]CliState
+fn cli_argc(cli: &read CliEnv) -> r: u32
+  post r == cli.env[0].argc and r <= 64
+{
+  cli.env[0].argc
+}
+fn cli_validate_arg_index(cli: &read CliEnv, idx: u32) -> r: u32 ! CliError
+  post r is err(arg_out_of_range) == (idx >= cli.env[0].argc)
+  post r is ok(valid_idx) => valid_idx == idx and valid_idx < cli.env[0].argc
+{
+  if idx >= cli.env[0].argc {
+    err(arg_out_of_range)
+  } else {
+    ok(idx)
+  }
+}
+fn cli_write_stdout(cli: &CliEnv, out: CliBuf) -> r: u32 ! CliError
+  changes cli.env[0].stdout_bytes, cli.env[0].quota_left
+  post r is ok(written) => written == out.used and cli.env[0].quota_left == old(cli.env[0].quota_left) - out.used
+{
+  if out.used > cli.env[0].quota_left or cli.env[0].stdout_bytes + out.used > 1048576 {
+    return err(quota_exceeded);
+  }
+  cli.env[0].stdout_bytes = cli.env[0].stdout_bytes + out.used;
+  cli.env[0].quota_left = cli.env[0].quota_left - out.used;
+  ok(out.used)
+}

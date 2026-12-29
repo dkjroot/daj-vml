@@ -623,6 +623,7 @@ def register_arena_node(
     ctx: UnifiedContext,
     *,
     timeout_ms: int = 5000,
+    proof_cache=None,
 ) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
     """Lower `arena ArenaName[Cap] of NodeType as HandleName` to types, capability and 4 Z3-verified primitives."""
     from domain_core import Checker, require, typed_domain
@@ -737,7 +738,11 @@ def register_arena_node(
             fn = chk.function(fn_ast)
             used = {k: headers[k] for k in chk.calls}
             validate(fn, types, used)
-            proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+            proof_rep = (
+                proof_cache.verify(fn, types, used, {**functions, fn_name: fn}, timeout_ms=timeout_ms)
+                if proof_cache is not None
+                else verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+            )
             headers[fn_name] = replace(fn, body=None)
             functions[fn_name] = fn
             ctx.synthesized_entries.add(fn_name)
@@ -863,7 +868,11 @@ def register_arena_node(
         fn = chk.function(fn_ast)
         used = {k: headers[k] for k in chk.calls}
         validate(fn, types, used)
-        proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        proof_rep = (
+            proof_cache.verify(fn, types, used, {**functions, fn_name: fn}, timeout_ms=timeout_ms)
+            if proof_cache is not None
+            else verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        )
         headers[fn_name] = replace(fn, body=None)
         functions[fn_name] = fn
         ctx.synthesized_entries.add(fn_name)
@@ -880,6 +889,7 @@ def register_buf_node(
     ctx: UnifiedContext,
     *,
     timeout_ms: int = 5000,
+    proof_cache=None,
 ) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
     """Lower `buf BufName[Cap] of ElemType` to a dynamic-length value buffer (`0 <= used <= Cap`) and verified primitives."""
     from domain_core import Checker, check_kind, require, typed_domain
@@ -995,7 +1005,11 @@ def register_buf_node(
         fn = chk.function(fn_ast)
         used = {k: headers[k] for k in chk.calls}
         validate(fn, types, used)
-        proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        proof_rep = (
+            proof_cache.verify(fn, types, used, {**functions, fn_name: fn}, timeout_ms=timeout_ms)
+            if proof_cache is not None
+            else verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        )
         headers[fn_name] = replace(fn, body=None)
         functions[fn_name] = fn
         ctx.synthesized_entries.add(fn_name)
@@ -1011,6 +1025,7 @@ def register_symmap_node(
     ctx: UnifiedContext,
     *,
     timeout_ms: int = 5000,
+    proof_cache=None,
 ) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
     """Lower `symmap MapName[Cap] (of ValType)?` to a Z3-verified open-addressed `u64 -> ValType` hash map."""
     from domain_core import Checker, check_kind, require, typed_domain
@@ -1141,7 +1156,11 @@ def register_symmap_node(
         fn = chk.function(fn_ast)
         used = {k: headers[k] for k in chk.calls}
         validate(fn, types, used)
-        proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        proof_rep = (
+            proof_cache.verify(fn, types, used, {**functions, fn_name: fn}, timeout_ms=timeout_ms)
+            if proof_cache is not None
+            else verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        )
         headers[fn_name] = replace(fn, body=None)
         functions[fn_name] = fn
         ctx.synthesized_entries.add(fn_name)

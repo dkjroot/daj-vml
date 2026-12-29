@@ -1,0 +1,150 @@
+grant fs.read "./db"
+grant fs.write "./db"
+grant net.https "https://db.internal:5432"
+use layer0::fs;
+use layer0::net;
+type WalKey = u32 valid it <= 65535
+type WalError = FsError | torn_wal_tail | corrupt_wal_frame
+type WireError = NetError | malformed_wire_packet | server_error_packet | bad_wire_checksum
+fn frame_tag_u8(h0: u8, h1: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8) -> r: u8
+  post r < 251
+{
+  let total: u32 = u32(h0) + u32(h1) + u32(b0) + u32(b1) + u32(b2) + u32(b3) + u32(b4) + u32(b5) + 17;
+  u8(total % 251)
+}
+fn wal_encode_single_frame(key: WalKey, val: u32) -> r: FsBuf ! WalError
+  post r is ok(b) => b.used == 9
+{
+  let k_u32: u32 = u32(key);
+  let k_hi: u8 = u8(k_u32 / 256);
+  let k_lo: u8 = u8(k_u32 % 256);
+  let v3: u8 = u8(val / 16777216);
+  let v2: u8 = u8(val / 65536 % 256);
+  let v1: u8 = u8(val / 256 % 256);
+  let v0: u8 = u8(val % 256);
+  let tag: u8 = frame_tag_u8(68, 74, k_hi, k_lo, v3, v2, v1, v0);
+  let b0: FsBuf = fsbuf_empty();
+  let b1: FsBuf = try fsbuf_push(b0, 68);
+  let b2: FsBuf = try fsbuf_push(b1, 74);
+  let b3: FsBuf = try fsbuf_push(b2, k_hi);
+  let b4: FsBuf = try fsbuf_push(b3, k_lo);
+  let b5: FsBuf = try fsbuf_push(b4, v3);
+  let b6: FsBuf = try fsbuf_push(b5, v2);
+  let b7: FsBuf = try fsbuf_push(b6, v1);
+  let b8: FsBuf = try fsbuf_push(b7, v0);
+  let b9: FsBuf = try fsbuf_push(b8, tag);
+  ok(b9)
+}
+fn wal_append_kv_frame(log: FsBuf, key: WalKey, val: u32) -> r: FsBuf ! WalError
+  post r is err(buf_full) == (log.used + 9 > 4096)
+  post r is ok(nb) => (nb.used == log.used + 9)
+{
+  if log.used + 9 > 4096 { return err(buf_full); }
+  let k_u32: u32 = u32(key);
+  let k_hi: u8 = u8(k_u32 / 256);
+  let k_lo: u8 = u8(k_u32 % 256);
+  let v3: u8 = u8(val / 16777216);
+  let v2: u8 = u8(val / 65536 % 256);
+  let v1: u8 = u8(val / 256 % 256);
+  let v0: u8 = u8(val % 256);
+  let tag: u8 = frame_tag_u8(68, 74, k_hi, k_lo, v3, v2, v1, v0);
+  let b1: FsBuf = try fsbuf_push(log, 68);
+  let b2: FsBuf = try fsbuf_push(b1, 74);
+  let b3: FsBuf = try fsbuf_push(b2, k_hi);
+  let b4: FsBuf = try fsbuf_push(b3, k_lo);
+  let b5: FsBuf = try fsbuf_push(b4, v3);
+  let b6: FsBuf = try fsbuf_push(b5, v2);
+  let b7: FsBuf = try fsbuf_push(b6, v1);
+  let b8: FsBuf = try fsbuf_push(b7, v0);
+  let b9: FsBuf = try fsbuf_push(b8, tag);
+  ok(b9)
+}
+fn wal_lookup_latest_kv(log: FsBuf, target_key: WalKey) -> r: ?u32 ! WalError
+  post log.used % 9 != 0 => r is err(torn_wal_tail)
+{
+  if log.used % 9 != 0 { return err(torn_wal_tail); }
+  let mut off: u32 = 0;
+  let mut found: ?u32 = none;
+  while off + 9 <= log.used
+    inv off <= log.used
+    measure log.used - off
+  {
+    let m0: u8 = log.data[off];
+    let m1: u8 = log.data[off + 1];
+    let k_hi: u8 = log.data[off + 2];
+    let k_lo: u8 = log.data[off + 3];
+    let v3: u8 = log.data[off + 4];
+    let v2: u8 = log.data[off + 5];
+    let v1: u8 = log.data[off + 6];
+    let v0: u8 = log.data[off + 7];
+    let got_tag: u8 = log.data[off + 8];
+    let want_tag: u8 = frame_tag_u8(68, 74, k_hi, k_lo, v3, v2, v1, v0);
+    if m0 != 68 or m1 != 74 or got_tag != want_tag { return err(corrupt_wal_frame); }
+    let cur_k: u32 = u32(k_hi) * 256 + u32(k_lo);
+    if cur_k == u32(target_key) {
+      let cur_v64: u64 = u64(v3) * 16777216 + u64(v2) * 65536 + u64(v1) * 256 + u64(v0);
+      found = some(u32(cur_v64));
+    }
+    off = off + 9;
+  }
+  ok(found)
+}
+fn wal_put_durable(dir: &DirWrite, slot: FsSlotId, path: FsPath, key: WalKey, val: u32) -> r: bool ! WalError
+  changes dir.slots[u32(slot)].present, dir.slots[u32(slot)].name_hash, dir.slots[u32(slot)].byte_len, dir.slots[u32(slot)].tag_sum, dir.slots[u32(slot)].synced
+  post path.used == 0 => r is err(path_escaped)
+  post r is ok(done) => done and dir.slots[u32(slot)].synced
+{
+  if path.used == 0 { return err(path_escaped); }
+  let frame: FsBuf = try wal_encode_single_frame(key, val);
+  let new_len: u32 = try fs_append_frame(&dir, slot, path, frame);
+  let synced: bool = try fs_sync_dir(&dir, slot);
+  ok(synced and new_len >= 9)
+}
+fn wire_encode_param_query(stmt_id: u8, param: u32) -> r: NetFrame ! WireError
+  post r is ok(pkt) => pkt.used == 8
+{
+  let p3: u8 = u8(param / 16777216);
+  let p2: u8 = u8(param / 65536 % 256);
+  let p1: u8 = u8(param / 256 % 256);
+  let p0: u8 = u8(param % 256);
+  let tag: u8 = frame_tag_u8(81, 7, stmt_id, p3, p2, p1, p0, 12);
+  let f0: NetFrame = netframe_empty();
+  let f1: NetFrame = try netframe_push(f0, 81);
+  let f2: NetFrame = try netframe_push(f1, 7);
+  let f3: NetFrame = try netframe_push(f2, stmt_id);
+  let f4: NetFrame = try netframe_push(f3, p3);
+  let f5: NetFrame = try netframe_push(f4, p2);
+  let f6: NetFrame = try netframe_push(f5, p1);
+  let f7: NetFrame = try netframe_push(f6, p0);
+  let f8: NetFrame = try netframe_push(f7, tag);
+  ok(f8)
+}
+fn wire_decode_u32_row(pkt: NetFrame) -> r: u32 ! WireError
+  post pkt.used != 8 => r is err(malformed_wire_packet)
+{
+  if pkt.used != 8 { return err(malformed_wire_packet); }
+  let kind_b: u8 = pkt.data[0];
+  let len_b: u8 = pkt.data[1];
+  let col_b: u8 = pkt.data[2];
+  if len_b != 7 { return err(malformed_wire_packet); }
+  if kind_b == 69 { return err(server_error_packet); }
+  if kind_b != 68 { return err(malformed_wire_packet); }
+  let v3: u8 = pkt.data[3];
+  let v2: u8 = pkt.data[4];
+  let v1: u8 = pkt.data[5];
+  let v0: u8 = pkt.data[6];
+  let got_tag: u8 = pkt.data[7];
+  let want_tag: u8 = frame_tag_u8(68, 7, col_b, v3, v2, v1, v0, 12);
+  if got_tag != want_tag { return err(bad_wire_checksum); }
+  let val64: u64 = u64(v3) * 16777216 + u64(v2) * 65536 + u64(v1) * 256 + u64(v0);
+  ok(u32(val64))
+}
+fn wire_send_param_query(net: &NetStream, stmt_id: u8, param: u32) -> r: u32 ! WireError
+  changes net.chan[0].tx_frames, net.chan[0].quota_left, net.chan[0].last_len
+  post not old(net.chan[0].connected) => r is err(disconnected)
+{
+  if not net.chan[0].connected { return err(disconnected); }
+  let pkt: NetFrame = try wire_encode_param_query(stmt_id, param);
+  let sent: u32 = try net_send_frame(&net, pkt);
+  ok(sent)
+}

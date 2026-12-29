@@ -328,6 +328,9 @@ class _Emitter:
             else:
                 self.add(indent, f"grant {node.value}", node.at.line, end)
             return
+        if node.tag == "use_decl":
+            self.add(indent, f"use {node.value};", node.at.line, end)
+            return
         if node.tag == "provider":
             self.add(indent, f"@transactional spec {node.value}", node.at.line, end)
             return
@@ -421,7 +424,7 @@ class _Emitter:
         block = parts.pop() if parts and parts[-1].tag == "block" else None
         annotations = [p for p in parts if p.tag in {
             "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking",
-            "host", "device", "shared", "notrap", "ghost",
+            "host", "device", "shared", "notrap", "ghost", "tier1",
         }]
         for ann in annotations:
             arg = f"({ann.value})" if ann.value else ""
@@ -1030,6 +1033,8 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "proof", tokens
     if first == "post":
         return "spec", tokens
+    if first == "use":
+        return ("tests" if any(tok.text == "test" for tok in tokens) else "module"), tokens
     if first == "test" or any(tok.text == "test" for tok in tokens):
         return "tests", tokens
     if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "buf", "symmap", "grant", "policy"}:
@@ -1093,7 +1098,7 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
     else:
         ast = parse(source, "rust", fragment="types", domain=True)
 
-    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl", "policy_decl"}
+    _TYPE_TAGS = {"grant", "use_decl", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl", "policy_decl"}
     _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
     _DEVICE_TAGS = _Emitter.DEVICE_TAGS
     em = _Emitter(closing)

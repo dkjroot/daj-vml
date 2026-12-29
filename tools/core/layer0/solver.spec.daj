@@ -1,0 +1,19 @@
+buf SmtBuf[2048] of u8
+type SolverError = BufError | solver_timeout | malformed_query | solver_unavailable
+type SolverVerdict = sat_candidate | unsat_candidate(cert_tag: u32) | solver_unknown valid true
+type SolverState = {available: bool, queries_run: u32, budget_left: u32} valid budget_left <= 10000 and queries_run <= 1000000
+cap SolverOracle model state: [1]SolverState
+fn solver_query_smt(oracle: &SolverOracle, query: SmtBuf) -> r: SolverVerdict ! SolverError
+  changes oracle.state[0].queries_run, oracle.state[0].budget_left
+  post not old(oracle.state[0].available) => r is err(solver_unavailable)
+{
+  if not oracle.state[0].available { return err(solver_unavailable); }
+  if oracle.state[0].budget_left == 0 or oracle.state[0].queries_run == 1000000 {
+    return err(solver_timeout);
+  }
+  if query.used < 2 or query.data[0] != 40 { return err(malformed_query); }
+  oracle.state[0].queries_run = oracle.state[0].queries_run + 1;
+  oracle.state[0].budget_left = oracle.state[0].budget_left - 1;
+  let tag: u32 = u32(smtbuf_hash(query, 0, query.used) % 1000000);
+  ok(SolverVerdict::unsat_candidate(tag))
+}

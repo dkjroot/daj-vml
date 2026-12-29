@@ -182,7 +182,7 @@ class Checker:
         result = body = None
         properties = {
             "atomic", "idempotent", "guaranteed", "concurrent", "nonblocking",
-            "host", "device", "shared", "notrap", "ghost",
+            "host", "device", "shared", "notrap", "ghost", "tier1",
         }
         annotations = {p.tag: p.value for p in fn.children if p.tag in properties}
         plane_anns = {"host", "device", "shared"} & annotations.keys()
@@ -324,8 +324,13 @@ class Checker:
                 "@guaranteed cannot declare checked failures or a fallible store protocol", "GUARANTEE")
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
+        require(fn, not atomic or "tier1" not in annotations,
+                "@atomic transactions require full Tier 2 conformance verification", "E-TIER1-ATOMIC")
+        require(fn, "device" not in annotations or "tier1" not in annotations,
+                "@device functions require full Tier 2 conformance verification", "PLANE")
         runtime_fn = Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
-                              body, changes, atomic, key, self.size, tuple(self.sizes[1:]), measure_expr)
+                              body, changes, atomic, key, self.size, tuple(self.sizes[1:]), measure_expr,
+                              "tier1" in annotations)
         if not self.ghost_mode and body is not None and has_ghost_items:
             p_chk = Checker(self.types, {**self.functions, **self.ctx.lemmas},
                             ctx=self.ctx, caller_module=self.caller_module, ghost_mode=True)

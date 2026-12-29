@@ -138,9 +138,10 @@ class Machine:
                 for field, value in row.items():
                     require(fn, (i, field) in self.frame or value == self.entry[table][i][field],
                             f"unexpected change to {table}[{i}].{field}", "FRAME")
-        for term in fn.post:
-            require(term, self.eval(term, {**inputs, fn.result: answer}, True),
-                    f"result violates {fn.name}'s specification", "POSTCONDITION")
+        if not fn.tier1:
+            for term in fn.post:
+                require(term, self.eval(term, {**inputs, fn.result: answer}, True),
+                        f"result violates {fn.name}'s specification", "POSTCONDITION")
 
     def _eval_fn_measure(self, fn, inputs):
         m_expr = self.rec_measures.get(fn.name, fn.measure)

@@ -100,6 +100,7 @@ class Proof:
         self.rec_max_stack = MAX_SAFE_STACK_DEPTH
         self.rec_require_stack_bound = False
         self.stack_bounded = True
+        self.tier1 = False
 
     def _dim_z3(self, dim_name=""):
         if dim_name and dim_name.isdigit():
@@ -386,6 +387,17 @@ class Proof:
             m_expr = self.rec_measures[fn.name]
             self.rec_entry_m = self.expr(m_expr, env, True, True)
             self.prove(m_expr, True, self.rec_entry_m >= 0, "MEASURE", "recursive measure must be nonnegative")
+            if self.decode(model, self.rec_entry_m) > 64:
+                try:
+                    small_rec = Budget(min(400, self.budget.remaining())).query(
+                        self.path,
+                        self.rec_entry_m <= 64,
+                        *(dv <= 128 for dv in self.dims.values()),
+                    )
+                    if small_rec is not None:
+                        self.sample = self.decode(small_rec, self.inputs)
+                except Inconclusive:
+                    pass
             if not self.rec_tail_only:
                 self.checks += 1
                 bad_depth = z3.simplify(z3.And(self.path, self.rec_entry_m > self.rec_max_stack))
@@ -413,10 +425,11 @@ class Proof:
     def finish(self, guard, result):
         staged = self.state
         self.state = self.visible(self.fn, result, staged)
-        env = self.scope(self.fn, {**self.inputs, self.fn.result: result})
-        for term in self.fn.post:
-            claim = self.clause(term, env, guard, assuming=False)
-            self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
+        if not self.tier1:
+            env = self.scope(self.fn, {**self.inputs, self.fn.result: result})
+            for term in self.fn.post:
+                claim = self.clause(term, env, guard, assuming=False)
+                self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
         self.state = staged
 
     def eval_pure(self, fn, arg_value):
@@ -479,8 +492,11 @@ class Proof:
             env[fn.result] = answer
             staged, valid = self.outcomes(targets, guard)
             self.state = self.visible(fn, answer, staged)
-            post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
-            self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
+            if fn.tier1:
+                self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid)))
+            else:
+                post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
+                self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
             if targets:
                 self.state = choose(guard, self.state, before)
             self.entry = outer
@@ -862,8 +878,11 @@ class Proof:
         return answer
 
 
-def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_info=None):
+def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_info=None, tier1=False):
+    from dataclasses import replace as _replace
+    effective_tier1 = bool(tier1 or fn.tier1)
     proof = Proof(types, timeout_ms)
+    proof.tier1 = effective_tier1
     proof.imports = functions
     rec_measures = {}
     rec_sccs = {}
@@ -875,7 +894,8 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_
         proof.rec_require_stack_bound = bool(recursion_info.get("require_stack_bound", False))
         rec_measures = proof.rec_measures
         rec_sccs = {k: proof.rec_scc for k in proof.rec_scc}
-    runtime = Machine(types, implementations, fuel=2_000_000, rec_measures=rec_measures, rec_sccs=rec_sccs)
+    fn_replay = _replace(fn, tier1=True) if (effective_tier1 and not fn.tier1) else fn
+    runtime = Machine(types, implementations, fuel=6_000_000, rec_measures=rec_measures, rec_sccs=rec_sccs)
     try:
         proof.start(fn)
         answer = proof.block(fn.body, proof.scope(fn, proof.inputs), z3.BoolVal(True))
@@ -893,10 +913,10 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_
             # Models involving arbitrary imported results need not correspond
             # to any execution of the selected implementations.
             try:
-                first = runtime.run(fn, issue.witness)
+                first = runtime.run(fn_replay, issue.witness)
                 if issue.code == "IDEMPOTENT":
                     try:
-                        second = runtime.run(fn, {fn.params[0][0]: first})
+                        second = runtime.run(fn_replay, {fn.params[0][0]: first})
                     except Diagnostic as fault:
                         if fault.code == "PRECONDITION":
                             raise Diagnostic("IDEMPOTENT", fn.at, "second input rejected") from fault
@@ -913,11 +933,16 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_
             issue.message += ". Proof state only. No failing execution confirmed."
         raise
     try:
-        runtime.run(fn, proof.sample)
+        runtime.run(fn_replay, proof.sample)
     except Diagnostic as exc:
         raise Inconclusive(f"proof sample failed replay ({exc.code})") from exc
-    report = dict(status="verified", guaranteed="!" not in fn.kind and not fn.atomic,
-                  checks=proof.checks, sample=proof.sample)
+    report = dict(
+        status="verified",
+        verification_tier="tier1_safety" if effective_tier1 else "tier2_conformance",
+        guaranteed="!" not in fn.kind and not fn.atomic,
+        checks=proof.checks,
+        sample=proof.sample,
+    )
     if recursion_info is not None:
         report.update(
             recursive=True,

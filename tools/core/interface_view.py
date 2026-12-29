@@ -62,8 +62,14 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
 
     props: list[dict] = []
     declared_anns = {p.tag: p.value for p in parts if p.tag in {
-        "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking", "notrap",
+        "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking", "notrap", "tier1",
     }}
+    is_tier1 = ("tier1" in declared_anns) or (
+        verified_record is not None and verified_record.get("verification_tier") == "tier1_safety"
+    )
+    verif_tier = "tier1_safety" if is_tier1 else "tier2_conformance"
+    if is_tier1:
+        props.append({"property": "@tier1", "evidence": "safety floor proved; functional post unverified"})
     infallible = "!" not in res_node.children[0].value and "atomic" not in declared_anns
     if infallible or "guaranteed" in declared_anns:
         ev = "proved" if verified_record is not None else "requested"
@@ -98,7 +104,8 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
 
     kw = "kernel" if fn_node.tag == "kernel" else "fn"
     sz_s = f"[{', '.join(sizes)}]" if sizes else ""
-    prop_tags = " ".join([plane_tag] + [p["property"] for p in props if p["property"] in {"@guaranteed", "@concurrent"}][:1])
+    tier_prefix = ["@tier1"] if is_tier1 else []
+    prop_tags = " ".join(tier_prefix + [plane_tag] + [p["property"] for p in props if p["property"] in {"@guaranteed", "@concurrent"}][:1])
     lines = [f"{prop_tags} {kw} {fn_node.value}{sz_s}({', '.join(param_strs)}) -> {res_name}: {res_type}"]
 
     for p in parts:
@@ -128,6 +135,7 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
         "capabilities": caps_required,
         "guarded": guarded_io,
         "properties": props,
+        "verification_tier": verif_tier,
         "explicit_checks": checks_count,
         "trap_risk": trap_status,
     }
@@ -149,6 +157,8 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
             g_line = f'grant {gr.capability} "{gr.scope}"' if gr.scope else f"grant {gr.capability}"
             grants_out.append(g_line)
             type_lines.append(g_line)
+        for imp_mod in getattr(catalogue, "imports_used", ()):
+            type_lines.append(f"use {imp_mod};")
         opaques = getattr(getattr(catalogue, "ctx", None), "opaques", {})
         for tname, dom in catalogue.types.items():
             rec = catalogue.records.get(tname)
@@ -189,6 +199,8 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
                 g_line = f'grant {child.value} "{child.children[0].value}"' if child.children else f"grant {child.value}"
                 grants_out.append(g_line)
                 type_lines.append(g_line)
+            elif child.tag == "use_decl":
+                type_lines.append(f"use {child.value};")
             elif child.tag == "provider":
                 type_lines.append(f"@transactional spec {child.value}")
             elif child.tag == "opaque_type":

@@ -51,6 +51,7 @@ class Function:
     size: str = ""
     extra_sizes: tuple = ()
     measure: Expr | None = None
+    tier1: bool = False
 
     @property
     def sizes(self):

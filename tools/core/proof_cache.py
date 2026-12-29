@@ -65,12 +65,13 @@ def referenced_callees(fn: Function, headers: dict[str, Function]) -> dict[str, 
 
 
 def compute_proof_key(fn: Function, types: dict[str, Domain], headers: dict[str, Function],
-                      *, rlimit: int = 0) -> tuple[str, dict]:
+                      *, rlimit: int = 0, recursion_info: dict | None = None,
+                      tier1: bool = False) -> tuple[str, dict]:
     header_rev = revision(replace(fn, body=None))
     body_rev = revision(fn.body) if fn.body is not None else ""
     callee_revs = referenced_callees(fn, headers)
     type_revs = referenced_types(fn, types)
-    components = {
+    components: dict = {
         "rule_version": PROOF_RULE_VERSION,
         "z3_version": z3.get_version_string(),
         "rlimit": int(rlimit),
@@ -80,6 +81,17 @@ def compute_proof_key(fn: Function, types: dict[str, Domain], headers: dict[str,
         "callee_contracts": callee_revs,
         "type_revs": type_revs,
     }
+    if tier1 or fn.tier1:
+        components["verification_tier"] = "tier1_safety"
+    if recursion_info is not None:
+        scc_names = sorted(recursion_info["scc"])
+        components["recursion_scc"] = {
+            "members": {m: revision(replace(headers[m], body=None)) for m in scc_names if m in headers},
+            "measures": {m: revision(expr) for m, expr in sorted(recursion_info["measures"].items())},
+            "tail_only": bool(recursion_info.get("tail_only", False)),
+            "max_stack_depth": int(recursion_info.get("max_stack_depth", 512)),
+            "require_stack_bound": bool(recursion_info.get("require_stack_bound", False)),
+        }
     return digest(components), components
 
 
@@ -114,20 +126,37 @@ class ProofCache:
         if prior is None:
             return []
         reasons: list[str] = []
-        for field in ("contract_rev", "body_rev", "callee_contracts", "type_revs", "rlimit", "rule_version"):
+        for field in (
+            "contract_rev", "body_rev", "callee_contracts", "type_revs",
+            "verification_tier", "recursion_scc", "rlimit", "rule_version",
+        ):
             if prior.get(field) != components.get(field):
                 reasons.append(field)
         return reasons
 
     def verify(self, fn: Function, types: dict[str, Domain], headers: dict[str, Function],
-               implementations: dict[str, Function], *, timeout_ms: int = 5000, rlimit: int = 0) -> dict:
-        key, components = compute_proof_key(fn, types, headers, rlimit=rlimit)
+               implementations: dict[str, Function], *, timeout_ms: int = 5000, rlimit: int = 0,
+               recursion_info: dict | None = None, tier1: bool = False) -> dict:
+        key, components = compute_proof_key(
+            fn, types, headers, rlimit=rlimit, recursion_info=recursion_info, tier1=tier1
+        )
         path = self._entry_path(key)
         if path.exists():
             cached_payload = json.loads(path.read_text(encoding="utf-8"))
             report = dict(cached_payload["report"])
-            # Replay stored witness sample on Machine to ensure runtime soundness
-            Machine(types, implementations).run(fn, report["sample"])
+            rec_measures = dict(recursion_info["measures"]) if recursion_info is not None else None
+            rec_sccs = (
+                {k: frozenset(recursion_info["scc"]) for k in recursion_info["scc"]}
+                if recursion_info is not None else None
+            )
+            fn_replay = replace(fn, tier1=True) if ((tier1 or fn.tier1) and not fn.tier1) else fn
+            Machine(
+                types,
+                implementations,
+                fuel=6_000_000,
+                rec_measures=rec_measures,
+                rec_sccs=rec_sccs,
+            ).run(fn_replay, report["sample"])
             self.hits += 1
             report.update(proof="cached", proof_key=key, solver_calls=0, invalidation_reasons=[])
             return report
@@ -139,7 +168,10 @@ class ProofCache:
         self.solver_calls += 1
 
         t0 = time.perf_counter()
-        report = domain_proof.verify(fn, types, headers, timeout_ms, implementations=implementations)
+        report = domain_proof.verify(
+            fn, types, headers, timeout_ms, implementations=implementations,
+            recursion_info=recursion_info, tier1=tier1,
+        )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         stored = {

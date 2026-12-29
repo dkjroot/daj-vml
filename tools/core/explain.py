@@ -181,6 +181,9 @@ def _type_node_summary(node: Node) -> dict:
         detail = f' scoped to "{scope}"' if scope else ""
         return dict(kind="host_grant", capability=node.value, scope=scope,
                     summary=f"Requests host capability {node.value}{detail}.")
+    if node.tag == "use_decl":
+        return dict(kind="use_import", module=node.value,
+                    summary=f"Imports verified DAJ module {node.value}.")
     if node.tag == "provider":
         return dict(kind="transactional_provider", name=node.value,
                     summary=f"Marks capability {node.value} as backed by an atomic transactional store provider.")
@@ -256,7 +259,7 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
     has_body = bool(node.children and node.children[-1].tag == "block")
     annotations = [p for p in parts if p.tag in {
         "guaranteed", "atomic", "idempotent", "concurrent", "nonblocking",
-        "host", "device", "shared", "notrap", "ghost",
+        "host", "device", "shared", "notrap", "ghost", "tier1",
     }]
     size = next((p.value for p in parts if p.tag == "size"), None)
     params = [(p.value, p.children[0].value) for p in parts if p.tag == "param"]
@@ -290,6 +293,8 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
                 properties.append("Idempotent pure transformation.")
         elif ann.tag == "guaranteed":
             properties.append("Guaranteed total operation (no checked failure path).")
+        elif ann.tag == "tier1":
+            properties.append("Tier 1 safety-floor verification (proves memory/arithmetic/domain/termination safety; skips functional postconditions).")
         else:
             properties.append(f"Marked @{ann.tag}.")
     if "!" not in result_type and not any(a.tag == "guaranteed" for a in annotations):

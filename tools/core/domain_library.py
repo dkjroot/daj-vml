@@ -133,7 +133,8 @@ def compare(types, wanted, candidate, timeout_ms):
 class Catalogue:
     def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None,
                  module_name="main", base_catalogue=None, draft=False, lemmas_ast=(), fn_owners=None,
-                 extra_synthesized=()):
+                 extra_synthesized=(), cache_dir=None, proof_cache=None, tier1=False,
+                 linked_modules=(), imports_used=()):
         from core_ir import is_self_tail_recursive
         from domain_proof import MAX_SAFE_STACK_DEPTH
         from planes import infer_function_plane
@@ -153,6 +154,19 @@ class Catalogue:
 
         self.pure = pure
         self.draft = draft
+        self.tier1 = bool(tier1)
+        if proof_cache is None and cache_dir is not None:
+            from proof_cache import ProofCache
+            proof_cache = ProofCache(Path(cache_dir))
+        self.proof_cache = proof_cache
+        prior_mods = list(getattr(base_catalogue, "linked_modules", ())) if base_catalogue is not None else []
+        for lm in linked_modules:
+            if lm not in prior_mods:
+                prior_mods.append(lm)
+        if module_name and module_name not in prior_mods:
+            prior_mods.append(module_name)
+        self.linked_modules = tuple(prior_mods)
+        self.imports_used = tuple(imports_used)
         self.ctx = (
             base_catalogue.ctx.clone(module_name=module_name)
             if base_catalogue is not None
@@ -206,6 +220,8 @@ class Catalogue:
             for index, node in enumerate(nodes):
                 stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
                 spec = "\n".join(lines[node.at.line - 1:stop]).strip()
+                if node.tag == "use_decl":
+                    continue
                 if node.tag == "grant":
                     self.ctx.grants.append(GrantRequest(node.value, node.children[0].value if node.children else ""))
                     continue
@@ -252,7 +268,9 @@ class Catalogue:
                         "symmap_decl": register_symmap_node,
                     }[node.tag]
                     added_types, added_fns = reg_fn(
-                        node, self.types, synthesized_headers, self.functions, self.ctx, timeout_ms=timeout_ms
+                        node, self.types, synthesized_headers, self.functions, self.ctx,
+                        timeout_ms=timeout_ms,
+                        proof_cache=self.proof_cache if not self.draft else None,
                     )
                     for _, t_dom, t_src in added_types:
                         _record_type(t_dom, t_src, is_shared=True)
@@ -263,15 +281,18 @@ class Catalogue:
                             for part in type_name(ut).split("!")
                             if (k := (element(part) if part.startswith("[") else part).removeprefix("?")) in self.records
                         }
+                        synth_pkey = proof_rep.get("proof_key", digest([revision(fn_obj), pins, {}, False]))
+                        synth_pstat = proof_rep.get("proof", "checked")
+                        clean_rep = {k: v for k, v in proof_rep.items() if k not in {"proof", "proof_key"}}
                         self.records[fn_name] = dict(
                             category="function",
                             review=dict(decision="core"),
                             imports={},
                             types=pins,
-                            proof_key=digest([revision(fn_obj), pins, {}, False]),
-                            proof="checked",
+                            proof_key=synth_pkey,
+                            proof=synth_pstat,
                             revision=digest([revision(fn_obj), pins, {}]),
-                            **proof_rep,
+                            **clean_rep,
                         )
                     continue
                 before_types = set(self.types)
@@ -341,6 +362,10 @@ class Catalogue:
                 if ft_name not in self.records:
                     _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
             require(node, replace(fn, body=None) == headers[name], "contract mismatch", "FIXED")
+            if self.tier1 and not array and not fn.atomic and not fn.tier1:
+                headers[name] = replace(headers[name], tier1=True)
+                fn = replace(fn, tier1=True)
+                proof_fn = replace(proof_fn, tier1=True)
             checked_entries[name] = (node, review, checker, array, fn, arr_proof, proof_fn, proof_calls)
             local_calls[name] = sorted(c for c in checker.calls if c in sources)
 
@@ -503,14 +528,26 @@ class Catalogue:
                                     "require_stack_bound": require_stack_bound,
                                 }
                                 try:
-                                    proof = verify(
-                                        proof_fn,
-                                        self.types,
-                                        {k: all_h[k] for k in proof_calls},
-                                        timeout_ms,
-                                        implementations=all_impls,
-                                        recursion_info=rec_info,
-                                    )
+                                    if self.proof_cache is not None and not self.draft:
+                                        proof = self.proof_cache.verify(
+                                            proof_fn,
+                                            self.types,
+                                            {k: all_h[k] for k in proof_calls},
+                                            all_impls,
+                                            timeout_ms=timeout_ms,
+                                            recursion_info=rec_info,
+                                            tier1=fn.tier1,
+                                        )
+                                    else:
+                                        proof = verify(
+                                            proof_fn,
+                                            self.types,
+                                            {k: all_h[k] for k in proof_calls},
+                                            timeout_ms,
+                                            implementations=all_impls,
+                                            recursion_info=rec_info,
+                                            tier1=fn.tier1,
+                                        )
                                     chosen_m = m_cand
                                     break
                                 except Diagnostic as exc_cand:
@@ -524,13 +561,24 @@ class Catalogue:
                             self._rec_measures[name] = chosen_m
                             self._rec_sccs[name] = scc_set
                         else:
-                            proof = verify(
-                                proof_fn,
-                                self.types,
-                                {k: all_h[k] for k in proof_calls},
-                                timeout_ms,
-                                implementations=all_impls,
-                            )
+                            if self.proof_cache is not None and not self.draft:
+                                proof = self.proof_cache.verify(
+                                    proof_fn,
+                                    self.types,
+                                    {k: all_h[k] for k in proof_calls},
+                                    all_impls,
+                                    timeout_ms=timeout_ms,
+                                    tier1=fn.tier1,
+                                )
+                            else:
+                                proof = verify(
+                                    proof_fn,
+                                    self.types,
+                                    {k: all_h[k] for k in proof_calls},
+                                    timeout_ms,
+                                    implementations=all_impls,
+                                    tier1=fn.tier1,
+                                )
                         if proof_fn is not fn:
                             Machine(
                                 self.types,
@@ -606,16 +654,22 @@ class Catalogue:
                 if may_trap:
                     proof = {**proof, "guaranteed": False}
 
-                key = scc_keys[name]
+                key = proof.get("proof_key", scc_keys[name]) if isinstance(proof, dict) else scc_keys[name]
+                proof_status = (
+                    "reused"
+                    if reused
+                    else ("draft" if unproved_reason else (proof.get("proof", "checked") if isinstance(proof, dict) else "checked"))
+                )
+                clean_proof = {k: v for k, v in proof.items() if k not in {"proof", "proof_key"}}
                 links = scc_links[name]
                 pins = scc_pins[name]
-                evidence[key] = json.dumps(proof)
+                evidence[key] = json.dumps(clean_proof)
                 self.records[name] = dict(category="function", review=review, imports=links, types=pins,
-                                          proof_key=key, proof="reused" if reused else ("draft" if unproved_reason else "checked"),
+                                          proof_key=key, proof=proof_status,
                                           revision=digest([revision(fn), pins, links]),
                                           plane=plane_info["effective_plane"],
                                           may_trap=may_trap,
-                                          **proof)
+                                          **clean_proof)
                 self.functions[name] = fn
         base_keys = set(base_catalogue.records) if base_catalogue is not None else set()
         extra = set(decisions) - {k for k, v in self.records.items()
@@ -695,17 +749,104 @@ class Catalogue:
         types_batches, sources, reviews, _ = Catalogue._sources_detailed(path, ancestors=ancestors)
         return "".join(chunk for _, chunk in types_batches), sources, reviews
 
+    @staticmethod
+    def _find_use_module_path(mod_spec: str, search_paths: tuple[Path, ...], *, at: At) -> Path:
+        segs = mod_spec.split("::")
+        core_root = Path(__file__).resolve().parent
+        roots: list[Path] = []
+        for sp in (*search_paths, core_root, core_root / "layer0"):
+            rp = Path(sp).resolve()
+            if rp not in roots:
+                roots.append(rp)
+        rel = Path(*segs)
+        rel_sub = Path(*segs[1:]) if (len(segs) > 1 and segs[0] == "layer0") else None
+        for root in roots:
+            cands = [root / f"{rel}.daj", root / f"{rel}.spec.daj"]
+            if rel_sub is not None and root.name == "layer0":
+                cands.extend([root / f"{rel_sub}.daj", root / f"{rel_sub}.spec.daj"])
+            for cand in cands:
+                if cand.is_file():
+                    return cand.resolve()
+        raise Diagnostic("E-IMPORT-NOT-FOUND", at, f"cannot locate imported DAJ module '{mod_spec}'")
+
+    @classmethod
+    def _resolve_use_imports(
+        cls,
+        use_nodes,
+        *,
+        base_catalogue: "Catalogue | None",
+        search_paths: tuple[Path, ...],
+        import_stack: tuple[Path, ...],
+        loaded_paths: list[Path],
+        timeout_ms: int,
+        pure=None,
+        draft: bool = False,
+        proof_cache=None,
+        tier1: bool = False,
+    ) -> "Catalogue | None":
+        acc = base_catalogue
+        for u_node in use_nodes:
+            mod_path = cls._find_use_module_path(u_node.value, search_paths, at=u_node.at)
+            if mod_path in import_stack:
+                chain = " -> ".join(
+                    [*(p.name[:-9] if p.name.endswith(".spec.daj") else p.stem for p in import_stack),
+                     mod_path.name[:-9] if mod_path.name.endswith(".spec.daj") else mod_path.stem]
+                )
+                raise Diagnostic("E-IMPORT-CYCLE", u_node.at, f"cyclic module import: {chain}")
+            if mod_path in loaded_paths:
+                continue
+            mod_src = read(mod_path)
+            mod_stem = mod_path.name[:-9] if mod_path.name.endswith(".spec.daj") else mod_path.stem
+            acc = cls.from_module(
+                mod_src,
+                module_name=mod_stem,
+                timeout_ms=timeout_ms,
+                pure=pure if acc is None else None,
+                base_catalogue=acc,
+                draft=draft,
+                search_paths=(mod_path.parent, *search_paths),
+                _import_stack=(*import_stack, mod_path),
+                _loaded_paths=loaded_paths,
+                proof_cache=proof_cache,
+                tier1=tier1,
+            )
+            loaded_paths.append(mod_path)
+        return acc
+
     @classmethod
     def from_module(cls, source: str, *, module_name: str = "main", timeout_ms: int = 5000,
                     pure=None, previous=None, base_catalogue: "Catalogue | None" = None,
-                    draft: bool = False) -> "Catalogue":
-        """Compile and verify a unified multi-item `.daj` module directly into a `Catalogue`."""
+                    draft: bool = False, search_paths=(), cache_dir=None, proof_cache=None,
+                    tier1: bool = False, _import_stack=(), _loaded_paths=None) -> "Catalogue":
+        """Compile and verify a unified multi-item `.daj` module (resolving any `use` imports) into a `Catalogue`."""
         from fmt import _Emitter, _brace_map
         from parser import lex as _lex
         from unified_device import compile_module_device
         from unified_platform import ast_uses_guarded, compile_module_platform, preprocess_guarded_ast
 
+        if proof_cache is None and cache_dir is not None:
+            from proof_cache import ProofCache
+            proof_cache = ProofCache(Path(cache_dir))
+
         raw_ast = parse(source, "rust", fragment="module", domain=True)
+        use_nodes = tuple(c for c in raw_ast.children if c.tag == "use_decl")
+        if use_nodes:
+            loaded_list = _loaded_paths if _loaded_paths is not None else []
+            norm_search = tuple(Path(p) for p in search_paths)
+            base_catalogue = cls._resolve_use_imports(
+                use_nodes,
+                base_catalogue=base_catalogue,
+                search_paths=norm_search,
+                import_stack=tuple(_import_stack),
+                loaded_paths=loaded_list,
+                timeout_ms=timeout_ms,
+                pure=pure,
+                draft=draft,
+                proof_cache=proof_cache,
+                tier1=tier1,
+            )
+            if base_catalogue is not None:
+                pure = None
         guarded_policies = {}
         guarded_synth: set[str] = set()
         if ast_uses_guarded(raw_ast):
@@ -762,6 +903,9 @@ class Catalogue:
             draft=draft,
             lemmas_ast=lemma_nodes,
             extra_synthesized=guarded_synth,
+            proof_cache=proof_cache,
+            tier1=tier1,
+            imports_used=tuple(u.value for u in use_nodes),
         )
         if guarded_policies:
             cat.ctx.platform_policies.update(guarded_policies)
@@ -798,21 +942,31 @@ class Catalogue:
         return _rebuild_source_from_ast(replace(ast, children=tuple(new_children))), True
 
     @classmethod
-    def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None, draft=False):
-        path = Path(path)
+    def load(cls, path, *, override=None, timeout_ms=5000, pure=None, previous=None, draft=False,
+             search_paths=(), cache_dir=None, proof_cache=None, tier1=False):
+        path = Path(path).resolve()
+        if proof_cache is None and cache_dir is not None:
+            from proof_cache import ProofCache
+            proof_cache = ProofCache(Path(cache_dir))
         if path.suffix == ".daj":
             src = read(path)
             if override:
                 src, ok = cls._replace_fn_in_module_source(src, override[0], override[1])
                 if not ok:
                     raise KeyError(override[0])
+            mod_stem = path.name[:-9] if path.name.endswith(".spec.daj") else path.stem
             return cls.from_module(
                 src,
-                module_name=path.stem,
+                module_name=mod_stem,
                 timeout_ms=timeout_ms,
                 pure=pure,
                 previous=previous,
                 draft=draft,
+                search_paths=(path.parent, *(Path(p) for p in search_paths)),
+                proof_cache=proof_cache,
+                tier1=tier1,
+                _import_stack=(path,),
+                _loaded_paths=[path],
             )
         raw_toml = tomllib.loads(read(path))
         if "modules" in raw_toml:
@@ -820,27 +974,37 @@ class Catalogue:
             if not set(raw_toml).issubset(allowed_keys) or not isinstance(raw_toml["modules"], list) or not raw_toml["modules"]:
                 raise ValueError("unified module manifest expects modules = [...] and optional base")
             acc = (
-                cls.load(path.parent / raw_toml["base"], timeout_ms=timeout_ms, pure=pure, draft=draft)
+                cls.load(path.parent / raw_toml["base"], timeout_ms=timeout_ms, pure=pure, draft=draft,
+                         search_paths=search_paths, proof_cache=proof_cache, tier1=tier1)
                 if "base" in raw_toml else None
             )
             mod_list = raw_toml["modules"]
             replaced_any = False
+            loaded_list = []
             for idx, mod_rel in enumerate(mod_list):
-                mod_path = path.parent / mod_rel
+                mod_path = (path.parent / mod_rel).resolve()
                 mod_src = read(mod_path)
                 if override:
                     mod_src, hit = cls._replace_fn_in_module_source(mod_src, override[0], override[1])
                     replaced_any = replaced_any or hit
                 is_last = idx == len(mod_list) - 1
+                mod_stem = mod_path.name[:-9] if mod_path.name.endswith(".spec.daj") else mod_path.stem
                 acc = cls.from_module(
                     mod_src,
-                    module_name=mod_path.stem,
+                    module_name=mod_stem,
                     timeout_ms=timeout_ms,
                     pure=pure if acc is None else None,
                     previous=previous if is_last else None,
                     base_catalogue=acc,
                     draft=draft,
+                    search_paths=(mod_path.parent, *(Path(p) for p in search_paths)),
+                    proof_cache=proof_cache,
+                    tier1=tier1,
+                    _import_stack=(mod_path,),
+                    _loaded_paths=loaded_list,
                 )
+                if mod_path not in loaded_list:
+                    loaded_list.append(mod_path)
             if override and not replaced_any:
                 raise KeyError(override[0])
             return acc
@@ -850,7 +1014,7 @@ class Catalogue:
             prior = sources[name]
             sources[name] = ArraySource(prior.spec, body) if isinstance(prior, ArraySource) else (prior[0], body)
         return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous,
-                   module_name=path.stem, draft=draft, fn_owners=owners)
+                   module_name=path.stem, draft=draft, fn_owners=owners, proof_cache=proof_cache, tier1=tier1)
 
     def run(self, name, inputs, *, fuel=100000):
         machine = Machine(
@@ -926,10 +1090,13 @@ def command(args):
         from unified import discover, index
         pure = load(args.library) if args.library else None
         draft = getattr(args, "draft", False)
+        tier1 = getattr(args, "tier1", False)
+        cache_dir = getattr(args, "cache_dir", None)
         prior = None
         for path in args.previous:
-            prior = Catalogue.load(path, pure=pure, previous=prior, draft=draft)
-        library = Catalogue.load(args.path, override=override, pure=pure, previous=prior, draft=draft)
+            prior = Catalogue.load(path, pure=pure, previous=prior, draft=draft, cache_dir=cache_dir, tier1=tier1)
+        library = Catalogue.load(args.path, override=override, pure=pure, previous=prior,
+                                 draft=draft, cache_dir=cache_dir, tier1=tier1)
         code = 0
         if args.run:
             result = library.run(args.run, json.loads(read(args.inputs), object_pairs_hook=distinct))
