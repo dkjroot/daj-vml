@@ -2,7 +2,7 @@
 
 import re
 
-from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, array_dim, element, type_name, variants, walk
+from core_ir import BUILTINS, LANE_OPS, RANGES, Domain, Expr, Function, array_dim, element, is_const_dim, type_name, variants, walk
 from tree import Diagnostic, walk as walk_ast
 
 LOGIC_ARRAY_CALLS = {"sorted", "contains", "count", "hits", "ordered", "same"}
@@ -26,7 +26,8 @@ def check_kind(node, kind, types, *, result=False, size="", sizes=(), ctx=None):
     allowed_sizes = set(sizes) | ({size} if size else set())
     base, sep, errors = kind.partition("!")
     if base.startswith("["):
-        require(node, array_dim(base) in allowed_sizes, "array needs a declared size")
+        d_arr = array_dim(base)
+        require(node, d_arr in allowed_sizes or is_const_dim(d_arr), "array needs a declared size")
         base = element(base)
     while base.startswith("?"):
         base = base[1:]
@@ -358,19 +359,23 @@ class Checker:
                         arr_len = len(arg.children)
                         for item in arg.children:
                             self.expr(item, {}, elem, logic=False)
-                    if dim_k in inferred_dims:
+                    if is_const_dim(dim_k):
+                        require(arg, arr_len == int(dim_k), f"example array must have fixed length {dim_k}")
+                    elif dim_k in inferred_dims:
                         require(arg, arr_len == inferred_dims[dim_k], "example arrays disagree on length")
-                    inferred_dims[dim_k] = arr_len
+                    else:
+                        inferred_dims[dim_k] = arr_len
                 else:
                     self.expr(arg, {}, kind, logic=False)
             if output.startswith("["):
                 out_dim = array_dim(output)
+                want_out_len = int(out_dim) if is_const_dim(out_dim) else inferred_dims[out_dim]
                 elem = element(output)
                 if expected.tag == "bytes_lit" and elem == "u8":
-                    require(expected, len(expected.value.encode("utf-8")) == inferred_dims[out_dim],
+                    require(expected, len(expected.value.encode("utf-8")) == want_out_len,
                             "example expected array must match input length", "EXAMPLE")
                 else:
-                    require(expected, expected.tag == "array" and len(expected.children) == inferred_dims[out_dim],
+                    require(expected, expected.tag == "array" and len(expected.children) == want_out_len,
                             "example expected array must match input length", "EXAMPLE")
                     for item in expected.children:
                         self.expr(item, {}, elem, logic=False)
@@ -1183,7 +1188,8 @@ class Checker:
             require(node, not expected or "!" not in expected,
                     "gen builds an array. Wrap the entire array in ok(...) for a checked return")
             length, mapper = args
-            require(node, not logic and self.sizes and length.tag == "name" and length.value in self.sizes
+            is_fixed_gen = length.tag == "number" and is_const_dim(length.value)
+            require(node, not logic and (is_fixed_gen or (self.sizes and length.tag == "name" and length.value in self.sizes))
                     and mapper.tag == "lambda" and len(mapper.children) == 2, "use gen[n](\\i -> expression)")
             key, expr = mapper.children
             local = env.copy()
@@ -1194,8 +1200,10 @@ class Checker:
             require(node, all(v.op != "gen" for v in walk(item)), "nested generation is unsupported")
             return make("gen", f"[{length.value}]{item.kind}", key.value, [item])
         if tag == "call" and name == "zeros" and name not in env and name not in self.functions:
-            require(node, not logic and len(args) == 1 and args[0].tag == "name" and args[0].value in self.sizes,
-                    "zeros(n) takes a declared array size")
+            is_fixed_z = len(args) == 1 and args[0].tag == "number" and is_const_dim(args[0].value)
+            require(node, not logic and len(args) == 1 and (
+                is_fixed_z or (args[0].tag == "name" and args[0].value in self.sizes)
+            ), "zeros(n) takes a declared or constant array size")
             dim_s = args[0].value
             require(node, expected and expected.startswith(f"[{dim_s}]") and element(expected) in RANGES,
                     f"zeros({dim_s}) requires an explicit [{dim_s}]Int target type")
@@ -1692,7 +1700,7 @@ class Checker:
             dim_map = {}
             actual = []
             for arg, (_, kind) in zip(args, fn.params):
-                if kind.startswith("["):
+                if kind.startswith("[") and not is_const_dim(array_dim(kind)):
                     f_dim = array_dim(kind)
                     if f_dim in dim_map:
                         want_k = f"[{dim_map[f_dim]}]{element(kind)}"
@@ -1723,7 +1731,7 @@ class Checker:
                                         "overlapping loan. Compute the argument before the call.", "CAPABILITY")
                     actual.append(value)
             ret_base, ret_sep, ret_err = fn.kind.partition("!")
-            if ret_base.startswith("["):
+            if ret_base.startswith("[") and not is_const_dim(array_dim(ret_base)):
                 mapped_base = f"[{dim_map[array_dim(ret_base)]}]{element(ret_base)}"
                 result = f"{mapped_base}!{ret_err}" if ret_sep else mapped_base
             else:

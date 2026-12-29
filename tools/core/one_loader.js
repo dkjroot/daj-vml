@@ -47,9 +47,14 @@ async function loadOne(bytes, name, snapshot) {
     function put(kind, x) {
       if (kind.startsWith("[")) {
         const dim = kind.slice(1, kind.indexOf("]"));
-        if (!Array.isArray(x) || x.length > abi.capacity || (dims.has(dim) && dims.get(dim) !== x.length))
-          throw Error("INPUT");
-        dims.set(dim, x.length);
+        if (/^\d+$/.test(dim)) {
+          const fixedLen = Number(dim);
+          if (!Array.isArray(x) || x.length !== fixedLen || x.length > abi.capacity) throw Error("INPUT");
+        } else {
+          if (!Array.isArray(x) || x.length > abi.capacity || (dims.has(dim) && dims.get(dim) !== x.length))
+            throw Error("INPUT");
+          dims.set(dim, x.length);
+        }
         const item = kind.split("]")[1];
         return store(Array.from(x, value => put(item, value)));
       }
@@ -74,7 +79,7 @@ async function loadOne(bytes, name, snapshot) {
       };
       if (kind.startsWith("[")) {
         const dim = kind.slice(1, kind.indexOf("]"));
-        const outLen = dims.has(dim) ? dims.get(dim) : [...dims.values()][0];
+        const outLen = /^\d+$/.test(dim) ? Number(dim) : (dims.has(dim) ? dims.get(dim) : [...dims.values()][0]);
         const item = kind.split("]")[1];
         return Array.from({length:outLen}, (_,i) => get(item,load(i)));
       }

@@ -11,13 +11,15 @@ from tree import Diagnostic
 
 DAJ_GBNF = r"""# DAJ Verified Meta-Language — Rust-style v0 GBNF grammar (llama.cpp compatible)
 root            ::= ws top-item (ws top-item)* ws
-top-item        ::= grant-decl | type-decl | refine-decl | opaque-decl | arena-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
+top-item        ::= grant-decl | type-decl | refine-decl | opaque-decl | arena-decl | buf-decl | symmap-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
 
 grant-decl      ::= "grant" ws1 (("fs.read" | "fs.write" | "net.https") ws1 string-lit | ("clock" | "gpu"))
 type-decl       ::= "type" ws1 type-id ws "=" ws type-rhs
 refine-decl     ::= "refine" ws1 type-id size-param? ws "=" ws base-type ws1 "valid" ws1 single-expr
 opaque-decl     ::= "opaque" ws1 "type" ws1 type-id ws "=" ws type-rep ws1 "valid" ws1 single-expr
 arena-decl      ::= "arena" ws1 type-id "[" number "]" ws1 "of" ws1 type-id ws1 "as" ws1 type-id
+buf-decl        ::= "buf" ws1 type-id "[" number "]" ws1 "of" ws1 base-type
+symmap-decl     ::= "symmap" ws1 type-id "[" number "]" (ws1 "of" ws1 base-type)?
 type-rhs        ::= adt-rhs | variant-list | (type-rep ws1 "valid" ws1 single-expr)
 adt-rhs         ::= (adt-variant | type-id) (ws "|" ws (adt-variant | type-id))* ws1 "valid" ws1 single-expr
 adt-variant     ::= ident ("(" ws (field-decl | base-type) (ws "," ws (field-decl | base-type))* ws ")")?

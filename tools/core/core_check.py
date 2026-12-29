@@ -3,7 +3,7 @@
 from dataclasses import replace
 import re
 
-from core_ir import LANE_OPS, RANGES, Expr, Function, array_dim, element, type_name, variants, walk
+from core_ir import LANE_OPS, RANGES, Expr, Function, array_dim, element, is_const_dim, type_name, variants, walk
 from tree import Diagnostic
 
 
@@ -26,7 +26,8 @@ def extend(site, env, name, kind):
 def value_type(site, t, types, size="", sizes=()):
     allowed_sizes = set(sizes) | ({size} if size else set())
     if t.startswith("["):
-        need(site, array_dim(t) in allowed_sizes, "wrong array dimension")
+        d = array_dim(t)
+        need(site, d in allowed_sizes or is_const_dim(d), "wrong array dimension")
         t = element(t)
     while t.startswith("?"):
         t = t[1:]
@@ -176,15 +177,20 @@ class Check:
             lane(a[0])
         elif op in {"all", "any", "gen"}:
             if op == "gen":
-                need(e, self.fn and self.fn.sizes and k.startswith("[") and len(a) == 1)
-                value_type(e, k, self.types, sizes=self.fn.sizes)
+                d_gen = array_dim(k)
+                need(e, k.startswith("[") and len(a) == 1 and (
+                    is_const_dim(d_gen) or bool(self.fn and self.fn.sizes)
+                ))
+                value_type(e, k, self.types, sizes=self.fn.sizes if self.fn else ())
             else:
                 need(e, k == "bool" and len(a) == 3)
                 read(a[0], "u32")
                 read(a[1], "u32")
                 if not logic:
-                    need(e, self.fn and self.fn.sizes and a[0].op == "int" and a[0].value == "0"
-                         and a[1].op == "var" and a[1].value in self.fn.sizes)
+                    need(e, a[0].op == "int" and a[0].value == "0" and (
+                        (a[1].op == "int" and is_const_dim(a[1].value))
+                        or bool(self.fn and self.fn.sizes and a[1].op == "var" and a[1].value in self.fn.sizes)
+                    ))
                     lane(a[-1])
             self.expr(a[-1], extend(e, env, v, "u32"), logic, element(k) if op == "gen" else "bool")
         elif op in {"cell", "old"}:
@@ -198,8 +204,11 @@ class Check:
             need(e, a[0].op == "int" or (index.op == "var" and index.value in dict(self.fn.params)),
                  "row index must be constant or an entry parameter")
         elif op == "zeros":
-            need(e, self.fn and self.fn.sizes and not logic and len(a) == 1 and a[0].op == "var"
-                 and a[0].value in self.fn.sizes and k.startswith(f"[{a[0].value}]") and element(k) in RANGES)
+            need(e, not logic and len(a) == 1 and element(k) in RANGES and (
+                (a[0].op == "int" and is_const_dim(a[0].value) and k.startswith(f"[{a[0].value}]"))
+                or bool(self.fn and self.fn.sizes and a[0].op == "var" and a[0].value in self.fn.sizes
+                        and k.startswith(f"[{a[0].value}]"))
+            ))
             read(a[0], "u32")
         elif op == "call":
             target = self.imports.get(v)
@@ -208,7 +217,7 @@ class Check:
             if target.sizes:
                 need(e, self.fn and self.fn.sizes)
                 for arg, (_, t) in zip(a, target.params, strict=True):
-                    if t.startswith("["):
+                    if t.startswith("[") and not is_const_dim(array_dim(t)):
                         f_dim = array_dim(t)
                         a_kind = read(arg)
                         need(arg, a_kind.startswith("["))
@@ -219,7 +228,7 @@ class Check:
                         dim_map[f_dim] = c_dim
                 need(e, set(dim_map) == set(target.sizes))
             def actual(t):
-                if t.startswith("["):
+                if t.startswith("[") and not is_const_dim(array_dim(t)):
                     return f"[{dim_map[array_dim(t)]}]{element(t)}"
                 return t
             need(e, k == actual(target.kind))

@@ -232,6 +232,16 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
             elif child.tag == "cap":
                 m = child.children[0]
                 type_lines.append(f"cap {child.value} model {m.value}: {_format_base(m.children[0].value)}")
+            elif child.tag == "arena":
+                cap_n, node_t, id_t = child.children
+                type_lines.append(f"arena {child.value}[{cap_n.value}] of {node_t.value} as {id_t.value}")
+            elif child.tag == "buf_decl":
+                cap_n, elem_t = child.children
+                type_lines.append(f"buf {child.value}[{cap_n.value}] of {_format_base(elem_t.value)}")
+            elif child.tag == "symmap_decl":
+                cap_n, val_t = child.children
+                sfx = "" if val_t.value == "u32" else f" of {_format_base(val_t.value)}"
+                type_lines.append(f"symmap {child.value}[{cap_n.value}]{sfx}")
             elif child.tag == "policy_decl":
                 cap_n, err_n, *_ = child.children
                 type_lines.append(f"policy {child.value} on {cap_n.value} ! {err_n.value}")

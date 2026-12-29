@@ -4,7 +4,7 @@ from collections import Counter
 from operator import eq, ge, gt, le, lt, ne
 import sys
 
-from core_ir import RANGES, array_dim, element, is_self_tail_recursive, type_name, variants
+from core_ir import RANGES, array_dim, element, is_self_tail_recursive, type_name, variants, walk
 from domain_core import require
 from tree import Diagnostic
 
@@ -64,11 +64,16 @@ class Machine:
                 require(node, value.get("err") in variants(self.types, kind), "unknown checked error", "INPUT")
         elif kind.startswith("["):
             dim_name = array_dim(kind)
-            want_len = self.lengths.get(dim_name, self.length)
+            want_len = int(dim_name) if dim_name.isdigit() else self.lengths.get(dim_name, self.length)
             require(node, type(value) is list and len(value) == want_len,
                     f"{path} must have length {want_len}", "INPUT")
+            elem_k = element(kind)
+            prev_admitted = object()
             for i, item in enumerate(value):
-                self.admit(node, element(kind), item, f"{path}[{i}]")
+                if item is prev_admitted:
+                    continue
+                self.admit(node, elem_k, item, f"{path}[{i}]")
+                prev_admitted = item
         elif kind.startswith("?"):
             if value is not None:
                 require(node, type(value) is dict and list(value) == ["some"], f"{path} needs an option", "INPUT")
@@ -245,7 +250,7 @@ class Machine:
                 i = self.eval(step.args[0], local)
                 xs = local[step.value]
                 require(step, 0 <= i < len(xs), "store out of bounds", "BOUNDS")
-                self.fuel -= len(xs)
+                self.fuel -= min(len(xs), 16)
                 local[step.value] = xs[:i] + [value] + xs[i+1:]
             elif step.op in {"let", "mut", "set"}:
                 local[step.value] = self.eval(step.args[0], local)
@@ -275,7 +280,12 @@ class Machine:
         if op == "none":
             return None
         if op == "gen":
-            gen_len = self.lengths.get(array_dim(e.kind), self.length)
+            d_gen = array_dim(e.kind)
+            gen_len = int(d_gen) if d_gen.isdigit() else self.lengths.get(d_gen, self.length)
+            if gen_len == 0:
+                return []
+            if not any(sub.op == "var" and sub.value == value for sub in walk(args[0])):
+                return [self.eval(args[0], {**env, value: 0})] * gen_len
             return [self.eval(args[0], {**env, value: i}) for i in range(gen_len)]
         if op == "sum":
             sum_len = self.eval(args[1], env, logic) if len(args) == 2 else self.length

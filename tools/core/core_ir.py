@@ -117,8 +117,15 @@ def is_self_tail_recursive(fn: Function, *, scc_size: int = 1) -> bool:
     return tail_cnt > 0 and non_tail_cnt == 0
 
 
+MAX_CONST_ARRAY_CAP = 1_048_576
+
+
 def array_dim(kind):
     return kind[1:].partition("]")[0] if kind.startswith("[") else ""
+
+
+def is_const_dim(dim: str) -> bool:
+    return bool(dim) and dim.isdigit() and 1 <= int(dim) <= MAX_CONST_ARRAY_CAP
 
 
 def type_name(kind):

@@ -102,6 +102,8 @@ class Proof:
         self.stack_bounded = True
 
     def _dim_z3(self, dim_name=""):
+        if dim_name and dim_name.isdigit():
+            return z3.IntVal(int(dim_name))
         if dim_name and dim_name in self.dims:
             return self.dims[dim_name]
         return self.n
@@ -127,9 +129,47 @@ class Proof:
 
     def decode(self, model, value):
         if isinstance(value, Vector):
-            length = self.decode(model, self._vec_len(value))
-            if length > 128:
+            is_fixed_len = bool(value.dim and value.dim.isdigit())
+            length = int(value.dim) if is_fixed_len else self.decode(model, self._vec_len(value))
+            if not is_fixed_len and length > 128:
                 raise Inconclusive("symbolic array too large to replay")
+            if is_fixed_len and length > 128:
+                # Sparse O(1) model extraction for large fixed-capacity buffers/arenas (e.g. [16384]Node).
+                def _iter_leaf_columns(cols):
+                    if isinstance(cols, dict):
+                        for v in cols.values():
+                            yield from _iter_leaf_columns(v)
+                    elif isinstance(cols, Option):
+                        yield cols.present
+                        yield from _iter_leaf_columns(cols.payload)
+                    else:
+                        yield cols
+
+                def _scan_decls(expr_ref):
+                    if z3.is_quantifier(expr_ref):
+                        _scan_decls(expr_ref.body())
+                    elif z3.is_app(expr_ref):
+                        d = expr_ref.decl()
+                        if d.kind() == z3.Z3_OP_UNINTERPRETED and d.arity() == 1:
+                            fi = model[d]
+                            if isinstance(fi, z3.FuncInterp):
+                                for entry in fi.as_list()[:-1]:
+                                    if len(entry) >= 2 and z3.is_int_value(entry[0]):
+                                        idx_v = entry[0].as_long()
+                                        if 0 <= idx_v < length:
+                                            overrides.add(idx_v)
+                        for ch_ref in expr_ref.children():
+                            _scan_decls(ch_ref)
+
+                overrides: set[int] = set()
+                for col in _iter_leaf_columns(value.columns):
+                    _scan_decls(col)
+                default_idx = next((cand for cand in range(length) if cand not in overrides), 0)
+                default_elem = self.decode(model, value.at(default_idx))
+                out_arr = [default_elem] * length
+                for ov_idx in sorted(overrides):
+                    out_arr[ov_idx] = self.decode(model, value.at(ov_idx))
+                return out_arr
             return [self.decode(model, value.at(i)) for i in range(length)]
         if isinstance(value, Option):
             return {"some": self.decode(model, value.payload)} if self.decode(model, value.present) else None
@@ -407,7 +447,7 @@ class Proof:
         callee_dims = {}
         callee_dim_names = {}
         for (_, p_kind), arg_v in zip(fn.params, arguments, strict=True):
-            if p_kind.startswith("[") and isinstance(arg_v, Vector):
+            if p_kind.startswith("[") and not array_dim(p_kind).isdigit() and isinstance(arg_v, Vector):
                 f_d = array_dim(p_kind)
                 callee_dims[f_d] = self._vec_len(arg_v)
                 callee_dim_names[f"__name_{f_d}"] = arg_v.dim
@@ -814,7 +854,7 @@ class Proof:
             b = read(args[1])
             if op in {"/", "%"}:
                 self.prove(e, guard, b != 0, "DIV_ZERO", "prove the divisor is nonzero")
-                answer = division(op, a, b)
+                answer = division(op, a, b, unsigned=(not logic and e.kind in {"u8", "u32", "u64"}))
             else:
                 answer = OPS[op](a, b)
         if not logic and e.kind in RANGES:
@@ -835,7 +875,7 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_
         proof.rec_require_stack_bound = bool(recursion_info.get("require_stack_bound", False))
         rec_measures = proof.rec_measures
         rec_sccs = {k: proof.rec_scc for k in proof.rec_scc}
-    runtime = Machine(types, implementations, rec_measures=rec_measures, rec_sccs=rec_sccs)
+    runtime = Machine(types, implementations, fuel=2_000_000, rec_measures=rec_measures, rec_sccs=rec_sccs)
     try:
         proof.start(fn)
         answer = proof.block(fn.body, proof.scope(fn, proof.inputs), z3.BoolVal(True))

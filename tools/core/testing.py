@@ -163,9 +163,11 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
         UnifiedContext,
         register_adt_node,
         register_arena_node,
+        register_buf_node,
         register_lemma_node,
         register_opaque_node,
         register_refine_node,
+        register_symmap_node,
     )
 
     types = _base_types(catalogue)
@@ -189,6 +191,10 @@ def check_examples_source(source: str, *, catalogue=None, library=None, wasm: bo
             register_opaque_node(child, types, ctx)
         elif child.tag == "arena":
             register_arena_node(child, types, headers, functions, ctx)
+        elif child.tag == "buf_decl":
+            register_buf_node(child, types, headers, functions, ctx)
+        elif child.tag == "symmap_decl":
+            register_symmap_node(child, types, headers, functions, ctx)
         elif child.tag == "lemma":
             register_lemma_node(child, types, headers, functions, ctx)
         elif child.tag in ("type", "cap"):
@@ -670,9 +676,11 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict
         UnifiedContext,
         register_adt_node,
         register_arena_node,
+        register_buf_node,
         register_lemma_node,
         register_opaque_node,
         register_refine_node,
+        register_symmap_node,
     )
 
     ast = parse(source, "rust", fragment="tests", domain=True)
@@ -697,6 +705,10 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False) -> dict
             register_opaque_node(child, types, ctx)
         elif child.tag == "arena":
             register_arena_node(child, types, headers, functions, ctx)
+        elif child.tag == "buf_decl":
+            register_buf_node(child, types, headers, functions, ctx)
+        elif child.tag == "symmap_decl":
+            register_symmap_node(child, types, headers, functions, ctx)
         elif child.tag == "lemma":
             register_lemma_node(child, types, headers, functions, ctx)
         elif child.tag in ("type", "cap"):

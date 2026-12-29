@@ -424,7 +424,7 @@ class _VirLowerer:
             if in_tail and self.tail_fn_name and v == self.tail_fn_name and self.cur_fn is not None:
                 callee_dim_map = {}
                 for (_, pk), arg_e in zip(self.cur_fn.params, args):
-                    if pk.startswith("["):
+                    if pk.startswith("[") and not array_dim(pk).isdigit():
                         callee_dim_map[array_dim(pk)] = array_dim(arg_e.kind)
                 sz_ssas = tuple(self.size_ssas[callee_dim_map[c_sz]] for c_sz in self.cur_fn.sizes)
                 self.emit("tail_self_call", "never", (*c_args, *sz_ssas), imm=v, void=True, at=e.at)
@@ -526,7 +526,12 @@ class _VirLowerer:
                 return item_s
 
             gen_reg, _ = self._capture_region(build_gen)
-            dim_ssa = self.size_ssas[array_dim(k)]
+            d_gen = array_dim(k)
+            dim_ssa = (
+                self.emit("const_int", "u32", imm=d_gen, at=e.at)
+                if d_gen.isdigit()
+                else self.size_ssas[d_gen]
+            )
             return self.emit("gen_region", k, (dim_ssa,), imm=idx_ssa, regions=(gen_reg,), at=e.at)
         if op == "sum":
             idx_ssa = self.fresh("%idx")

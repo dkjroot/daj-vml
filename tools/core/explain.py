@@ -194,6 +194,16 @@ def _type_node_summary(node: Node) -> dict:
         return dict(kind="arena", name=node.value, capacity=int(cap_n.value),
                     node_type=node_t.value, handle_type=id_t.value,
                     summary=f"Typed value-semantic arena {node.value}[{cap_n.value}] storing {node_t.value} nodes with nominal handle {id_t.value}.")
+    if node.tag == "buf_decl":
+        cap_n, elem_t = node.children
+        return dict(kind="buf", name=node.value, capacity=int(cap_n.value),
+                    element_type=_format_base(elem_t.value),
+                    summary=f"Dynamic-length value buffer {node.value}[{cap_n.value}] of {_format_base(elem_t.value)} (0 <= used <= {cap_n.value}).")
+    if node.tag == "symmap_decl":
+        cap_n, val_t = node.children
+        return dict(kind="symmap", name=node.value, capacity=int(cap_n.value),
+                    value_type=_format_base(val_t.value),
+                    summary=f"Verified open-addressed symbol map {node.value}[{cap_n.value}] mapping u64 keys to {_format_base(val_t.value)}.")
     if node.tag == "refine":
         parts = list(node.children)
         valid = parts.pop().children[0]
@@ -565,7 +575,7 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
             return dict(kind="types", declarations=[_type_node_summary(c) for c in ast.children])
         if kind == "tests":
             ast = parse(source, "rust", fragment="tests", domain=True)
-            _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+            _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
             return dict(
                 kind="tests",
                 types=[_type_node_summary(c) for c in ast.children if c.tag in _decl_tags],
@@ -581,7 +591,7 @@ def explain_source(source: str, *, style: str = "rust", catalogue=None, with_rev
             raise
         ast = parse(source, "rust", fragment="module", domain=True)
 
-    _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+    _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
     type_items = [_type_node_summary(c) for c in ast.children if c.tag in _decl_tags]
     fns = [c for c in ast.children if c.tag in ("fn", "kernel")]
     if len(fns) == 1:

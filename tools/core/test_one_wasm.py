@@ -145,3 +145,25 @@ class MixedWasm(unittest.TestCase):
           return run(inp);
         }""", [list(img.binary), mod_browser.snapshot, case])
         self.assertEqual(browser_ans, want)
+
+    def test_fixed_capacity_record_array_and_buf_across_server_and_browser_loader(self):
+        mod = Catalogue.from_module(
+            "buf MiniBuf[16] of u8\n"
+            "fn pack_pair(a: u8, b: u8) -> r: MiniBuf\n"
+            "  post r.used == 2\n"
+            "{\n"
+            "  let mut arr: [16]u8 = zeros(16);\n"
+            "  arr[0] = a;\n"
+            "  arr[1] = b;\n"
+            "  {used: 2, data: arr}\n"
+            "}\n"
+        )
+        img = Image(mod, "pack_pair")
+        case = {"a": 68, "b": 65}
+        want = {"used": 2, "data": [68, 65] + [0] * 14}
+        self.assertEqual(img.run(case), want)
+        browser_ans = self.page.evaluate("""async ([raw, snapshot, inp]) => {
+          const run = await loadOne(new Uint8Array(raw), "pack_pair", snapshot);
+          return run(inp);
+        }""", [list(img.binary), mod.snapshot, case])
+        self.assertEqual(browser_ans, want)

@@ -62,10 +62,9 @@ def bounded(x, kind):
 def division(op, a, b, *, unsigned=False):
     """DAJ integer division truncates towards zero. Caller proves b != 0."""
     if unsigned:
-        q = a / b
-    else:
-        q = z3.Abs(a) / z3.Abs(b)
-        q = z3.If((a < 0) == (b < 0), q, -q)
+        return a / b if op == "/" else a % b
+    q = z3.Abs(a) / z3.Abs(b)
+    q = z3.If((a < 0) == (b < 0), q, -q)
     return q if op == "/" else a - q * b
 
 

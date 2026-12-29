@@ -245,6 +245,37 @@ class Parser:
             Node("base", id_at, id_type),
         ))
 
+    def buf_decl(self):
+        start = self.take()
+        name = self.typename()
+        self.need("[")
+        cap_at = self.token.at
+        if not self.text.isdigit():
+            self.error("expected an integer buf capacity")
+        cap_tok = self.take().text
+        self.need("]")
+        self.need("of")
+        elem_node = self.base()
+        return Node("buf_decl", start.at, name, (
+            Node("number", cap_at, cap_tok),
+            elem_node,
+        ))
+
+    def symmap_decl(self):
+        start = self.take()
+        name = self.typename()
+        self.need("[")
+        cap_at = self.token.at
+        if not self.text.isdigit():
+            self.error("expected an integer symmap capacity")
+        cap_tok = self.take().text
+        self.need("]")
+        val_node = self.base() if self.accept("of") else Node("base", start.at, "u32")
+        return Node("symmap_decl", start.at, name, (
+            Node("number", cap_at, cap_tok),
+            val_node,
+        ))
+
     def lemma_decl(self):
         start = self.take()
         name = self.name()
@@ -268,7 +299,7 @@ class Parser:
         return Node("lemma", start.at, name, tuple(parts))
 
     def _is_type_item(self):
-        if self.text in {"type", "cap", "@transactional", "refine", "arena", "policy"}:
+        if self.text in {"type", "cap", "@transactional", "refine", "arena", "buf", "symmap", "policy"}:
             return True
         return self.text == "opaque" and self.tokens[self.i + 1].text == "type"
 
@@ -285,6 +316,10 @@ class Parser:
             return self.opaque_decl()
         if self.text == "arena":
             return self.arena_decl()
+        if self.text == "buf":
+            return self.buf_decl()
+        if self.text == "symmap":
+            return self.symmap_decl()
         if self.text == "policy":
             return self.policy_decl()
         return self.declaration()

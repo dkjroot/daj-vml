@@ -401,8 +401,9 @@ class C99Emitter:
         for p_name, p_kind in fn.params:
             if p_kind.startswith("["):
                 d_name = array_dim(p_kind)
+                want_c = f"{d_name}ULL" if d_name.isdigit() else f"p_{d_name}"
                 self.lines.append(
-                    f"  if ((uint64_t)p_{p_name}.len != p_{d_name}) {{ ctx->trap = DAJ_TRAP_BOUNDS; return {z_ret}; }}"
+                    f"  if ((uint64_t)p_{p_name}.len != {want_c}) {{ ctx->trap = DAJ_TRAP_BOUNDS; return {z_ret}; }}"
                 )
         if fn.loan:
             loan_name, loan_kind = fn.loan
@@ -708,10 +709,11 @@ class C99Emitter:
                     meta_d = dict(ins.region_meta)
                     callee_dim_map = {}
                     for idx_p, (_, pk) in enumerate(callee.params):
-                        if pk.startswith("["):
+                        if pk.startswith("[") and not array_dim(pk).isdigit():
                             callee_dim_map[array_dim(pk)] = meta_d.get(f"arg_dim_{idx_p}", self.cur_fn.size if self.cur_fn else "")
                     for c_sz in callee.sizes:
-                        c_args.append(self.dim_c[callee_dim_map[c_sz]])
+                        mapped_d = callee_dim_map[c_sz]
+                        c_args.append(f"{mapped_d}ULL" if mapped_d.isdigit() else self.dim_c[mapped_d])
                 decl_ssa(ins.dst, k, f"daj_{ins.imm}({', '.join(c_args)})")
                 self.lines.append(f"{pad}if (ctx->trap != DAJ_OK) return {z_ret};")
             elif op == "chain_region":
@@ -953,7 +955,7 @@ def qualify_c_backend(source: str, cases: list[dict], *, fn_name: str | None = N
                     args_c.append(f"{int(v)}LL")
                 else:
                     args_c.append(f"{int(v)}ULL")
-            call_lines.append(f"  {{ uint8_t arena[1024]; daj_ctx_t ctx = {{{fuel}ULL, 0, 0, arena, (uint32_t)sizeof(arena), 0U}};")
+            call_lines.append(f"  {{ static uint8_t arena[4194304]; daj_ctx_t ctx = {{{fuel}ULL, 0, 0, arena, (uint32_t)sizeof(arena), 0U}};")
             call_lines.append(f"    {emitter.c_type(fn.kind)} r = daj_{fn.name}({', '.join(args_c)});")
             call_lines.append(f'    printf("{fmt_spec}:%d\\n", {cast_out}r, (int)ctx.trap); }}')
         call_lines.append("  return 0;\n}")

@@ -26,6 +26,7 @@ class Image:
                 (fn.loan and (fn.atomic or fn.loan[1].startswith("&read ")) and type_name(fn.loan[1]) == grant),
                 "Wasm loans require a matching capability grant", "CAPABILITY")
         emitter = Emitter(library, name, keep_checks=keep_checks, optimize=optimize, max_items=max_items)
+        self.max_items = emitter.max_items
         self.tags = emitter.tags
         self.pre_lowered = emitter.pre_lowered
         self.linked = tuple(emitter.names)
@@ -151,7 +152,8 @@ class Arena:
             (table, row), = domain.fields
             return {table: [self.get(row, item) for item in self.load(raw, domain.size)]}
         if t.startswith("["):
-            out_len = self.lengths.get(array_dim(t), self.length)
+            d = array_dim(t)
+            out_len = int(d) if d.isdigit() else self.lengths.get(d, self.length)
             return [self.get(element(t), x) for x in self.load(raw, out_len)]
         if t.startswith("?"):
             if raw == 0:

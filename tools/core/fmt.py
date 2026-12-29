@@ -340,6 +340,17 @@ class _Emitter:
             self.add(indent, f"arena {node.value}[{cap_n.value}] of {node_t.value} as {id_t.value}",
                      node.at.line, end)
             return
+        if node.tag == "buf_decl":
+            cap_n, elem_t = node.children
+            self.add(indent, f"buf {node.value}[{cap_n.value}] of {_format_base(elem_t.value)}",
+                     node.at.line, end)
+            return
+        if node.tag == "symmap_decl":
+            cap_n, val_t = node.children
+            suffix = "" if val_t.value == "u32" else f" of {_format_base(val_t.value)}"
+            self.add(indent, f"symmap {node.value}[{cap_n.value}]{suffix}",
+                     node.at.line, end)
+            return
         if node.tag == "policy_decl":
             cap_n, err_n, *opts = node.children
             if not opts:
@@ -1021,7 +1032,7 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "spec", tokens
     if first == "test" or any(tok.text == "test" for tok in tokens):
         return "tests", tokens
-    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "grant", "policy"}:
+    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "buf", "symmap", "grant", "policy"}:
         if first == "":
             return "types", tokens
         try:
@@ -1082,7 +1093,7 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
     else:
         ast = parse(source, "rust", fragment="types", domain=True)
 
-    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "policy_decl"}
+    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl", "policy_decl"}
     _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
     _DEVICE_TAGS = _Emitter.DEVICE_TAGS
     em = _Emitter(closing)

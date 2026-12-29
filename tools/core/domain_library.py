@@ -143,9 +143,11 @@ class Catalogue:
             infer_simple_recursion_measures,
             register_adt_node,
             register_arena_node,
+            register_buf_node,
             register_lemma_node,
             register_opaque_node,
             register_refine_node,
+            register_symmap_node,
         )
         from host_grants import GrantRequest
 
@@ -243,8 +245,13 @@ class Catalogue:
                             _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
                     _record_type(t, spec, is_shared=shared)
                     continue
-                if node.tag == "arena":
-                    added_types, added_fns = register_arena_node(
+                if node.tag in {"arena", "buf_decl", "symmap_decl"}:
+                    reg_fn = {
+                        "arena": register_arena_node,
+                        "buf_decl": register_buf_node,
+                        "symmap_decl": register_symmap_node,
+                    }[node.tag]
+                    added_types, added_fns = reg_fn(
                         node, self.types, synthesized_headers, self.functions, self.ctx, timeout_ms=timeout_ms
                     )
                     for _, t_dom, t_src in added_types:
@@ -707,7 +714,7 @@ class Catalogue:
         else:
             ast = raw_ast
 
-        type_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+        type_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
         type_nodes = tuple(c for c in ast.children if c.tag in type_tags)
         lemma_nodes = tuple(c for c in ast.children if c.tag == "lemma")
         fn_nodes = [c for c in ast.children if c.tag == "fn"]

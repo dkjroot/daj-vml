@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 import re
 
 from core_check import validate, validate_rule
-from core_ir import RANGES, Domain, Expr, Function, element
+from core_ir import MAX_CONST_ARRAY_CAP, RANGES, Domain, Expr, Function, array_dim, element
 from host_grants import GrantRequest
 from parser import NAME, parse
 from tree import At, Diagnostic, Node, walk as walk_ast
@@ -61,6 +61,21 @@ class ArenaInfo:
     handle_name: str
     node_type: str
     capacity: int
+    value_backed: bool = False
+
+
+@dataclass(frozen=True)
+class BufInfo:
+    buf_name: str
+    elem_type: str
+    capacity: int
+
+
+@dataclass(frozen=True)
+class SymMapInfo:
+    map_name: str
+    val_type: str
+    capacity: int
 
 
 @dataclass(frozen=True)
@@ -89,6 +104,8 @@ class UnifiedContext:
     refines: dict[str, RefineInfo] = field(default_factory=dict)
     opaques: dict[str, OpaqueInfo] = field(default_factory=dict)
     arenas: dict[str, ArenaInfo] = field(default_factory=dict)
+    bufs: dict[str, BufInfo] = field(default_factory=dict)
+    symmaps: dict[str, SymMapInfo] = field(default_factory=dict)
     grants: list[GrantRequest] = field(default_factory=list)
     lemmas: dict[str, Function] = field(default_factory=dict)
     lemma_impls: dict[str, Function] = field(default_factory=dict)
@@ -109,6 +126,8 @@ class UnifiedContext:
             refines=dict(self.refines),
             opaques=dict(self.opaques),
             arenas=dict(self.arenas),
+            bufs=dict(self.bufs),
+            symmaps=dict(self.symmaps),
             grants=list(self.grants),
             lemmas=dict(self.lemmas),
             lemma_impls=dict(self.lemma_impls),
@@ -134,6 +153,8 @@ def sample_inhabitant(kind: str, types: dict[str, Domain], *, timeout_ms: int = 
         return 0 if lo <= 0 <= hi else lo
     if kind.startswith("?"):
         return None
+    if kind.startswith("[") and array_dim(kind).isdigit():
+        return [sample_inhabitant(element(kind), types, timeout_ms=timeout_ms)] * int(array_dim(kind))
     dom = types.get(kind)
     if dom is None:
         raise Diagnostic("TYPE", At(1, 1), f"unknown value type {kind}")
@@ -159,6 +180,11 @@ def default_core_expr(kind: str, value: object, at: At, types: dict[str, Domain]
             return Expr("none", kind, at)
         inner = kind[1:]
         return Expr("some", kind, at, args=(default_core_expr(inner, value["some"], at, types),))
+    if kind.startswith("[") and array_dim(kind).isdigit():
+        elem_k = element(kind)
+        if elem_k in RANGES and isinstance(value, list) and (not value or value[0] == 0):
+            return Expr("zeros", kind, at, "", (Expr("int", "u32", at, array_dim(kind)),))
+        return Expr("gen", kind, at, "di", (default_core_expr(elem_k, value[0], at, types),))
     dom = types[kind]
     if dom.base:
         return Expr("construct", kind, at, kind, (default_core_expr(dom.base, value, at, types),))
@@ -445,8 +471,45 @@ def ensure_payload_outcome_type(
     return out_name
 
 
+def _render_default_daj_expr(kind: str, value: object, types: dict[str, Domain], ctx: UnifiedContext) -> str:
+    if kind == "bool":
+        return "true" if value else "false"
+    if kind in RANGES:
+        return f"{kind}({int(value)})" if int(value) >= 0 else str(int(value))
+    if kind.startswith("?"):
+        if value is None:
+            return "none"
+        return f"some({_render_default_daj_expr(kind[1:], value['some'], types, ctx)})"
+    if kind in ctx.adts and isinstance(value, dict):
+        adt = ctx.adts[kind]
+        v0 = adt.variants[int(value["tag"])]
+        if not v0.fields:
+            return f"{kind}::{v0.name}"
+        args_s = ", ".join(
+            _render_default_daj_expr(ft, value[f"{v0.name}_{fn}"], types, ctx) for fn, ft in v0.fields
+        )
+        return f"{kind}::{v0.name}({args_s})"
+    dom = types[kind]
+    if dom.base:
+        return f"{kind}({_render_default_daj_expr(dom.base, value, types, ctx)})"
+    assert isinstance(value, dict)
+    pairs = ", ".join(
+        f"{fn}: {_render_default_daj_expr(fk, value[fn], types, ctx)}" for fn, fk in dom.fields
+    )
+    return "{" + pairs + "}"
+
+
 def decode_adt_value(ctx: UnifiedContext, kind: str, raw: object) -> object:
-    """Decode a Core/Wasm/C99 tagged-product ADT or payload `Outcome` value into human-readable JSON."""
+    """Decode a Core/Wasm/C99 tagged-product ADT, `Buf`, or payload `Outcome` value into human-readable JSON."""
+    if "!" in kind and isinstance(raw, dict):
+        ok_kind, _ = kind.split("!", 1)
+        if "ok" in raw:
+            return {"ok": decode_adt_value(ctx, ok_kind, raw["ok"])}
+        return raw
+    if kind in ctx.bufs and isinstance(raw, dict) and "used" in raw and "data" in raw:
+        b_info = ctx.bufs[kind]
+        active = raw["data"][: int(raw["used"])]
+        return [decode_adt_value(ctx, b_info.elem_type, item) for item in active]
     if kind in ctx.payload_outcomes and isinstance(raw, dict):
         info = ctx.payload_outcomes[kind]
         if int(raw["is_err"]) == 0:
@@ -571,11 +634,22 @@ def register_arena_node(
     node_type = node_t_node.value
     handle_name = id_t_node.value
 
-    require(node, 1 <= capacity <= 8, "One Core capability arena capacity must be 1..8", "LIMIT")
+    require(node, 1 <= capacity <= MAX_CONST_ARRAY_CAP,
+            f"arena capacity must be 1..{MAX_CONST_ARRAY_CAP}", "LIMIT")
     node_dom = types.get(node_type)
     require(node_t_node, node_dom and node_dom.fields and not node_dom.size,
             f"arena node type {node_type} must be a declared record or sum type")
-    require(node, arena_name not in types and handle_name not in types and arena_name not in ctx.arenas,
+    predeclared_handle = False
+    if handle_name in types and handle_name not in {a.handle_name for a in ctx.arenas.values()}:
+        expected_h = typed_domain(
+            parse(f"type ProbeH = u32 valid it < {capacity}", fragment="types", domain=True).children[0],
+            types,
+            ctx=ctx,
+        )
+        cur_h = types[handle_name]
+        if cur_h.base == "u32" and cur_h.rule == expected_h.rule:
+            predeclared_handle = True
+    require(node, arena_name not in types and (predeclared_handle or handle_name not in types) and arena_name not in ctx.arenas,
             f"duplicate arena or handle name {arena_name} / {handle_name}", "NAME")
 
     added_types: list[tuple[str, Domain, str]] = []
@@ -585,6 +659,90 @@ def register_arena_node(
         types["ArenaError"] = t_err
         ctx.synthesized_entries.add("ArenaError")
         added_types.append(("ArenaError", t_err, err_src))
+
+    if capacity > 8:
+        alloc_name = f"{arena_name}Alloc"
+        decl_specs = [
+            *(() if predeclared_handle else ((handle_name, f"type {handle_name} = u32 valid it < {capacity}"),)),
+            (arena_name, f"type {arena_name} = {{used: u32, nodes: [{capacity}]{node_type}}} valid used <= {capacity}"),
+            (alloc_name, f"type {alloc_name} = {{arena: {arena_name}, id: {handle_name}}} valid u32(id) < arena.used"),
+        ]
+        for t_name, t_src in decl_specs:
+            ast_n = parse(t_src, fragment="types", domain=True).children[0]
+            t_dom = typed_domain(ast_n, types, ctx=ctx)
+            validate_rule(t_dom, types)
+            Proof(types, timeout_ms).check_type(t_dom)
+            types[t_name] = t_dom
+            ctx.synthesized_entries.add(t_name)
+            added_types.append((t_name, t_dom, t_src))
+
+        ctx.arenas[arena_name] = ArenaInfo(arena_name, handle_name, node_type, capacity, value_backed=True)
+        low = arena_name.lower()
+        sample_node = sample_inhabitant(node_type, types, timeout_ms=timeout_ms)
+        def_node_s = _render_default_daj_expr(node_type, sample_node, types, ctx)
+        scalar_cols = [k for k, fk in node_dom.fields if fk in RANGES or fk == "bool"]
+        get_post = (
+            " and ".join(f"r.{k} == a.nodes[u32(id)].{k}" for k in scalar_cols)
+            if scalar_cols else "true"
+        )
+        set_post = (
+            " and ".join(f"r.nodes[u32(id)].{k} == val.{k}" for k in scalar_cols)
+            if scalar_cols else "true"
+        )
+        alloc_val_post = (
+            f"\n  post r is ok(out) => ({' and '.join(f'out.arena.nodes[u32(out.id)].{k} == val.{k}' for k in scalar_cols)})"
+            if scalar_cols else ""
+        )
+        prim_defs = [
+            (
+                f"{low}_empty",
+                f"fn {low}_empty() -> r: {arena_name}\n  post r.used == 0\n",
+                f"{{\n  let arr: [{capacity}]{node_type} = gen[{capacity}](\\i -> {def_node_s});\n  {{used: 0, nodes: arr}}\n}}\n",
+            ),
+            (
+                f"{low}_len",
+                f"fn {low}_len(a: {arena_name}) -> r: u32\n  post r == a.used and r <= {capacity}\n",
+                "{\n  a.used\n}\n",
+            ),
+            (
+                f"{low}_get",
+                f"fn {low}_get(a: {arena_name}, id: {handle_name}) -> r: {node_type}\n"
+                f"  pre u32(id) < a.used\n  post {get_post}\n",
+                "{\n  a.nodes[u32(id)]\n}\n",
+            ),
+            (
+                f"{low}_set",
+                f"fn {low}_set(a: {arena_name}, id: {handle_name}, val: {node_type}) -> r: {arena_name}\n"
+                f"  pre u32(id) < a.used\n  post r.used == a.used\n  post {set_post}\n",
+                f"{{\n  let mut arr: [{capacity}]{node_type} = a.nodes;\n  arr[u32(id)] = val;\n  {{used: a.used, nodes: arr}}\n}}\n",
+            ),
+            (
+                f"{low}_alloc",
+                f"fn {low}_alloc(a: {arena_name}, val: {node_type}) -> r: {alloc_name} ! ArenaError\n"
+                f"  post (r is err(arena_full)) == (a.used >= {capacity})\n"
+                f"  post r is ok(out) => u32(out.id) == a.used and out.arena.used == a.used + 1"
+                + alloc_val_post + "\n",
+                f"{{\n  if a.used == {capacity} {{\n    err(arena_full)\n  }} else {{\n"
+                f"    let id: {handle_name} = {handle_name}(a.used);\n"
+                f"    let mut arr: [{capacity}]{node_type} = a.nodes;\n"
+                f"    arr[a.used] = val;\n"
+                f"    ok({{arena: {{used: a.used + 1, nodes: arr}}, id: id}})\n  }}\n}}\n",
+            ),
+        ]
+        added_fns: list[tuple[str, Function, dict, str, str]] = []
+        for fn_name, spec_src, body_part in prim_defs:
+            full_src = spec_src + body_part
+            fn_ast = parse(full_src, fragment="module", domain=True).children[0]
+            chk = Checker(types, headers, ctx=ctx)
+            fn = chk.function(fn_ast)
+            used = {k: headers[k] for k in chk.calls}
+            validate(fn, types, used)
+            proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+            headers[fn_name] = replace(fn, body=None)
+            functions[fn_name] = fn
+            ctx.synthesized_entries.add(fn_name)
+            added_fns.append((fn_name, fn, proof_rep, spec_src, full_src))
+        return added_types, added_fns
 
     is_adt_node = node_type in ctx.adts
     slot_name = f"{arena_name}Slot"
@@ -711,6 +869,283 @@ def register_arena_node(
         ctx.synthesized_entries.add(fn_name)
         added_fns.append((fn_name, fn, proof_rep, spec_src, full_src))
 
+    return added_types, added_fns
+
+
+def register_buf_node(
+    node: Node,
+    types: dict[str, Domain],
+    headers: dict[str, Function],
+    functions: dict[str, Function],
+    ctx: UnifiedContext,
+    *,
+    timeout_ms: int = 5000,
+) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
+    """Lower `buf BufName[Cap] of ElemType` to a dynamic-length value buffer (`0 <= used <= Cap`) and verified primitives."""
+    from domain_core import Checker, check_kind, require, typed_domain
+    from domain_proof import Proof, verify as verify_domain_fn
+
+    buf_name = node.value
+    cap_node, elem_node = node.children
+    capacity = int(cap_node.value)
+    elem_type = elem_node.value
+
+    require(node, 1 <= capacity <= MAX_CONST_ARRAY_CAP,
+            f"buf capacity must be 1..{MAX_CONST_ARRAY_CAP}", "LIMIT")
+    require(node, buf_name not in types and buf_name not in ctx.bufs,
+            f"duplicate buf type {buf_name}", "NAME")
+    require(elem_node, not elem_type.startswith("[") and "!" not in elem_type,
+            f"buf element type must be a scalar, option, record or sum type, got {elem_type}")
+    check_kind(elem_node, elem_type, types, ctx=ctx)
+
+    added_types: list[tuple[str, Domain, str]] = []
+    if "BufError" not in types:
+        err_src = "type BufError = buf_full"
+        t_err = typed_domain(parse(err_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+        types["BufError"] = t_err
+        ctx.synthesized_entries.add("BufError")
+        added_types.append(("BufError", t_err, err_src))
+
+    buf_src = f"type {buf_name} = {{used: u32, data: [{capacity}]{elem_type}}} valid used <= {capacity}"
+    buf_dom = typed_domain(parse(buf_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+    validate_rule(buf_dom, types)
+    Proof(types, timeout_ms).check_type(buf_dom)
+    types[buf_name] = buf_dom
+    ctx.synthesized_entries.add(buf_name)
+    added_types.append((buf_name, buf_dom, buf_src))
+    ctx.bufs[buf_name] = BufInfo(buf_name, elem_type, capacity)
+
+    low = buf_name.lower()
+    if elem_type in RANGES:
+        init_arr = f"zeros({capacity})"
+    else:
+        sample_el = sample_inhabitant(elem_type, types, timeout_ms=timeout_ms)
+        def_el_s = _render_default_daj_expr(elem_type, sample_el, types, ctx)
+        init_arr = f"gen[{capacity}](\\i -> {def_el_s})"
+
+    is_prim_eq = elem_type in RANGES or elem_type == "bool"
+    get_post = "r == b.data[idx]" if is_prim_eq else "true"
+    set_val_post = "\n  post r.data[idx] == val" if is_prim_eq else ""
+    push_val_post = "\n  post r is ok(nb) => nb.data[b.used] == val" if is_prim_eq else ""
+
+    prim_defs = [
+        (
+            f"{low}_empty",
+            f"fn {low}_empty() -> r: {buf_name}\n  post r.used == 0\n",
+            f"{{\n  let arr: [{capacity}]{elem_type} = {init_arr};\n  {{used: 0, data: arr}}\n}}\n",
+        ),
+        (
+            f"{low}_len",
+            f"fn {low}_len(b: {buf_name}) -> r: u32\n  post r == b.used and r <= {capacity}\n",
+            "{\n  b.used\n}\n",
+        ),
+        (
+            f"{low}_get",
+            f"fn {low}_get(b: {buf_name}, idx: u32) -> r: {elem_type}\n  pre idx < b.used\n  post {get_post}\n",
+            "{\n  b.data[idx]\n}\n",
+        ),
+        (
+            f"{low}_set",
+            f"fn {low}_set(b: {buf_name}, idx: u32, val: {elem_type}) -> r: {buf_name}\n"
+            f"  pre idx < b.used\n  post r.used == b.used" + set_val_post + "\n",
+            f"{{\n  let mut arr: [{capacity}]{elem_type} = b.data;\n  arr[idx] = val;\n  {{used: b.used, data: arr}}\n}}\n",
+        ),
+        (
+            f"{low}_push",
+            f"fn {low}_push(b: {buf_name}, val: {elem_type}) -> r: {buf_name} ! BufError\n"
+            f"  post (r is err(buf_full)) == (b.used >= {capacity})\n"
+            f"  post r is ok(nb) => nb.used == b.used + 1" + push_val_post + "\n",
+            f"{{\n  if b.used == {capacity} {{\n    err(buf_full)\n  }} else {{\n"
+            f"    let mut arr: [{capacity}]{elem_type} = b.data;\n"
+            f"    arr[b.used] = val;\n"
+            f"    ok({{used: b.used + 1, data: arr}})\n  }}\n}}\n",
+        ),
+        (
+            f"{low}_pop",
+            f"fn {low}_pop(b: {buf_name}) -> r: {buf_name}\n  pre b.used > 0\n  post r.used == b.used - 1\n",
+            "{\n  {used: b.used - 1, data: b.data}\n}\n",
+        ),
+    ]
+    if elem_type == "u8":
+        prim_defs.append((
+            f"{low}_hash",
+            f"fn {low}_hash(b: {buf_name}, start: u32, stop: u32) -> r: u64\n"
+            f"  pre start <= stop and stop <= b.used\n"
+            f"  post r < 4294967291\n",
+            "{\n"
+            "  let mut idx: u32 = start;\n"
+            "  let mut h: u64 = 2166136261;\n"
+            "  while idx < stop\n"
+            "    inv start <= idx <= stop\n"
+            "    inv h < 4294967291\n"
+            "    measure stop - idx\n"
+            "  {\n"
+            "    h = (h * 257 + u64(b.data[idx]) + 1) % 4294967291;\n"
+            "    idx = idx + 1;\n"
+            "  }\n"
+            "  h\n"
+            "}\n",
+        ))
+
+    added_fns: list[tuple[str, Function, dict, str, str]] = []
+    for fn_name, spec_src, body_part in prim_defs:
+        full_src = spec_src + body_part
+        fn_ast = parse(full_src, fragment="module", domain=True).children[0]
+        chk = Checker(types, headers, ctx=ctx)
+        fn = chk.function(fn_ast)
+        used = {k: headers[k] for k in chk.calls}
+        validate(fn, types, used)
+        proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        headers[fn_name] = replace(fn, body=None)
+        functions[fn_name] = fn
+        ctx.synthesized_entries.add(fn_name)
+        added_fns.append((fn_name, fn, proof_rep, spec_src, full_src))
+    return added_types, added_fns
+
+
+def register_symmap_node(
+    node: Node,
+    types: dict[str, Domain],
+    headers: dict[str, Function],
+    functions: dict[str, Function],
+    ctx: UnifiedContext,
+    *,
+    timeout_ms: int = 5000,
+) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
+    """Lower `symmap MapName[Cap] (of ValType)?` to a Z3-verified open-addressed `u64 -> ValType` hash map."""
+    from domain_core import Checker, check_kind, require, typed_domain
+    from domain_proof import Proof, verify as verify_domain_fn
+
+    map_name = node.value
+    cap_node, val_node = node.children
+    capacity = int(cap_node.value)
+    val_type = val_node.value
+
+    require(node, 1 <= capacity <= MAX_CONST_ARRAY_CAP,
+            f"symmap capacity must be 1..{MAX_CONST_ARRAY_CAP}", "LIMIT")
+    require(node, map_name not in types and map_name not in ctx.symmaps,
+            f"duplicate symmap type {map_name}", "NAME")
+    require(val_node, not val_type.startswith(("[", "?")) and "!" not in val_type,
+            f"symmap value type must be a non-option scalar, record or sum type, got {val_type}")
+    check_kind(val_node, val_type, types, ctx=ctx)
+
+    added_types: list[tuple[str, Domain, str]] = []
+    if "SymMapError" not in types:
+        err_src = "type SymMapError = map_full"
+        t_err = typed_domain(parse(err_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+        types["SymMapError"] = t_err
+        ctx.synthesized_entries.add("SymMapError")
+        added_types.append(("SymMapError", t_err, err_src))
+
+    map_src = (
+        f"type {map_name} = {{used: u32, states: [{capacity}]u8, keys: [{capacity}]u64, vals: [{capacity}]{val_type}}} "
+        f"valid used <= {capacity}"
+    )
+    map_dom = typed_domain(parse(map_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+    validate_rule(map_dom, types)
+    Proof(types, timeout_ms).check_type(map_dom)
+    types[map_name] = map_dom
+    ctx.synthesized_entries.add(map_name)
+    added_types.append((map_name, map_dom, map_src))
+    ctx.symmaps[map_name] = SymMapInfo(map_name, val_type, capacity)
+
+    low = map_name.lower()
+    if val_type in RANGES:
+        init_vals = f"zeros({capacity})"
+    else:
+        sample_v = sample_inhabitant(val_type, types, timeout_ms=timeout_ms)
+        def_v_s = _render_default_daj_expr(val_type, sample_v, types, ctx)
+        init_vals = f"gen[{capacity}](\\i -> {def_v_s})"
+
+    prim_defs = [
+        (
+            f"{low}_empty",
+            f"fn {low}_empty() -> r: {map_name}\n  post r.used == 0\n",
+            f"{{\n  let st: [{capacity}]u8 = zeros({capacity});\n"
+            f"  let ks: [{capacity}]u64 = zeros({capacity});\n"
+            f"  let vs: [{capacity}]{val_type} = {init_vals};\n"
+            f"  {{used: 0, states: st, keys: ks, vals: vs}}\n}}\n",
+        ),
+        (
+            f"{low}_len",
+            f"fn {low}_len(m: {map_name}) -> r: u32\n  post r == m.used and r <= {capacity}\n",
+            "{\n  m.used\n}\n",
+        ),
+        (
+            f"{low}_get",
+            f"fn {low}_get(m: {map_name}, key: u64) -> r: ?{val_type}\n  post true\n",
+            f"{{\n"
+            f"  let mut slot: u32 = u32(key % {capacity});\n"
+            f"  let mut step: u32 = 0;\n"
+            f"  while step < {capacity}\n"
+            f"    inv step <= {capacity}\n"
+            f"    inv slot < {capacity}\n"
+            f"    measure {capacity} - step\n"
+            f"  {{\n"
+            f"    let st: u8 = m.states[slot];\n"
+            f"    if st == 0 {{\n"
+            f"      return none;\n"
+            f"    }}\n"
+            f"    if m.keys[slot] == key {{\n"
+            f"      return some(m.vals[slot]);\n"
+            f"    }}\n"
+            f"    slot = if slot + 1 == {capacity} {{ 0 }} else {{ slot + 1 }};\n"
+            f"    step = step + 1;\n"
+            f"  }}\n"
+            f"  none\n"
+            f"}}\n",
+        ),
+        (
+            f"{low}_put",
+            f"fn {low}_put(m: {map_name}, key: u64, val: {val_type}) -> r: {map_name} ! SymMapError\n"
+            f"  post r is ok(nm) => m.used <= nm.used <= {capacity}\n",
+            f"{{\n"
+            f"  let mut slot: u32 = u32(key % {capacity});\n"
+            f"  let mut step: u32 = 0;\n"
+            f"  while step < {capacity}\n"
+            f"    inv step <= {capacity}\n"
+            f"    inv slot < {capacity}\n"
+            f"    measure {capacity} - step\n"
+            f"  {{\n"
+            f"    let st: u8 = m.states[slot];\n"
+            f"    if st == 0 {{\n"
+            f"      if m.used >= {capacity} {{\n"
+            f"        return err(map_full);\n"
+            f"      }} else {{\n"
+            f"        let mut sts: [{capacity}]u8 = m.states;\n"
+            f"        let mut ks: [{capacity}]u64 = m.keys;\n"
+            f"        let mut vs: [{capacity}]{val_type} = m.vals;\n"
+            f"        sts[slot] = 1;\n"
+            f"        ks[slot] = key;\n"
+            f"        vs[slot] = val;\n"
+            f"        return ok({{used: m.used + 1, states: sts, keys: ks, vals: vs}});\n"
+            f"      }}\n"
+            f"    }}\n"
+            f"    if m.keys[slot] == key {{\n"
+            f"      let mut vs2: [{capacity}]{val_type} = m.vals;\n"
+            f"      vs2[slot] = val;\n"
+            f"      return ok({{used: m.used, states: m.states, keys: m.keys, vals: vs2}});\n"
+            f"    }}\n"
+            f"    slot = if slot + 1 == {capacity} {{ 0 }} else {{ slot + 1 }};\n"
+            f"    step = step + 1;\n"
+            f"  }}\n"
+            f"  err(map_full)\n"
+            f"}}\n",
+        ),
+    ]
+    added_fns: list[tuple[str, Function, dict, str, str]] = []
+    for fn_name, spec_src, body_part in prim_defs:
+        full_src = spec_src + body_part
+        fn_ast = parse(full_src, fragment="module", domain=True).children[0]
+        chk = Checker(types, headers, ctx=ctx)
+        fn = chk.function(fn_ast)
+        used = {k: headers[k] for k in chk.calls}
+        validate(fn, types, used)
+        proof_rep = verify_domain_fn(fn, types, used, timeout_ms, implementations=functions)
+        headers[fn_name] = replace(fn, body=None)
+        functions[fn_name] = fn
+        ctx.synthesized_entries.add(fn_name)
+        added_fns.append((fn_name, fn, proof_rep, spec_src, full_src))
     return added_types, added_fns
 
 

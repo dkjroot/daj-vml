@@ -102,7 +102,7 @@ def _arena_wat(max_items: int) -> str:
     if max_items <= MAX_ITEMS:
         return ARENA
     max_words = max(131072, max_items * 32)
-    max_pages = max(64, (max_words * 8 + 65535) // 65536)
+    max_pages = max(256, (max_words * 32 + 65535) // 65536)
     return ARENA.replace("(memory (export \"memory\") 1 64)", f"(memory (export \"memory\") 1 {max_pages})").replace(
         "(i64.const 131072)", f"(i64.const {max_words})"
     )
@@ -138,6 +138,36 @@ class Emitter:
                     visit(node.value)
 
         visit(name)
+        max_fixed = 0
+        seen_types = set()
+
+        def scan_const_cap(kind_s: str):
+            nonlocal max_fixed
+            base_s = kind_s.split("!")[0]
+            while base_s.startswith("?"):
+                base_s = base_s[1:]
+            if base_s.startswith("["):
+                d_s = array_dim(base_s)
+                if d_s.isdigit():
+                    max_fixed = max(max_fixed, int(d_s))
+                scan_const_cap(element(base_s))
+                return
+            if base_s in lib.types and base_s not in seen_types:
+                seen_types.add(base_s)
+                dom_s = lib.types[base_s]
+                for _, fk_s in dom_s.fields:
+                    scan_const_cap(fk_s)
+
+        for fn_k in self.names:
+            f_obj = lib.functions[fn_k]
+            for _, pk_s in f_obj.params:
+                scan_const_cap(pk_s)
+            scan_const_cap(f_obj.kind)
+            if f_obj.body is not None:
+                for sub_e in walk(f_obj.body):
+                    scan_const_cap(sub_e.kind)
+        if max_fixed > self.max_items:
+            self.max_items = max_fixed
 
     def module(self):
         functions = "\n".join(self.function(self.lib.functions[k]) for k in self.names)
@@ -319,6 +349,8 @@ class Emitter:
 
         def dim_for_kind(k_str: str) -> str:
             d = array_dim(k_str)
+            if d.isdigit():
+                return f"i64.const {d}"
             return param_env.get(d, n_get) if d else n_get
 
         def bind_dst(dst: str, val_expr: str):
@@ -448,10 +480,13 @@ class Emitter:
                 f_idx = fields.index(ins.imm)
                 bind_dst(ins.dst, f"{address(self.get_ssa(ins.args[0]), f'i64.const {f_idx}')} i64.load")
             elif op == "len":
-                if not self.fn or not self.fn.sizes:
-                    unsupported(ins, "unsized array length")
                 d_meta = dict(ins.region_meta).get("dim", "")
-                bind_dst(ins.dst, param_env.get(d_meta, n_get))
+                if d_meta.isdigit():
+                    bind_dst(ins.dst, f"i64.const {d_meta}")
+                else:
+                    if not self.fn or not self.fn.sizes:
+                        unsupported(ins, "unsized array length")
+                    bind_dst(ins.dst, param_env.get(d_meta, n_get))
             elif op == "zeros":
                 slot = self.ssa_slot(ins.dst)
                 cnt_c = self.get_ssa(ins.args[0])
@@ -461,10 +496,13 @@ class Emitter:
                 )
                 self.owned_ssas.add(ins.dst)
             elif op == "index":
-                if not self.fn or not self.fn.sizes:
-                    unsupported(ins, "unsized array index")
                 d_meta = dict(ins.region_meta).get("dim", "")
-                arr_dim_c = param_env.get(d_meta, n_get)
+                if d_meta.isdigit():
+                    arr_dim_c = f"i64.const {d_meta}"
+                else:
+                    if not self.fn or not self.fn.sizes:
+                        unsupported(ins, "unsized array index")
+                    arr_dim_c = param_env.get(d_meta, n_get)
                 bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {arr_dim_c} call $index_addr i64.load")
             elif op == "cell_read":
                 addr = self._cell_addr(loan_get, self.get_ssa(ins.args[0]), ins.imm)
@@ -519,10 +557,11 @@ class Emitter:
                     meta_d = dict(ins.region_meta)
                     callee_dim_map = {}
                     for idx_p, (_, pk) in enumerate(callee.params):
-                        if pk.startswith("["):
+                        if pk.startswith("[") and not array_dim(pk).isdigit():
                             callee_dim_map[array_dim(pk)] = meta_d.get(f"arg_dim_{idx_p}", self.fn.size)
                     for c_sz in callee.sizes:
-                        actual.append(param_env[callee_dim_map[c_sz]])
+                        mapped_d = callee_dim_map[c_sz]
+                        actual.append(f"i64.const {mapped_d}" if mapped_d.isdigit() else param_env[mapped_d])
                 call_w = f"{' '.join(actual)} call $f{self.names.index(ins.imm)}".strip()
                 bind_dst(ins.dst, call_w)
             elif op == "chain_region":
@@ -725,10 +764,16 @@ class Emitter:
             fields = dict(self.lib.types[args[0].kind].fields)
             return address(read(0), f"i64.const {list(fields).index(v)}") + " i64.load"
         if op == "len":
+            d_e = array_dim(args[0].kind)
+            if d_e.isdigit():
+                return f"{read(0)} drop i64.const {d_e}"
             if not self.fn or not self.fn.size:
                 unsupported(e, "unsized array length")
             return f"{read(0)} drop {env[self.fn.size]}"
         if op == "index":
+            d_e = array_dim(args[0].kind)
+            if d_e.isdigit():
+                return f"{read(0)} {read(1)} i64.const {d_e} call $index_addr i64.load"
             if not self.fn or not self.fn.size:
                 unsupported(e, "unsized array index")
             return f"{read(0)} {read(1)} {env[self.fn.size]} call $index_addr i64.load"
