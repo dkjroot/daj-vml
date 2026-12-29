@@ -42,22 +42,19 @@ def _rebuild_source_from_ast(ast: Node) -> str:
     """Render an edited AST back to canonical Rust-style DAJ text and verify round-trip parse."""
     from fmt import _Emitter
     emitter = _Emitter({})
-    _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
-    if ast.tag == "module":
+    _decl_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "policy_decl"}
+    _platform_tags = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
+    if ast.tag in {"module", "tests"}:
         for child in ast.children:
             if child.tag in _decl_tags:
                 emitter.emit_type_decl(child)
+            elif child.tag in _platform_tags:
+                emitter.emit_platform_decl(child)
+            elif hasattr(emitter, "emit_device_decl") and child.tag in getattr(emitter, "DEVICE_TAGS", ()):
+                emitter.emit_device_decl(child)
             elif child.tag == "lemma":
                 emitter.emit_lemma(child)
-            else:
-                emitter.emit_function(child)
-    elif ast.tag == "tests":
-        for child in ast.children:
-            if child.tag in _decl_tags:
-                emitter.emit_type_decl(child)
-            elif child.tag == "lemma":
-                emitter.emit_lemma(child)
-            elif child.tag == "test":
+            elif ast.tag == "tests" and child.tag == "test":
                 emitter.emit_test(child)
             else:
                 emitter.emit_function(child)

@@ -330,6 +330,16 @@ class _Emitter:
             self.add(indent, f"arena {node.value}[{cap_n.value}] of {node_t.value} as {id_t.value}",
                      node.at.line, end)
             return
+        if node.tag == "policy_decl":
+            cap_n, err_n, *opts = node.children
+            if not opts:
+                self.add(indent, f"policy {node.value} on {cap_n.value} ! {err_n.value} {{}}", node.at.line, end)
+            else:
+                self.add(indent, f"policy {node.value} on {cap_n.value} ! {err_n.value} {{", node.at.line, node.at.line)
+                for opt in opts:
+                    self.add(indent + 1, f"{opt.value} = {opt.children[0].value};", opt.at.line, opt.at.line)
+                self.add(indent, "}", end, end, close_brace=True)
+            return
         if node.tag == "refine":
             parts = list(node.children)
             valid = parts.pop()
@@ -423,6 +433,70 @@ class _Emitter:
         label = f'"{node.value}"' if not node.value.isidentifier() or " " in node.value else f'"{node.value}"'
         self.add(indent, f"test {label}", node.at.line, node.at.line)
         self.emit_block(block, indent, standalone_open=True)
+
+    def emit_platform_decl(self, node: Node, indent: int = 0):
+        end = _max_line(node, self.closing)
+        if node.tag == "migrate_decl":
+            old_n, new_n = node.children
+            self.add(indent, f"migrate {old_n.value} -> {new_n.value} via {node.value};", node.at.line, end)
+            return
+        if node.tag == "persist_decl":
+            via_n, tbl_n, *rest = node.children
+            creating, expected = (c.value for c in via_n.children)
+            self.add(indent, f"persist {node.value} via {via_n.value}({creating}, {expected}) {{",
+                     node.at.line, via_n.at.line)
+            k_n, st_n = tbl_n.children
+            self.add(indent + 1, f"table {tbl_n.value} key {k_n.value} stamp {st_n.value};", tbl_n.at.line)
+            for item in rest:
+                if item.tag == "persist_col":
+                    f_n, c_n = item.children
+                    self.add(indent + 1, f"{item.value} {f_n.value} = {c_n.value};", item.at.line)
+                elif item.tag == "persist_frozen":
+                    d_n, m_n, a_n = item.children
+                    self.add(indent + 1, f"frozen {item.value} = {d_n.value}.{m_n.value} from {a_n.value};", item.at.line)
+                elif item.tag == "persist_reserve":
+                    sku, key, bal, adj, lines, pick, units, stage, canc, wf, tgt = (c.value for c in item.children)
+                    self.add(indent + 1,
+                             f"reserve {item.value} key {sku} = {key} balance {bal} via {adj} {{",
+                             item.at.line)
+                    self.add(indent + 2, f"each {d_n.value}.{lines} as {pick} take {units};", item.at.line)
+                    self.add(indent + 2, f"release {stage} = {canc} via {wf}({tgt});", item.at.line)
+                    self.add(indent + 1, "}", item.at.line, close_brace=True)
+                elif item.tag == "persist_requests":
+                    self.add(indent + 1, f"requests {item.value};", item.at.line)
+                elif item.tag == "persist_audit":
+                    self.add(indent + 1, f"audit {item.value};", item.at.line)
+            self.add(indent, "}", end, end, close_brace=True)
+            return
+        if node.tag == "scope_decl":
+            auth_n, drain_n, *spawns = node.children
+            self.add(indent, f"scope {node.value}({auth_n.value}: Sched) drain_ms {drain_n.value} {{",
+                     node.at.line, drain_n.at.line)
+            for sp in spawns:
+                tgt_n, ev_n, *limits = sp.children
+                if ev_n.value:
+                    self.add(indent + 1, f"@service({ev_n.value})", ev_n.at.line)
+                if limits:
+                    cfg = ", ".join(f"{lm.value}: {lm.children[0].value}" for lm in limits)
+                    self.add(indent + 1, f"spawn {sp.value} = {tgt_n.value}({cfg});", sp.at.line)
+                else:
+                    self.add(indent + 1, f"spawn {sp.value} = {tgt_n.value};", sp.at.line)
+            self.add(indent, "}", end, end, close_brace=True)
+            return
+        if node.tag == "pipeline_decl":
+            drain_n, *items = node.children
+            self.add(indent, f"pipeline {node.value} drain_ms {drain_n.value} {{", node.at.line, drain_n.at.line)
+            for it in items:
+                if it.tag == "pipeline_stage":
+                    fn_n, q_n, w_n = it.children
+                    self.add(indent + 1,
+                             f"stage {it.value} = {fn_n.value}(queue: {q_n.value}, workers: {w_n.value});",
+                             it.at.line)
+                elif it.tag == "pipeline_wait":
+                    self.add(indent + 1, f"wait {it.value} -> {it.children[0].value};", it.at.line)
+            self.add(indent, "}", end, end, close_brace=True)
+            return
+        raise ValueError(f"unknown platform declaration {node.tag}")
 
     def emit_block(self, block: Node, indent: int, *, standalone_open: bool, prefix: str = "", suffix: str = ""):
         close_line = self.closing.get(block.at.line, _max_line(block, self.closing))
@@ -836,11 +910,25 @@ def detect_kind(source: str, fragment: str = "auto"):
     if fragment != "auto":
         return fragment, tokens
     if first == "persist":
-        return "persist", tokens
+        try:
+            _parse_persist_lines(source, _brace_map(tokens))
+            return "persist", tokens
+        except Diagnostic:
+            return "module", tokens
     if first == "migrate":
-        return "migrate", tokens
+        try:
+            _parse_migrate_lines(source, _brace_map(tokens))
+            return "migrate", tokens
+        except Diagnostic:
+            return "module", tokens
     if first == "scope":
-        return "scope", tokens
+        try:
+            _parse_scope_lines(source, _brace_map(tokens))
+            return "scope", tokens
+        except Diagnostic:
+            return "module", tokens
+    if first == "pipeline":
+        return "module", tokens
     if first == "reduce":
         return "reduce", tokens
     if first == "{":
@@ -851,7 +939,7 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "spec", tokens
     if first == "test" or any(tok.text == "test" for tok in tokens):
         return "tests", tokens
-    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "grant"}:
+    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "grant", "policy"}:
         if first == "":
             return "types", tokens
         try:
@@ -912,12 +1000,15 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
     else:
         ast = parse(source, "rust", fragment="types", domain=True)
 
-    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
+    _TYPE_TAGS = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "policy_decl"}
+    _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
     em = _Emitter(closing)
     if kind == "tests":
         for child in ast.children:
             if child.tag in _TYPE_TAGS:
                 em.emit_type_decl(child)
+            elif child.tag in _PLATFORM_TAGS:
+                em.emit_platform_decl(child)
             elif child.tag == "lemma":
                 em.emit_lemma(child)
             elif child.tag == "test":
@@ -928,6 +1019,8 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
         for child in ast.children:
             if child.tag in _TYPE_TAGS:
                 em.emit_type_decl(child)
+            elif child.tag in _PLATFORM_TAGS:
+                em.emit_platform_decl(child)
             elif child.tag == "lemma":
                 em.emit_lemma(child)
             else:

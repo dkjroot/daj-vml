@@ -52,7 +52,7 @@ def _detect_checks_and_traps(fn_node: Node) -> tuple[int, str]:
 def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verified_record: dict | None = None) -> tuple[str, dict]:
     plane_info = infer_function_plane(fn_node, types=types, callee_planes=callee_planes, enforce_annotations=False)
     parts = [c for c in fn_node.children if c.tag != "block"]
-    size = next((p.value for p in parts if p.tag == "size"), None)
+    sizes = [p.value for p in parts if p.tag == "size"]
     params = [p for p in parts if p.tag == "param"]
     res_node = next(p for p in parts if p.tag == "result")
     res_name, res_type = res_node.value, _format_base(res_node.children[0].value)
@@ -97,7 +97,7 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
         guarded_io.append(f"out {res_name}: {res_type}")
 
     kw = "kernel" if fn_node.tag == "kernel" else "fn"
-    sz_s = f"[{size}]" if size else ""
+    sz_s = f"[{', '.join(sizes)}]" if sizes else ""
     prop_tags = " ".join([plane_tag] + [p["property"] for p in props if p["property"] in {"@guaranteed", "@concurrent"}][:1])
     lines = [f"{prop_tags} {kw} {fn_node.value}{sz_s}({', '.join(param_strs)}) -> {res_name}: {res_type}"]
 
@@ -230,6 +230,19 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
             elif child.tag == "cap":
                 m = child.children[0]
                 type_lines.append(f"cap {child.value} model {m.value}: {_format_base(m.children[0].value)}")
+            elif child.tag == "policy_decl":
+                cap_n, err_n, *_ = child.children
+                type_lines.append(f"policy {child.value} on {cap_n.value} ! {err_n.value}")
+            elif child.tag == "persist_decl":
+                via_n = child.children[0]
+                type_lines.append(f"persist {child.value} via {via_n.value}")
+            elif child.tag == "migrate_decl":
+                old_n, new_n = child.children
+                type_lines.append(f"migrate {old_n.value} -> {new_n.value} via {child.value}")
+            elif child.tag == "scope_decl":
+                type_lines.append(f"scope {child.value} drain_ms {child.children[1].value}")
+            elif child.tag == "pipeline_decl":
+                type_lines.append(f"pipeline {child.value} drain_ms {child.children[0].value}")
             elif child.tag in {"fn", "kernel"}:
                 text, meta = _render_fn_interface(child, types=types, callee_planes=callee_planes)
                 callee_planes[meta["name"]] = meta["plane"]

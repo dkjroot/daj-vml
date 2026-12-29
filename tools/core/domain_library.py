@@ -132,7 +132,8 @@ def compare(types, wanted, candidate, timeout_ms):
 
 class Catalogue:
     def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None,
-                 module_name="main", base_catalogue=None, draft=False, lemmas_ast=(), fn_owners=None):
+                 module_name="main", base_catalogue=None, draft=False, lemmas_ast=(), fn_owners=None,
+                 extra_synthesized=()):
         from planes import infer_function_plane
         from unified import admit, connect
         from unified_frontend import (
@@ -152,6 +153,8 @@ class Catalogue:
             if base_catalogue is not None
             else UnifiedContext(module_name=module_name)
         )
+        if extra_synthesized:
+            self.ctx.synthesized_entries.update(extra_synthesized)
         evidence = {}
         self.types = dict(base_catalogue.types) if base_catalogue is not None else {}
         self.functions = dict(base_catalogue.functions) if base_catalogue is not None else {}
@@ -443,6 +446,12 @@ class Catalogue:
         self.snapshot = digest({k: [r["revision"], r["review"]] + ([r["replacement"]] if r.get("replacement") else [])
                                 for k, r in self.records.items()})
         self.grants = tuple(self.ctx.grants)
+        self.storage_plans = dict(getattr(base_catalogue, "storage_plans", {})) if base_catalogue is not None else {}
+        self.storage_sources = dict(getattr(base_catalogue, "storage_sources", {})) if base_catalogue is not None else {}
+        self.migration_plans = list(getattr(base_catalogue, "migration_plans", ())) if base_catalogue is not None else []
+        self.scope_plans = dict(getattr(base_catalogue, "scope_plans", {})) if base_catalogue is not None else {}
+        self.pipeline_plans = dict(getattr(base_catalogue, "pipeline_plans", {})) if base_catalogue is not None else {}
+        self.device_plans = dict(getattr(base_catalogue, "device_plans", {})) if base_catalogue is not None else {}
 
     @staticmethod
     def _sources_detailed(path, *, ancestors=()):
@@ -488,28 +497,28 @@ class Catalogue:
                     pure=None, previous=None, base_catalogue: "Catalogue | None" = None,
                     draft: bool = False) -> "Catalogue":
         """Compile and verify a unified multi-item `.daj` module directly into a `Catalogue`."""
-        from fmt import format_source
+        from fmt import _Emitter, _brace_map
+        from parser import lex as _lex
+        from unified_platform import ast_uses_guarded, compile_module_platform, preprocess_guarded_ast
 
-        ast = parse(source, "rust", fragment="module", domain=True)
+        raw_ast = parse(source, "rust", fragment="module", domain=True)
+        guarded_policies = {}
+        guarded_synth: set[str] = set()
+        if ast_uses_guarded(raw_ast):
+            base_types = base_catalogue.types if base_catalogue is not None else None
+            ast, guarded_policies, guarded_synth = preprocess_guarded_ast(raw_ast, base_types=base_types)
+        else:
+            ast = raw_ast
+
         type_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena"}
         type_nodes = tuple(c for c in ast.children if c.tag in type_tags)
         lemma_nodes = tuple(c for c in ast.children if c.tag == "lemma")
         fn_nodes = [c for c in ast.children if c.tag == "fn"]
 
-        types_src = format_source(
-            "\n".join(
-                format_source(
-                    source_chunk,
-                    fragment="types",
-                )
-                for source_chunk in ()
-            ),
-            fragment="types",
-        ) if False else ""
+        closing = _brace_map(_lex(source, domain=True))
+        types_src = ""
         if type_nodes:
-            from fmt import _Emitter, _brace_map
-            from parser import lex as _lex
-            em = _Emitter(_brace_map(_lex(source, domain=True)))
+            em = _Emitter(closing)
             for tn in type_nodes:
                 em.emit_type_decl(tn)
             types_src = "\n".join("  " * ln.indent + ln.text for ln in em.lines) + "\n"
@@ -517,14 +526,13 @@ class Catalogue:
         sources_map = {}
         decisions = {}
         for t_node in type_nodes:
+            if t_node.value in guarded_synth:
+                continue
             if t_node.tag in {"type", "adt", "opaque_type", "cap"} or (
                 t_node.tag == "refine" and t_node.children[0].tag != "size"
             ):
                 decisions[t_node.value] = dict(decision="private", reason="local unified module type")
 
-        from fmt import _Emitter, _brace_map
-        from parser import lex as _lex
-        closing = _brace_map(_lex(source, domain=True))
         for fn_n in fn_nodes:
             require(fn_n, fn_n.children and fn_n.children[-1].tag == "block",
                     f"function {fn_n.value} in unified module requires an implementation body", "FIXED")
@@ -538,7 +546,7 @@ class Catalogue:
             sources_map[fn_n.value] = (spec_s, body_s, module_name)
             decisions[fn_n.value] = dict(decision="private", reason="local unified module function", parts="none")
 
-        return cls(
+        cat = cls(
             [(module_name, types_src)],
             sources_map,
             decisions,
@@ -549,7 +557,21 @@ class Catalogue:
             base_catalogue=base_catalogue,
             draft=draft,
             lemmas_ast=lemma_nodes,
+            extra_synthesized=guarded_synth,
         )
+        if guarded_policies:
+            cat.ctx.platform_policies.update(guarded_policies)
+            cat.ctx.synthesized_entries.update(guarded_synth)
+        raw_fn_map = {c.value: c for c in raw_ast.children if c.tag == "fn"}
+        compile_module_platform(
+            cat,
+            ast,
+            closing,
+            raw_fn_nodes=raw_fn_map,
+            previous=previous,
+            base_catalogue=base_catalogue,
+        )
+        return cat
 
     @staticmethod
     def _replace_fn_in_module_source(src: str, fn_name: str, new_fn_src: str) -> tuple[str, bool]:
@@ -645,6 +667,28 @@ class Catalogue:
         else:
             raw = self.run(name, inputs)
         return render_template_value(self.ctx, raw, inputs)
+
+    def start_scope(self, name: str, inputs: dict, *, wasm: bool = False, **options):
+        """Start a verified `scope` declared in this unified `.daj` module."""
+        if wasm:
+            from task_scope import compile_scope
+            from fmt import _Emitter, _brace_map
+            from parser import lex as _lex
+            for src_key in self.scope_plans:
+                if src_key == name:
+                    break
+            else:
+                raise KeyError(name)
+            # Recompile plan with Wasm images bound for worker pools
+            plan = self.scope_plans[name]
+            from dataclasses import replace as _replace
+            from one_wasm import Image
+            wasm_tasks = tuple(
+                _replace(t, handler=_replace(t.handler, image=Image(self, t.handler.name)))
+                for t in plan.tasks
+            )
+            return _replace(plan, tasks=wasm_tasks).start(inputs, **options)
+        return self.scope_plans[name].start(inputs, **options)
 
     def find(self, spec):
         if self.pure or any(row.get("replacement") for row in self.records.values()):

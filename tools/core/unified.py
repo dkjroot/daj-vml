@@ -57,12 +57,15 @@ def admit(lib, previous):
                     result = assess(lib, prior, fn)
                 require(fn, result["status"] == "compatible", f"cannot preserve {name}", "INCOMPATIBLE")
 
+    synthesized = getattr(getattr(lib, "ctx", None), "synthesized_entries", set())
     better = {name: set() for name in functions}
     for name, fn in functions.items():
         if target := records[name].get("replacement"):
             better[name].add(target)
         for other, candidate in functions.items():
             if name == other or shape(fn) != shape(candidate):
+                continue
+            if name in synthesized or other in synthesized:
                 continue
             if name not in lib.raw and other not in lib.raw:
                 continue  # Already admitted by the pure verifier.

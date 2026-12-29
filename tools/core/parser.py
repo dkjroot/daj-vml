@@ -263,7 +263,7 @@ class Parser:
         return Node("lemma", start.at, name, tuple(parts))
 
     def _is_type_item(self):
-        if self.text in {"type", "cap", "@transactional", "refine", "arena"}:
+        if self.text in {"type", "cap", "@transactional", "refine", "arena", "policy"}:
             return True
         return self.text == "opaque" and self.tokens[self.i + 1].text == "type"
 
@@ -280,7 +280,246 @@ class Parser:
             return self.opaque_decl()
         if self.text == "arena":
             return self.arena_decl()
+        if self.text == "policy":
+            return self.policy_decl()
         return self.declaration()
+
+    def policy_decl(self):
+        start = self.take()
+        pol_name = self.typename()
+        self.need("on")
+        cap_at = self.token.at
+        cap_name = self.typename()
+        self.need("!")
+        err_at = self.token.at
+        err_name = self.typename()
+        self.need("{")
+        opts = []
+        seen = set()
+        while not self.accept("}"):
+            opt_at = self.token.at
+            key = self.name()
+            if key not in {"denied", "revoked", "mismatch", "durable", "aggregate"} or key in seen:
+                self.error(f"invalid or duplicate policy option {key!r}", code="POLICY")
+            seen.add(key)
+            self.need("=")
+            v_at = self.token.at
+            if key in {"durable", "aggregate"}:
+                if self.text not in {"true", "false"}:
+                    self.error(f"expected true or false for {key}", code="POLICY")
+                v_node = Node("bool", v_at, self.take().text)
+            else:
+                v_node = Node("name", v_at, self.name())
+            self.need(";")
+            opts.append(Node("policy_opt", opt_at, key, (v_node,)))
+        return Node("policy_decl", start.at, pol_name, (
+            Node("base", cap_at, cap_name),
+            Node("base", err_at, err_name),
+            *opts,
+        ))
+
+    def persist_decl(self):
+        from stock_rules import Reservation
+        start = self.take()
+        cap = self.typename()
+        self.need(".")
+        rows = self.name()
+        self.need("via")
+        via_at = self.token.at
+        op = self.name()
+        self.need("(")
+        cr_at, creating = self.token.at, self.name()
+        self.need(",")
+        ex_at, expected = self.token.at, self.name()
+        self.need(")")
+        self.need("{")
+        t_at = self.token.at
+        self.need("table")
+        table = self.name()
+        self.need("key")
+        k_at, key = self.token.at, self.name()
+        self.need("stamp")
+        st_at, stamp = self.token.at, self.name()
+        self.need(";")
+        tbl_node = Node("persist_table", t_at, table, (Node("name", k_at, key), Node("name", st_at, stamp)))
+        cols = []
+        while self.text in {"column", "version"}:
+            role_tok = self.take()
+            f_at, field_n = self.token.at, self.name()
+            self.need("=")
+            c_at, col_n = self.token.at, self.name()
+            self.need(";")
+            cols.append(Node("persist_col", role_tok.at, role_tok.text,
+                             (Node("name", f_at, field_n), Node("name", c_at, col_n))))
+        fr_at = self.token.at
+        self.need("frozen")
+        frozen = self.name()
+        self.need("=")
+        d_at, doc = self.token.at, self.name()
+        self.need(".")
+        m_at, member = self.token.at, self.name()
+        self.need("from")
+        a_at, arg = self.token.at, self.name()
+        self.need(";")
+        fr_node = Node("persist_frozen", fr_at, frozen, (
+            Node("name", d_at, doc), Node("name", m_at, member), Node("name", a_at, arg),
+        ))
+        res_nodes = ()
+        if self.text == "reserve":
+            r_at = self.take().at
+            res = Reservation.parse(self, doc)
+            res_nodes = (Node("persist_reserve", r_at, res.table, (
+                Node("name", r_at, res.sku),
+                Node("name", r_at, res.key),
+                Node("name", r_at, res.balance),
+                Node("name", r_at, res.adjust),
+                Node("name", r_at, res.lines),
+                Node("name", r_at, res.pick),
+                Node("name", r_at, res.units),
+                Node("name", r_at, res.stage),
+                Node("number", r_at, str(res.cancelled)),
+                Node("name", r_at, res.workflow),
+                Node("name", r_at, res.target),
+            )),)
+        rq_at = self.token.at
+        self.need("requests")
+        requests = self.name()
+        self.need(";")
+        au_at = self.token.at
+        self.need("audit")
+        audit = self.name()
+        self.need(";")
+        self.need("}")
+        return Node("persist_decl", start.at, f"{cap}.{rows}", (
+            Node("persist_via", via_at, op, (Node("name", cr_at, creating), Node("name", ex_at, expected))),
+            tbl_node,
+            *cols,
+            fr_node,
+            *res_nodes,
+            Node("persist_requests", rq_at, requests),
+            Node("persist_audit", au_at, audit),
+        ))
+
+    def migrate_decl(self):
+        start = self.take()
+        old_at = self.token.at
+        old_cap = self.typename()
+        self.need(".")
+        old_rows = self.name()
+        self.need("->")
+        new_at = self.token.at
+        new_cap = self.typename()
+        self.need(".")
+        new_rows = self.name()
+        self.need("via")
+        via_fn = self.name()
+        self.need(";")
+        return Node("migrate_decl", start.at, via_fn, (
+            Node("base", old_at, f"{old_cap}.{old_rows}"),
+            Node("base", new_at, f"{new_cap}.{new_rows}"),
+        ))
+
+    def scope_decl(self):
+        start = self.take()
+        owner = self.name()
+        self.need("(")
+        auth_at, auth = self.token.at, self.name()
+        self.need(":")
+        self.need("Sched")
+        self.need(")")
+        self.need("drain_ms")
+        drain_at = self.token.at
+        if not self.text.isdecimal():
+            self.error("expected drain_ms integer", code="BOUND")
+        drain_tok = self.take().text
+        self.need("{")
+        spawns = []
+        while not self.accept("}"):
+            ev_at = self.token.at
+            event = ""
+            if self.accept("@service"):
+                self.need("(")
+                event = self.name()
+                self.need(")")
+            sp_at = self.token.at
+            self.need("spawn")
+            sp_name = self.name()
+            self.need("=")
+            tgt_at, target = self.token.at, self.name()
+            limits = []
+            if self.accept("("):
+                for idx, fld in enumerate(("queue", "workers", "outcomes")):
+                    if idx:
+                        self.need(",")
+                    f_at = self.token.at
+                    self.need(fld)
+                    self.need(":")
+                    if not self.text.isdecimal():
+                        self.error(f"expected {fld} integer", code="BOUND")
+                    v_at = self.token.at
+                    limits.append(Node("pair", f_at, fld, (Node("number", v_at, self.take().text),)))
+                self.need(")")
+            self.need(";")
+            spawns.append(Node("scope_spawn", sp_at, sp_name, (
+                Node("name", tgt_at, target),
+                Node("name", ev_at, event),
+                *limits,
+            )))
+        return Node("scope_decl", start.at, owner, (
+            Node("name", auth_at, auth),
+            Node("number", drain_at, drain_tok),
+            *spawns,
+        ))
+
+    def pipeline_decl(self):
+        start = self.take()
+        pipe_name = self.name()
+        self.need("drain_ms")
+        drain_at = self.token.at
+        if not self.text.isdecimal():
+            self.error("expected drain_ms integer", code="BOUND")
+        drain_tok = self.take().text
+        self.need("{")
+        items = []
+        while not self.accept("}"):
+            it_at = self.token.at
+            if self.accept("stage"):
+                st_name = self.name()
+                self.need("=")
+                fn_at, fn_name = self.token.at, self.name()
+                self.need("(")
+                self.need("queue")
+                self.need(":")
+                q_at = self.token.at
+                if not self.text.isdecimal():
+                    self.error("expected queue integer", code="BOUND")
+                q_tok = self.take().text
+                self.need(",")
+                self.need("workers")
+                self.need(":")
+                w_at = self.token.at
+                if not self.text.isdecimal():
+                    self.error("expected workers integer", code="BOUND")
+                w_tok = self.take().text
+                self.need(")")
+                self.need(";")
+                items.append(Node("pipeline_stage", it_at, st_name, (
+                    Node("name", fn_at, fn_name),
+                    Node("number", q_at, q_tok),
+                    Node("number", w_at, w_tok),
+                )))
+            elif self.accept("wait"):
+                waiter = self.name()
+                self.need("->")
+                aw_at, awaited = self.token.at, self.name()
+                self.need(";")
+                items.append(Node("pipeline_wait", it_at, waiter, (Node("name", aw_at, awaited),)))
+            else:
+                self.error("expected 'stage' or 'wait' inside pipeline block")
+        return Node("pipeline_decl", start.at, pipe_name, (
+            Node("number", drain_at, drain_tok),
+            *items,
+        ))
 
     def declaration(self):
         start = self.take()
@@ -361,10 +600,20 @@ class Parser:
                 items.append(self._read_type_item())
             elif self.text == "lemma":
                 items.append(self.lemma_decl())
+            elif self.text == "persist":
+                items.append(self.persist_decl())
+            elif self.text == "migrate":
+                items.append(self.migrate_decl())
+            elif self.text == "scope":
+                items.append(self.scope_decl())
+            elif self.text == "pipeline":
+                items.append(self.pipeline_decl())
             else:
                 items.append(self.function())
-        if not items or not any(n.tag in {"fn", "kernel", "lemma"} for n in items):
-            self.error("expected at least one function, kernel or lemma")
+        if not items or not any(n.tag in {
+            "fn", "kernel", "lemma", "persist_decl", "migrate_decl", "scope_decl", "pipeline_decl",
+        } for n in items):
+            self.error("expected at least one function, kernel, lemma or platform declaration")
         self.end()
         return Node("module", at, "", tuple(items))
 
@@ -821,6 +1070,14 @@ def parse(source, style="rust", *, fragment="module", domain=False):
                     items.append(p._read_type_item())
                 elif p.text == "lemma":
                     items.append(p.lemma_decl())
+                elif p.text == "persist":
+                    items.append(p.persist_decl())
+                elif p.text == "migrate":
+                    items.append(p.migrate_decl())
+                elif p.text == "scope":
+                    items.append(p.scope_decl())
+                elif p.text == "pipeline":
+                    items.append(p.pipeline_decl())
                 elif p.text == "test":
                     items.append(p.test_case())
                 else:

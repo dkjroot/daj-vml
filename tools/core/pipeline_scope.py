@@ -63,8 +63,13 @@ def prove_wait_graph_acyclic(
                 q.append(v)
 
     if len(topo) != len(nodes):
-        # Extract an explicit cycle path for a clear diagnostic!
+        # Prune downstream sinks (outdegree 0 within remaining) so every node left has >= 1 outgoing edge in remaining!
         remaining = set(nodes) - set(topo)
+        while True:
+            sinks = [u for u in remaining if not any(v in remaining for v, _ in adj[u])]
+            if not sinks:
+                break
+            remaining.difference_update(sinks)
         start = sorted(remaining)[0]
         visited_idx: dict[str, int] = {}
         path: list[str] = []
