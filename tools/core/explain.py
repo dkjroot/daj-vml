@@ -253,6 +253,7 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
     res_node = next(p for p in parts if p.tag == "result")
     result_name, result_type = res_node.value, res_node.children[0].value
     each_node = next((p for p in parts if p.tag == "each"), None)
+    measure_node = next((p for p in parts if p.tag == "measure"), None)
     changes_node = next((p for p in parts if p.tag == "changes"), None)
     pres = [p.children[0] for p in parts if p.tag == "pre"]
     posts = [p.children[0] for p in parts if p.tag == "post"]
@@ -337,6 +338,9 @@ def _function_summary(node: Node, local_types: list[dict], catalogue=None, *, wi
         lo = _format_expr(each_node.children[0], single_line=True)
         hi = _format_expr(each_node.children[1], single_line=True)
         report["parallel_domain"] = f"Independent lane {each_node.value} over {lo}..{hi}."
+    if measure_node is not None:
+        m_code = _format_expr(measure_node.children[0], single_line=True)
+        report["termination_measure"] = dict(clause=m_code, english=f"Decreases nonnegative measure {explain_expr(measure_node.children[0])}.")
     if atomic_cap is not None:
         report["atomic"] = atomic_cap
     if idempotent_key is not None:

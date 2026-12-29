@@ -577,6 +577,29 @@ def register_arena_node(
     return added_types, added_fns
 
 
+def infer_simple_recursion_measures(fn: Function, types: dict[str, Domain]) -> list[Expr]:
+    """Generate candidate structural/counting termination measures for simple self-recursion (`language.md` §8.2)."""
+    int_params: list[tuple[str, str, Expr]] = []
+    for pname, pkind in fn.params:
+        if pkind in RANGES:
+            int_params.append((pname, pkind, Expr("var", pkind, fn.at, pname)))
+        elif pkind in types and types[pkind].base in RANGES:
+            base_k = types[pkind].base
+            int_params.append((pname, base_k, Expr("cast", base_k, fn.at, "", (Expr("var", pkind, fn.at, pname),))))
+    candidates: list[Expr] = []
+    # 1. Sub-range width `hi - lo` when two same-kind integer parameters appear together (e.g. `lo, hi`).
+    for idx_a in range(len(int_params)):
+        for idx_b in range(idx_a + 1, len(int_params)):
+            _, ka, ea = int_params[idx_a]
+            _, kb, eb = int_params[idx_b]
+            if ka == kb:
+                candidates.append(Expr("-", ka, fn.at, "", (eb, ea)))
+    # 2. Individual integer countdown parameters in declaration order.
+    for _, _, p_expr in int_params:
+        candidates.append(p_expr)
+    return candidates[:5]
+
+
 def register_lemma_node(
     node: Node,
     types: dict[str, Domain],
@@ -586,7 +609,8 @@ def register_lemma_node(
     *,
     timeout_ms: int = 5000,
 ) -> dict:
-    """Verify a top-level `lemma` in Z3 and store it for proof-only calls (0 runtime bytes)."""
+    """Verify a top-level `lemma` in Z3 (including inductive recursive lemmas) and store it for proof-only calls (0 runtime bytes)."""
+    from core_ir import is_self_tail_recursive
     from domain_core import Checker, require
     from domain_proof import verify as verify_domain_fn
 
@@ -606,15 +630,50 @@ def register_lemma_node(
     if not block.children or block.children[-1].tag not in {"tail", "return"}:
         block = replace(block, children=(*block.children, Node("tail", block.at, "", (Node("bool", block.at, "true"),))))
 
+    header_node = Node("fn", node.at, node.value, tuple(parts))
+    base_headers = {**headers, **ctx.lemmas}
+    header_fn = Checker(types, base_headers, ctx=ctx, ghost_mode=True).function(header_node)
+    validate(header_fn, types, base_headers, declaration=True)
+
     fn_node = Node("fn", node.at, node.value, (*parts, block))
-    all_headers = {**headers, **ctx.lemmas}
-    chk = Checker(types, all_headers, ctx=ctx, ghost_mode=True)
-    fn = chk.function(fn_node)
-    if fn.loan:
-        raise Diagnostic("E-LEMMA-EFFECT", fn.at, f"lemma {fn.name} must be pure and cannot borrow capabilities")
-    used = {k: all_headers[k] for k in chk.calls}
-    validate(fn, types, used)
-    report = verify_domain_fn(fn, types, used, timeout_ms, implementations={**functions, **ctx.lemma_impls})
+    all_headers = {**base_headers, node.value: header_fn}
+    ctx.lemmas[node.value] = header_fn
+    try:
+        chk = Checker(types, all_headers, ctx=ctx, ghost_mode=True)
+        fn = chk.function(fn_node)
+        if fn.loan:
+            raise Diagnostic("E-LEMMA-EFFECT", fn.at, f"lemma {fn.name} must be pure and cannot borrow capabilities")
+        used = {k: all_headers[k] for k in chk.calls}
+        validate(fn, types, used)
+        impl_map = {**functions, **ctx.lemma_impls, fn.name: fn}
+        if fn.name in chk.calls:
+            cands = [fn.measure] if fn.measure is not None else infer_simple_recursion_measures(fn, types)
+            if not cands:
+                raise Diagnostic("E-REC-MEASURE", fn.at, f"inductive lemma {fn.name} requires a 'measure <expr>' clause")
+            last_err = None
+            report = None
+            for m_cand in cands:
+                rec_info = {
+                    "scc": {fn.name},
+                    "measures": {fn.name: m_cand},
+                    "tail_only": True,  # Ghost lemmas erase to 0 runtime bytes (no runtime stack frames)
+                    "require_stack_bound": False,
+                }
+                try:
+                    report = verify_domain_fn(fn, types, used, timeout_ms, implementations=impl_map, recursion_info=rec_info)
+                    break
+                except Diagnostic as exc:
+                    last_err = exc
+                    if fn.measure is not None or exc.code not in {"MEASURE", "DESCENT", "UNKNOWN"}:
+                        raise
+            if report is None:
+                assert last_err is not None
+                raise last_err
+        else:
+            report = verify_domain_fn(fn, types, used, timeout_ms, implementations=impl_map)
+    except Exception:
+        ctx.lemmas.pop(node.value, None)
+        raise
     ctx.lemmas[fn.name] = replace(fn, body=None)
     ctx.lemma_impls[fn.name] = fn
     return {"lemma": fn.name, "status": report["status"], "checks": report["checks"]}

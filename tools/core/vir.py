@@ -11,7 +11,7 @@ import z3
 
 from builtins_lib import eval_builtin
 from core_check import validate
-from core_ir import RANGES, Expr, Function, array_dim, element, walk
+from core_ir import RANGES, Expr, Function, array_dim, element, is_self_tail_recursive, walk
 from domain_core import Checker
 from domain_library import Catalogue, function as parse_domain_fn
 from domain_proof import verify as verify_domain_fn
@@ -45,6 +45,7 @@ class VirFunction:
     size_param: str = ""
     size_params: tuple[str, ...] = ()
     loan_param: tuple[str, str] | None = None
+    tail_recursive: bool = False
 
 
 def _is_heap_aggregate(kind: str, types: dict) -> bool:
@@ -101,6 +102,8 @@ class _VirLowerer:
         self.size_ssa: str = ""
         self.size_ssas: dict[str, str] = {}
         self.default_size: str = ""
+        self.cur_fn: Function | None = None
+        self.tail_fn_name: str = ""
         self.instrs: list[VirInstr] = []
         self.counter = 0
 
@@ -152,6 +155,8 @@ class _VirLowerer:
         return hit if hit is not None else "u32"
 
     def lower_function(self, fn: Function) -> VirFunction:
+        self.cur_fn = fn
+        self.tail_fn_name = fn.name if is_self_tail_recursive(fn) else ""
         env: dict[str, str] = {}
         for p_name, p_kind in fn.params:
             if p_kind.startswith("&"):
@@ -165,8 +170,8 @@ class _VirLowerer:
                 self.size_ssa = sz_ssa
                 self.default_size = sz
             env[sz] = sz_ssa
-        res_ssa = self.lower_block(fn.body, env, top_level=True)
-        if res_ssa and fn.body.kind != "never":
+        res_ssa = self.lower_block(fn.body, env, top_level=True, in_tail=bool(self.tail_fn_name))
+        if res_ssa and res_ssa != "__tail_jump__" and fn.body.kind != "never":
             self.emit("return", fn.kind, (res_ssa,), void=True, at=fn.at)
         raw_vir = VirFunction(
             name=fn.name,
@@ -178,13 +183,15 @@ class _VirLowerer:
             size_param=fn.size,
             size_params=fn.sizes,
             loan_param=fn.loan,
+            tail_recursive=bool(self.tail_fn_name),
         )
         return perceus_analyze(raw_vir, self.types)
 
-    def lower_block(self, block: Expr, env: dict[str, str], *, top_level: bool = False) -> str:
+    def lower_block(self, block: Expr, env: dict[str, str], *, top_level: bool = False, in_tail: bool = False) -> str:
         scope = env.copy()
         last = ""
-        for step in block.args:
+        for idx, step in enumerate(block.args):
+            is_last = idx == len(block.args) - 1
             op = step.op
             if op in {"let", "mut"}:
                 init_e = step.args[0]
@@ -250,21 +257,22 @@ class _VirLowerer:
                 self.emit("while_region", "unit", regions=(cond_reg, body_reg), void=True, at=step.at)
                 last = ""
             elif op == "return":
-                val_ssa = self.lower_expr(step.args[0], scope)
-                self.emit("return", step.args[0].kind, (val_ssa,), void=True, at=step.at)
-                return ""
+                val_ssa = self.lower_expr(step.args[0], scope, in_tail=bool(self.tail_fn_name))
+                if val_ssa != "__tail_jump__":
+                    self.emit("return", step.args[0].kind, (val_ssa,), void=True, at=step.at)
+                return "__tail_jump__" if val_ssa == "__tail_jump__" else ""
             elif op == "assert_fact":
                 # Ghost assertions are erased prior to runtime VIR lowering.
                 continue
             else:
-                last = self.lower_expr(step, scope)
+                last = self.lower_expr(step, scope, in_tail=(in_tail and is_last))
         # Propagate straight-line SSA reassignments back into parent scope when unboxed.
         for k_var in list(env):
             if k_var in scope and k_var not in self.boxed_muts:
                 env[k_var] = scope[k_var]
         return last
 
-    def lower_expr(self, e: Expr, env: dict[str, str]) -> str:
+    def lower_expr(self, e: Expr, env: dict[str, str], *, in_tail: bool = False) -> str:
         op, k, v, args = e.op, e.kind, e.value, e.args
         if op == "var":
             if v in self.boxed_muts:
@@ -412,14 +420,35 @@ class _VirLowerer:
             op_name = "validate_record" if validating else "alloc_record"
             return self.emit(op_name, k, ordered, imm=v, facts=facts, at=e.at)
         if op == "call":
-            c_args = tuple(self.lower_expr(a, env) for a in args)
+            c_args = tuple(self.lower_expr(a, env, in_tail=False) for a in args)
+            if in_tail and self.tail_fn_name and v == self.tail_fn_name and self.cur_fn is not None:
+                callee_dim_map = {}
+                for (_, pk), arg_e in zip(self.cur_fn.params, args):
+                    if pk.startswith("["):
+                        callee_dim_map[array_dim(pk)] = array_dim(arg_e.kind)
+                sz_ssas = tuple(self.size_ssas[callee_dim_map[c_sz]] for c_sz in self.cur_fn.sizes)
+                self.emit("tail_self_call", "never", (*c_args, *sz_ssas), imm=v, void=True, at=e.at)
+                return "__tail_jump__"
             facts = {"pre_proved"} if self.verified else set()
             arg_dims = tuple((f"arg_dim_{i}", array_dim(a.kind)) for i, a in enumerate(args) if a.kind.startswith("["))
             return self.emit("call", k, c_args, imm=v, region_meta=arg_dims, facts=facts, at=e.at)
         if op == "block":
-            return self.lower_block(e, env)
+            return self.lower_block(e, env, in_tail=in_tail)
         if op == "if":
-            cond = self.lower_expr(args[0], env)
+            cond = self.lower_expr(args[0], env, in_tail=False)
+            if in_tail and self.tail_fn_name and self.cur_fn is not None:
+                def build_tail_branch(blk: Expr):
+                    b_env = env.copy()
+                    val_s = self.lower_block(blk, b_env, in_tail=True)
+                    if blk.kind not in {"unit", "never"} and val_s and val_s != "__tail_jump__":
+                        self.emit("return", self.cur_fn.kind, (val_s,), void=True, at=blk.at)
+                    return ""
+
+                yes_reg, _ = self._capture_region(lambda: build_tail_branch(args[1]))
+                no_reg, _ = self._capture_region(lambda: build_tail_branch(args[2]))
+                self.emit("if_region", "never", (cond,), regions=(yes_reg, no_reg),
+                          region_meta=(("yes_kind", "never"), ("no_kind", "never")), void=True, at=e.at)
+                return "__tail_jump__"
             if (k not in {"unit", "never"}
                     and _is_eager_total_expr(args[1], self.types, self.verified, self.boxed_muts)
                     and _is_eager_total_expr(args[2], self.types, self.verified, self.boxed_muts)):
@@ -441,8 +470,30 @@ class _VirLowerer:
             return self.emit("if_region", k, (cond,), regions=(yes_reg, no_reg),
                              region_meta=meta, void=is_void, at=e.at)
         if op == "match":
-            subj = self.lower_expr(args[0], env)
+            subj = self.lower_expr(args[0], env, in_tail=False)
             payload_k = args[0].kind.split("!")[0]
+            if in_tail and self.tail_fn_name and self.cur_fn is not None:
+                arm_regs = []
+                arm_meta = []
+                for arm in args[1:]:
+                    def build_tail_arm(_arm=arm):
+                        a_env = env.copy()
+                        if _arm.op == "ok":
+                            binder_ssa = self.emit("match_payload", payload_k, (subj,), imm=_arm.value, at=_arm.at)
+                            a_env[_arm.value] = binder_ssa
+                        branch = _arm.args[0]
+                        val_s = (self.lower_block(branch, a_env, in_tail=True)
+                                 if branch.op == "block" else self.lower_expr(branch, a_env, in_tail=True))
+                        if _arm.kind not in {"unit", "never"} and val_s and val_s != "__tail_jump__":
+                            self.emit("return", self.cur_fn.kind, (val_s,), void=True, at=_arm.at)
+                        return ""
+
+                    reg, _ = self._capture_region(build_tail_arm)
+                    arm_regs.append(reg)
+                    arm_meta.append((arm.op, f"{arm.value}:never"))
+                self.emit("match_region", "never", (subj,), regions=tuple(arm_regs),
+                          region_meta=tuple(arm_meta), void=True, at=e.at)
+                return "__tail_jump__"
             arm_regs = []
             arm_meta = []
             for arm in args[1:]:
@@ -868,7 +919,7 @@ def validate_vir_rewrite(before: VirFunction, after: VirFunction) -> tuple[bool,
 
 def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tuple[VirFunction, dict]:
     """Constant-fold, simplify algebraic identities (`x + 0`, `x * 1`), DCE, and translation-validate!"""
-    if any(bool(ins.regions) for ins in vir.instructions):
+    if vir.tail_recursive or any(bool(ins.regions) for ins in vir.instructions):
         return vir, {
             "accepted": False,
             "validation": "outside scalar translation-validation subset",

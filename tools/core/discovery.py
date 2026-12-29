@@ -24,6 +24,8 @@ def revision(node):
         del data["size"]
     if isinstance(node, Function) and not node.extra_sizes:
         del data["extra_sizes"]
+    if isinstance(node, Function) and node.measure is None:
+        del data["measure"]
     return digest(data)
 
 

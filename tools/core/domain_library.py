@@ -134,10 +134,13 @@ class Catalogue:
     def __init__(self, declarations, sources, decisions, *, timeout_ms=5000, pure=None, previous=None,
                  module_name="main", base_catalogue=None, draft=False, lemmas_ast=(), fn_owners=None,
                  extra_synthesized=()):
+        from core_ir import is_self_tail_recursive
+        from domain_proof import MAX_SAFE_STACK_DEPTH
         from planes import infer_function_plane
         from unified import admit, connect
         from unified_frontend import (
             UnifiedContext,
+            infer_simple_recursion_measures,
             register_adt_node,
             register_arena_node,
             register_lemma_node,
@@ -302,27 +305,28 @@ class Catalogue:
         for lem_node in lemmas_ast:
             register_lemma_node(lem_node, self.types, headers, self.functions, self.ctx, timeout_ms=timeout_ms)
 
-        active = set()
         callee_planes = {
             k: base_catalogue.records[k].get("plane", "host")
             for k in (base_catalogue.functions if base_catalogue is not None else ())
         }
+        self._rec_measures = dict(getattr(base_catalogue, "_rec_measures", {})) if base_catalogue is not None else {}
+        self._rec_sccs = dict(getattr(base_catalogue, "_rec_sccs", {})) if base_catalogue is not None else {}
 
-        def register(name):
-            if name in self.functions:
-                return
+        # 1. Typecheck every body against declared headers and extract the module call graph.
+        checked_entries = {}
+        local_calls = {}
+        for name in sorted(sources):
             node = bodies[name]
-            require(node, name not in active, f"recursive dependency on {name}", "CYCLE")
-            active.add(name)
             review = review_entry(name, decisions.get(name), component=True)
             before_types = set(self.types)
             checker = Checker(self.types, headers, ctx=self.ctx, caller_module=resolved_owners.get(name, module_name))
             array = isinstance(sources[name], ArraySource)
             if array:
-                fn, proof = array_leaf(sources[name], headers[name], timeout_ms)
+                fn, arr_proof = array_leaf(sources[name], headers[name], timeout_ms)
                 proof_fn = fn
                 proof_calls = set()
             else:
+                arr_proof = None
                 fn = checker.function(node)
                 proof_fn = checker.proof_function
                 proof_calls = checker.proof_calls
@@ -330,112 +334,304 @@ class Catalogue:
                 if ft_name not in self.records:
                     _record_type(self.types[ft_name], f"type {ft_name} = unset | empty | set(...)", is_shared=True)
             require(node, replace(fn, body=None) == headers[name], "contract mismatch", "FIXED")
-            for target in sorted(checker.calls):
-                register(target)
-            plane_info = infer_function_plane(node, types=self.types, callee_planes=callee_planes, enforce_annotations=True)
-            callee_planes[name] = plane_info["effective_plane"]
-            for root in (*fn.pre, *fn.post, fn.body):
-                for expr in walk(root):
-                    if (expr.op in {"var", "let", "mut", "ok", "when_ok", "when_some", "all", "any", "gen", "sum"}
-                            and expr.value in checker.calls):
-                        raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
-            if checker.calls.intersection({*dict(fn.params), fn.result, *fn.sizes}):
-                raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
-            validate(fn, self.types, {k: headers[k] for k in checker.calls})
-            if proof_fn is not fn:
-                all_h = {**headers, **self.ctx.lemmas}
-                validate(proof_fn, self.types, {k: all_h[k] for k in proof_calls})
+            checked_entries[name] = (node, review, checker, array, fn, arr_proof, proof_fn, proof_calls)
+            local_calls[name] = sorted(c for c in checker.calls if c in sources)
 
-            # Transitive @notrap / trap-risk check across callees!
-            anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
-            trapping_callees = [
-                c for c in sorted(checker.calls)
-                if self.ctx.trap_profiles.get(c, {}).get("may_trap", False)
-            ]
-            infallible_sig = "!" not in fn.kind and not fn.atomic
-            if not self.draft and ("notrap" in anns or "guaranteed" in anns or infallible_sig) and trapping_callees:
-                raise Diagnostic(
-                    "E-TRAP-RISK",
-                    fn.at,
-                    f"release build of {fn.name} cannot guarantee @notrap: calls potentially trapping helper(s) {trapping_callees}",
-                )
+        # 2. Tarjan SCC decomposition in bottom-up topological order (callees before callers).
+        scc_index = {}
+        scc_low = {}
+        scc_stack = []
+        on_stack = set()
+        next_idx = 0
+        sccs = []
 
-            links = {k: self.records[k]["revision"] for k in sorted(checker.calls)}
-            uses = {fn.kind, *(k for _, k in fn.params)}
-            for root in (*fn.pre, *fn.post, fn.body):
-                uses.update(e.kind for e in walk(root))
-            pins = {k: self.records[k]["revision"] for t in uses for part in type_name(t).split("!")
-                    if (k := (element(part) if part.startswith("[") else part).removeprefix("?")) in self.types
-                    and k in self.records}
-            key = digest([revision(fn), pins, links, array])
-            reused = False
-            unproved_reason = None
-            try:
-                if not array and previous and key in previous._evidence and proof_fn is fn and not self.draft:
-                    proof = json.loads(previous._evidence[key])
-                    Machine(self.types, self.functions).run(fn, proof["sample"])
-                    reused = True
-                elif not array:
-                    all_h = {**headers, **self.ctx.lemmas}
-                    all_impls = {**self.functions, **self.ctx.lemma_impls}
-                    proof = verify(proof_fn, self.types, {k: all_h[k] for k in proof_calls}, timeout_ms,
-                                   implementations=all_impls)
-                    if proof_fn is not fn:
-                        Machine(self.types, self.functions).run(fn, proof["sample"])
-            except Diagnostic as exc:
-                if self.draft and not array:
-                    unproved_reason = f"{exc.code}: {exc.message}"
-                    proof = dict(status="draft", guaranteed=False, checks=0)
-                else:
-                    if not exc.message.startswith(f"{name}:"):
-                        exc.message = f"{name}: {exc.message}"
-                    raise
-
-            may_trap = bool(trapping_callees) or (self.draft and (checker.explicit_checks > 0 or unproved_reason is not None))
-            notrap_proved = (not may_trap) and (unproved_reason is None)
-            if not self.draft and "notrap" in anns and not notrap_proved:
-                raise Diagnostic("E-NOTRAP", fn.at, f"could not prove @notrap for {fn.name}")
-
-            self.ctx.trap_profiles[name] = {
-                "name": name,
-                "mode": "draft" if self.draft else "release",
-                "explicit_checks": checker.explicit_checks,
-                "proved_checks_elided": checker.explicit_checks if (not self.draft and checker.explicit_checks > 0) else 0,
-                "may_trap": may_trap,
-                "notrap_proved": notrap_proved,
-                "guaranteed": notrap_proved and infallible_sig,
-                "trapping_callees": trapping_callees,
-                "draft_unproved_obligation": unproved_reason,
-            }
-            if may_trap:
-                proof = {**proof, "guaranteed": False}
-
-            evidence[key] = json.dumps(proof)
-            self.records[name] = dict(category="function", review=review, imports=links, types=pins,
-                                      proof_key=key, proof="reused" if reused else ("draft" if unproved_reason else "checked"),
-                                      revision=digest([revision(fn), pins, links]),
-                                      plane=plane_info["effective_plane"],
-                                      may_trap=may_trap,
-                                      **proof)
-            self.functions[name] = fn
-            active.remove(name)
+        def strongconnect(v):
+            nonlocal next_idx
+            scc_index[v] = scc_low[v] = next_idx
+            next_idx += 1
+            scc_stack.append(v)
+            on_stack.add(v)
+            for w in local_calls[v]:
+                if w not in scc_index:
+                    strongconnect(w)
+                    scc_low[v] = min(scc_low[v], scc_low[w])
+                elif w in on_stack:
+                    scc_low[v] = min(scc_low[v], scc_index[w])
+            if scc_low[v] == scc_index[v]:
+                comp = []
+                while True:
+                    w = scc_stack.pop()
+                    on_stack.remove(w)
+                    comp.append(w)
+                    if w == v:
+                        break
+                sccs.append(tuple(sorted(comp)))
 
         for name in sorted(sources):
-            register(name)
+            if name not in scc_index:
+                strongconnect(name)
+
+        # 3. Verify and register each SCC.
+        for scc_names in sccs:
+            scc_set = frozenset(scc_names)
+            is_rec = len(scc_names) > 1 or (scc_names[0] in checked_entries[scc_names[0]][2].calls)
+            if is_rec:
+                for name in scc_names:
+                    node, _, checker, array, fn, _, proof_fn, proof_calls = checked_entries[name]
+                    require(node, not array, "the array proof profile does not support recursion", "UNSUPPORTED")
+                    require(node, not fn.atomic, "an @atomic transaction entry point cannot be recursive", "ATOMIC")
+            scc_bundle_digest = (
+                digest({m: revision(checked_entries[m][4]) for m in scc_names}) if is_rec else ""
+            )
+
+            # Infer plane and validate One Core representation for all members of the SCC first.
+            scc_planes = {}
+            for name in scc_names:
+                node, _, checker, _, fn, _, proof_fn, proof_calls = checked_entries[name]
+                plane_info = infer_function_plane(
+                    node,
+                    types=self.types,
+                    callee_planes=callee_planes,
+                    recursive_fns=set(scc_set) if is_rec else None,
+                    enforce_annotations=True,
+                )
+                scc_planes[name] = plane_info
+                callee_planes[name] = plane_info["effective_plane"]
+                for root in (*fn.pre, *fn.post, fn.body):
+                    for expr in walk(root):
+                        if (expr.op in {"var", "let", "mut", "ok", "when_ok", "when_some", "all", "any", "gen", "sum"}
+                                and expr.value in checker.calls):
+                            raise Diagnostic("NAME", expr.at, f"binding shadows imported {expr.value}")
+                if checker.calls.intersection({*dict(fn.params), fn.result, *fn.sizes}):
+                    raise Diagnostic("NAME", node.at, "import shadows a parameter or result")
+                validate(fn, self.types, {k: headers[k] for k in checker.calls})
+                if proof_fn is not fn:
+                    all_h = {**headers, **self.ctx.lemmas}
+                    validate(proof_fn, self.types, {k: all_h[k] for k in proof_calls})
+
+            # Resolve recursion measures & tail-recursion profile for recursive SCCs.
+            scc_fn_map = {m: checked_entries[m][4] for m in scc_names}
+            scc_measures = {}
+            tail_only = False
+            if is_rec:
+                if len(scc_names) > 1:
+                    for m in scc_names:
+                        m_fn = scc_fn_map[m]
+                        if m_fn.measure is None:
+                            raise Diagnostic(
+                                "E-REC-MEASURE",
+                                m_fn.at,
+                                f"mutually recursive function {m} requires an explicit 'measure <expr>' clause",
+                            )
+                        scc_measures[m] = m_fn.measure
+                else:
+                    only_name = scc_names[0]
+                    only_fn = scc_fn_map[only_name]
+                    tail_only = is_self_tail_recursive(only_fn, scc_size=1)
+                    if only_fn.measure is not None:
+                        scc_measures[only_name] = only_fn.measure
+
+            # Verify each function in the SCC.
+            scc_proofs = {}
+            scc_unproved = {}
+            scc_reused = {}
+            scc_keys = {}
+            scc_links = {}
+            scc_pins = {}
+
+            for name in scc_names:
+                node, review, checker, array, fn, arr_proof, proof_fn, proof_calls = checked_entries[name]
+                anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
+                infallible_sig = "!" not in fn.kind and not fn.atomic
+                require_stack_bound = (not self.draft) and (
+                    "notrap" in anns or "guaranteed" in anns or infallible_sig
+                )
+                links = {
+                    k: (scc_bundle_digest if (is_rec and k in scc_set) else self.records[k]["revision"])
+                    for k in sorted(checker.calls)
+                }
+                uses = {fn.kind, *(k for _, k in fn.params)}
+                for root in (*fn.pre, *fn.post, fn.body):
+                    uses.update(e.kind for e in walk(root))
+                pins = {k: self.records[k]["revision"] for t in uses for part in type_name(t).split("!")
+                        if (k := (element(part) if part.startswith("[") else part).removeprefix("?")) in self.types
+                        and k in self.records}
+                key = digest([revision(fn), pins, links, array])
+                scc_keys[name] = key
+                scc_links[name] = links
+                scc_pins[name] = pins
+                reused = False
+                unproved_reason = None
+                proof = arr_proof
+                try:
+                    if not array and not is_rec and previous and key in previous._evidence and proof_fn is fn and not self.draft:
+                        proof = json.loads(previous._evidence[key])
+                        Machine(self.types, self.functions).run(fn, proof["sample"])
+                        reused = True
+                    elif not array:
+                        all_h = {**headers, **self.ctx.lemmas}
+                        all_impls = {**self.functions, **self.ctx.lemma_impls, **scc_fn_map}
+                        if is_rec:
+                            cands = (
+                                [scc_measures[name]]
+                                if name in scc_measures
+                                else infer_simple_recursion_measures(fn, self.types)
+                            )
+                            if not cands:
+                                raise Diagnostic(
+                                    "E-REC-MEASURE",
+                                    fn.at,
+                                    f"recursive function {fn.name} requires an explicit 'measure <expr>' clause",
+                                )
+                            last_rec_err = None
+                            proof = None
+                            chosen_m = None
+                            for m_cand in cands:
+                                trial_measures = {**scc_measures, name: m_cand}
+                                rec_info = {
+                                    "scc": scc_set,
+                                    "measures": trial_measures,
+                                    "tail_only": tail_only,
+                                    "max_stack_depth": MAX_SAFE_STACK_DEPTH,
+                                    "require_stack_bound": require_stack_bound,
+                                }
+                                try:
+                                    proof = verify(
+                                        proof_fn,
+                                        self.types,
+                                        {k: all_h[k] for k in proof_calls},
+                                        timeout_ms,
+                                        implementations=all_impls,
+                                        recursion_info=rec_info,
+                                    )
+                                    chosen_m = m_cand
+                                    break
+                                except Diagnostic as exc_cand:
+                                    last_rec_err = exc_cand
+                                    if name in scc_measures or exc_cand.code not in {"MEASURE", "DESCENT", "UNKNOWN", "E-STACK-BOUND"}:
+                                        raise
+                            if proof is None:
+                                assert last_rec_err is not None
+                                raise last_rec_err
+                            scc_measures[name] = chosen_m
+                            self._rec_measures[name] = chosen_m
+                            self._rec_sccs[name] = scc_set
+                        else:
+                            proof = verify(
+                                proof_fn,
+                                self.types,
+                                {k: all_h[k] for k in proof_calls},
+                                timeout_ms,
+                                implementations=all_impls,
+                            )
+                        if proof_fn is not fn:
+                            Machine(
+                                self.types,
+                                {**self.functions, **scc_fn_map},
+                                rec_measures=self._rec_measures,
+                                rec_sccs=self._rec_sccs,
+                            ).run(fn, proof["sample"])
+                except Diagnostic as exc:
+                    if self.draft and not array:
+                        unproved_reason = f"{exc.code}: {exc.message}"
+                        proof = dict(status="draft", guaranteed=False, checks=0)
+                    else:
+                        if not exc.message.startswith(f"{name}:"):
+                            exc.message = f"{name}: {exc.message}"
+                        raise
+
+                scc_proofs[name] = proof
+                scc_unproved[name] = unproved_reason
+                scc_reused[name] = reused
+
+            # Compute transitive @notrap / stack-trap profiles across the SCC (fixed point for mutual calls).
+            local_may_trap = {}
+            for name in scc_names:
+                _, _, checker, _, fn, _, _, _ = checked_entries[name]
+                proof = scc_proofs[name]
+                unproved_reason = scc_unproved[name]
+                ext_trapping = [
+                    c for c in sorted(checker.calls - scc_set)
+                    if self.ctx.trap_profiles.get(c, {}).get("may_trap", False)
+                ]
+                unbounded_rec_stack = is_rec and not tail_only and not proof.get("stack_bounded", True)
+                local_may_trap[name] = (
+                    bool(ext_trapping)
+                    or unbounded_rec_stack
+                    or (self.draft and (checker.explicit_checks > 0 or unproved_reason is not None))
+                )
+            scc_any_trap = any(local_may_trap.values()) if len(scc_names) > 1 else False
+
+            for name in scc_names:
+                node, review, checker, array, fn, _, _, _ = checked_entries[name]
+                proof = scc_proofs[name]
+                unproved_reason = scc_unproved[name]
+                reused = scc_reused[name]
+                plane_info = scc_planes[name]
+                anns = {p.tag for p in node.children if p.tag in {"notrap", "guaranteed"}}
+                infallible_sig = "!" not in fn.kind and not fn.atomic
+                trapping_callees = [
+                    c for c in sorted(checker.calls)
+                    if (local_may_trap[c] if c in scc_set else self.ctx.trap_profiles.get(c, {}).get("may_trap", False))
+                ]
+                if not self.draft and ("notrap" in anns or "guaranteed" in anns or infallible_sig) and trapping_callees:
+                    raise Diagnostic(
+                        "E-TRAP-RISK",
+                        fn.at,
+                        f"release build of {fn.name} cannot guarantee @notrap: calls potentially trapping helper(s) {trapping_callees}",
+                    )
+                may_trap = local_may_trap[name] or scc_any_trap or bool(trapping_callees)
+                notrap_proved = (not may_trap) and (unproved_reason is None)
+                if not self.draft and "notrap" in anns and not notrap_proved:
+                    raise Diagnostic("E-NOTRAP", fn.at, f"could not prove @notrap for {fn.name}")
+
+                self.ctx.trap_profiles[name] = {
+                    "name": name,
+                    "mode": "draft" if self.draft else "release",
+                    "explicit_checks": checker.explicit_checks,
+                    "proved_checks_elided": checker.explicit_checks if (not self.draft and checker.explicit_checks > 0) else 0,
+                    "may_trap": may_trap,
+                    "notrap_proved": notrap_proved,
+                    "guaranteed": notrap_proved and infallible_sig,
+                    "trapping_callees": trapping_callees,
+                    "draft_unproved_obligation": unproved_reason,
+                }
+                if may_trap:
+                    proof = {**proof, "guaranteed": False}
+
+                key = scc_keys[name]
+                links = scc_links[name]
+                pins = scc_pins[name]
+                evidence[key] = json.dumps(proof)
+                self.records[name] = dict(category="function", review=review, imports=links, types=pins,
+                                          proof_key=key, proof="reused" if reused else ("draft" if unproved_reason else "checked"),
+                                          revision=digest([revision(fn), pins, links]),
+                                          plane=plane_info["effective_plane"],
+                                          may_trap=may_trap,
+                                          **proof)
+                self.functions[name] = fn
         base_keys = set(base_catalogue.records) if base_catalogue is not None else set()
         extra = set(decisions) - {k for k, v in self.records.items()
                                   if k not in base_keys and v["review"]["decision"] != "core" and v.get("profile") != "pure"}
         if extra:
             raise Diagnostic("REVIEW", At(1, 1), f"stale review entries {sorted(extra)}")
-        # Type fields and calls point only to earlier verified entries. Surface
-        # the entire private dependency chain even for a proposed candidate.
-        for record in self.records.values():
+        # Surface the entire private dependency chain (including across recursive SCCs).
+        for rec_name, record in self.records.items():
             private = set()
-            for dep in (*record["imports"], *record.get("types", {})):
+            seen_deps = {rec_name}
+            work = list((*record["imports"], *record.get("types", {})))
+            while work:
+                dep = work.pop()
+                if dep in seen_deps or dep not in self.records:
+                    continue
+                seen_deps.add(dep)
                 parent = self.records[dep]
-                private.update(parent["private_dependencies"])
                 if parent["review"]["decision"] == "private":
                     private.add(dep)
+                if "private_dependencies" in parent:
+                    private.update(parent["private_dependencies"])
+                else:
+                    work.extend((*parent["imports"], *parent.get("types", {})))
             record["private_dependencies"] = sorted(private)
             if private and record["review"]["decision"] == "candidate":
                 record["review_warning"] = "Keep this local. Review the private dependencies before proposing reuse."
@@ -649,8 +845,14 @@ class Catalogue:
         return cls(declarations, sources, reviews, timeout_ms=timeout_ms, pure=pure, previous=previous,
                    module_name=path.stem, draft=draft, fn_owners=owners)
 
-    def run(self, name, inputs):
-        machine = Machine(self.types, self.functions)
+    def run(self, name, inputs, *, fuel=100000):
+        machine = Machine(
+            self.types,
+            self.functions,
+            fuel=fuel,
+            rec_measures=getattr(self, "_rec_measures", None),
+            rec_sccs=getattr(self, "_rec_sccs", None),
+        )
         fn = self.functions[name]
         if target := self.records[name]["replacement"]:
             raise Diagnostic("DEPRECATED", fn.at, f"{name} is deprecated. Use {target}.")

@@ -388,7 +388,7 @@ class _Emitter:
         end_sig = result.at.line if result else (params[-1].at.line if params else node.at.line)
         self.add(indent, f"lemma {node.value}{size_s}({params_s}){ret_s}", node.at.line, end_sig)
         for p in parts:
-            if p.tag in ("pre", "post"):
+            if p.tag in ("pre", "measure", "post"):
                 self.add(indent + 1, f"{p.tag} {_format_expr(p.children[0], single_line=True)}",
                          p.at.line, _max_line(p, self.closing))
         self.emit_block(block, indent, standalone_open=True)
@@ -422,7 +422,7 @@ class _Emitter:
             elif p.tag == "changes":
                 targets = ", ".join(_format_expr(t, single_line=True) for t in p.children)
                 self.add(indent + 1, f"changes {targets}", p.at.line, _max_line(p, self.closing))
-            elif p.tag in ("pre", "post", "example"):
+            elif p.tag in ("pre", "measure", "post", "example"):
                 self.add(indent + 1, f"{p.tag} {_format_expr(p.children[0], single_line=True)}",
                          p.at.line, _max_line(p, self.closing))
         if block is not None:

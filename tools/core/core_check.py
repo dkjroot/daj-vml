@@ -1,5 +1,6 @@
 """Reconstruct types and scopes from One Core alone, after both front ends."""
 
+from dataclasses import replace
 import re
 
 from core_ir import LANE_OPS, RANGES, Expr, Function, array_dim, element, type_name, variants, walk
@@ -40,7 +41,7 @@ class Check:
 
     def function(self):
         fn = self.fn
-        need(fn, type(fn) is Function and fn.name not in self.imports)
+        need(fn, type(fn) is Function and (fn.name not in self.imports or self.imports[fn.name] == replace(fn, body=None)))
         env = dict.fromkeys([fn.name, *self.imports])
         for sz in fn.sizes:
             env = extend(fn, env, sz, "u32")
@@ -68,6 +69,8 @@ class Check:
         env = extend(fn, env, fn.result, None)
         for clause in fn.pre:
             self.expr(clause, env, True, "bool")
+        if fn.measure is not None:
+            need(fn.measure, self.expr(fn.measure, env, True) in {*RANGES, "Z"})
         for cell in fn.changes:
             need(cell, cell.op == "cell" and fn.loan and not fn.loan[1].startswith("&read "))
             self.expr(cell, env, True)

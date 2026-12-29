@@ -72,6 +72,9 @@ def uses_contains(fn):
     return any(node.op == "contains" for root in roots for node in walk(root))
 
 
+MAX_SAFE_STACK_DEPTH = 512
+
+
 class Proof:
     def __init__(self, types, timeout_ms, *, rlimit=0):
         self.types = types
@@ -90,6 +93,13 @@ class Proof:
         self.membership = False
         self.returns = []
         self.dims = {}
+        self.rec_scc = frozenset()
+        self.rec_measures = {}
+        self.rec_entry_m = None
+        self.rec_tail_only = False
+        self.rec_max_stack = MAX_SAFE_STACK_DEPTH
+        self.rec_require_stack_bound = False
+        self.stack_bounded = True
 
     def _dim_z3(self, dim_name=""):
         if dim_name and dim_name in self.dims:
@@ -332,6 +342,25 @@ class Proof:
             if model is None:
                 raise Inconclusive("no small replayable input")
         self.sample = self.decode(model, self.inputs)
+        if fn.name in self.rec_scc and fn.name in self.rec_measures:
+            m_expr = self.rec_measures[fn.name]
+            self.rec_entry_m = self.expr(m_expr, env, True, True)
+            self.prove(m_expr, True, self.rec_entry_m >= 0, "MEASURE", "recursive measure must be nonnegative")
+            if not self.rec_tail_only:
+                self.checks += 1
+                bad_depth = z3.simplify(z3.And(self.path, self.rec_entry_m > self.rec_max_stack))
+                if not z3.is_false(bad_depth):
+                    depth_model = self.budget.query(bad_depth)
+                    if depth_model is not None:
+                        self.stack_bounded = False
+                        if self.rec_require_stack_bound:
+                            issue = Diagnostic(
+                                "E-STACK-BOUND",
+                                fn.at,
+                                f"non-tail recursion in {fn.name} may exceed safe stack bound ({self.rec_max_stack} frames); bound depth or use tail recursion",
+                            )
+                            issue.witness = self.decode(depth_model, self.inputs)
+                            raise issue
         # Even a proposed answer the implementation never chooses must
         # have a defined judgement.
         proposed, domain = self.fresh(fn.kind)
@@ -396,6 +425,12 @@ class Proof:
         try:
             pre = self.clauses(fn.pre, env, guard, assuming=False)
             self.prove(site, guard, pre, "CALL_PRE", f"establish the preconditions of {fn.name}")
+            if fn.name in self.rec_scc and fn.name in self.rec_measures and self.rec_entry_m is not None:
+                callee_m = self.expr(self.rec_measures[fn.name], env, guard, True)
+                self.prove(site, guard, callee_m >= 0, "MEASURE",
+                           f"recursive measure for {fn.name} must be nonnegative")
+                self.prove(site, guard, callee_m < self.rec_entry_m, "DESCENT",
+                           f"recursive call to {fn.name} must decrease measure")
             targets = self.targets(fn, env, guard)
             for i, field in targets:
                 self.prove(site, guard, self.allows(self.frame, i, field), "FRAME",
@@ -787,10 +822,20 @@ class Proof:
         return answer
 
 
-def verify(fn, types, functions, timeout_ms=5000, *, implementations):
+def verify(fn, types, functions, timeout_ms=5000, *, implementations, recursion_info=None):
     proof = Proof(types, timeout_ms)
     proof.imports = functions
-    runtime = Machine(types, implementations)
+    rec_measures = {}
+    rec_sccs = {}
+    if recursion_info is not None:
+        proof.rec_scc = frozenset(recursion_info["scc"])
+        proof.rec_measures = dict(recursion_info["measures"])
+        proof.rec_tail_only = bool(recursion_info.get("tail_only", False))
+        proof.rec_max_stack = int(recursion_info.get("max_stack_depth", MAX_SAFE_STACK_DEPTH))
+        proof.rec_require_stack_bound = bool(recursion_info.get("require_stack_bound", False))
+        rec_measures = proof.rec_measures
+        rec_sccs = {k: proof.rec_scc for k in proof.rec_scc}
+    runtime = Machine(types, implementations, rec_measures=rec_measures, rec_sccs=rec_sccs)
     try:
         proof.start(fn)
         answer = proof.block(fn.body, proof.scope(fn, proof.inputs), z3.BoolVal(True))
@@ -802,6 +847,8 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
                 total = ret_val if total is None else choose(ret_guard, ret_val, total)
             proof.repeat(total)
     except Diagnostic as issue:
+        if issue.code == "E-STACK-BOUND":
+            raise
         if hasattr(issue, "witness"):
             # Models involving arbitrary imported results need not correspond
             # to any execution of the selected implementations.
@@ -831,6 +878,12 @@ def verify(fn, types, functions, timeout_ms=5000, *, implementations):
         raise Inconclusive(f"proof sample failed replay ({exc.code})") from exc
     report = dict(status="verified", guaranteed="!" not in fn.kind and not fn.atomic,
                   checks=proof.checks, sample=proof.sample)
+    if recursion_info is not None:
+        report.update(
+            recursive=True,
+            tail_recursive=proof.rec_tail_only,
+            stack_bounded=proof.stack_bounded,
+        )
     if not fn.loan:
         # A loan-free body cannot introduce a loan in a helper call. No waits,
         # mutable globals or effects exist elsewhere in this expression subset.

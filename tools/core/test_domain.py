@@ -196,7 +196,8 @@ class Domains(unittest.TestCase):
     def test_frozen_declarations_and_acyclic_dependencies(self):
         spec, body = self.shop.raw["quote"]
         self.rejects("FIXED", Catalogue.load, MANIFEST, override=("quote", body.replace("==", "!=", 1)))
-        self.rejects("CYCLE", build, "", ("fn f() -> r: u32\n post true", "f()"))
+        self.rejects("E-REC-MEASURE", build, "", ("fn f() -> r: u32\n post true", "f()"))
+        self.rejects("DESCENT", build, "", ("fn f(n: u32) -> r: u32\n measure n\n post true", "f(n)"))
         self.rejects("LINK", build, "", ("fn f() -> r: u32\n post true", "other()"))
         self.rejects("NAME", build, "", ("fn a() -> r: u32\n post true", "0"),
                      ("fn b(a: u32) -> r: u32\n post true", "a()"))

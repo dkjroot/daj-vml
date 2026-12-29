@@ -172,6 +172,7 @@ class Checker:
         env = {fn.value: None}
         params, pre, post = [], [], []
         changes = ()
+        measure_expr = None
         result = body = None
         properties = {
             "atomic", "idempotent", "guaranteed", "concurrent", "nonblocking",
@@ -270,6 +271,10 @@ class Checker:
                     self.in_post = False
             elif p.tag == "pre":
                 pre.append(self.expr(p.children[0], env, "bool", logic=True))
+            elif p.tag == "measure":
+                require(p, measure_expr is None, "at most one measure clause is allowed", "MEASURE")
+                measure_expr = self.expr(p.children[0], env, logic=True)
+                require(p, measure_expr.kind in RANGES, "expected an integer measure", "MEASURE")
             elif p.tag == "changes":
                 cells = []
                 for c in p.children:
@@ -309,7 +314,7 @@ class Checker:
         require(fn, not self.loan or not {"concurrent", "nonblocking"}.intersection(annotations),
                 "task properties currently require pure value parameters throughout", "ISOLATION")
         runtime_fn = Function(fn.value, tuple(params), result, self.output, tuple(pre), tuple(post), fn.at,
-                              body, changes, atomic, key, self.size, tuple(self.sizes[1:]))
+                              body, changes, atomic, key, self.size, tuple(self.sizes[1:]), measure_expr)
         if not self.ghost_mode and body is not None and has_ghost_items:
             p_chk = Checker(self.types, {**self.functions, **self.ctx.lemmas},
                             ctx=self.ctx, caller_module=self.caller_module, ghost_mode=True)

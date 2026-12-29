@@ -63,10 +63,12 @@ def infer_function_plane(
     *,
     types: dict[str, Domain] | None = None,
     callee_planes: dict[str, str] | None = None,
+    recursive_fns: set[str] | None = None,
     enforce_annotations: bool = True,
 ) -> dict:
     """Infer 'shared', 'host', or 'device' plane for an AST fn/kernel node and check @plane annotations."""
     callee_planes = callee_planes or {}
+    recursive_fns = recursive_fns or set()
     parts = [c for c in fn_node.children if c.tag != "block"]
     body = fn_node.children[-1] if (fn_node.children and fn_node.children[-1].tag == "block") else None
 
@@ -80,6 +82,8 @@ def infer_function_plane(
 
     if fn_node.tag == "kernel":
         device_reasons.append("kernel declaration targets GPU dispatch domain (each i in 0..n)")
+    if fn_node.value in recursive_fns:
+        host_reasons.append("recursion is host-only (WGSL forbids recursive device functions)")
 
     for p in parts:
         if p.tag in {"atomic", "idempotent"} and p.value:
@@ -115,7 +119,9 @@ def infer_function_plane(
                     host_reasons.append(f"local '{sub.value}': {reason}")
             elif sub.tag == "call":
                 cname = sub.value
-                if cname in DEVICE_ONLY_CALLS:
+                if cname == fn_node.value:
+                    host_reasons.append("recursion is host-only (WGSL forbids recursive device functions)")
+                elif cname in DEVICE_ONLY_CALLS:
                     device_reasons.append(f"calls device-only primitive '{cname}'")
                 elif cname in HOST_ONLY_CALLS or cname in {"ok", "err", "some"}:
                     host_reasons.append(f"uses host-only operation '{cname}'")

@@ -108,6 +108,8 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
             lines.append(f"  each {p.value} in {lo}..{hi}")
         elif p.tag == "pre":
             lines.append(f"  pre {_format_expr(p.children[0], single_line=True)}")
+        elif p.tag == "measure":
+            lines.append(f"  measure {_format_expr(p.children[0], single_line=True)}")
         elif p.tag == "changes":
             targets = ", ".join(_format_expr(t, single_line=True) for t in p.children)
             lines.append(f"  changes {targets}")

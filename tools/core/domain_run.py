@@ -2,10 +2,14 @@
 
 from collections import Counter
 from operator import eq, ge, gt, le, lt, ne
+import sys
 
-from core_ir import RANGES, array_dim, element, type_name, variants
+from core_ir import RANGES, array_dim, element, is_self_tail_recursive, type_name, variants
 from domain_core import require
 from tree import Diagnostic
+
+if sys.getrecursionlimit() < 12000:
+    sys.setrecursionlimit(12000)
 
 
 class Propagate(Exception):
@@ -16,16 +20,24 @@ class Returned(Exception):
     pass
 
 
+class _TailSelfCall(Exception):
+    pass
+
+
 COMPARE = {"==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
 
 
 class Machine:
-    def __init__(self, types, functions, fuel=100000):
+    def __init__(self, types, functions, fuel=100000, *, rec_measures=None, rec_sccs=None):
         self.types, self.functions = types, functions
         self.fuel = fuel
         self.state = self.entry = self.frame = self.model = None
         self.lengths = {}
         self.length = 0
+        self.rec_measures = dict(rec_measures or {})
+        self.rec_sccs = dict(rec_sccs or {})
+        self._call_stack = []
+        self._tail_target = None
 
     def valid(self, domain, raw):
         return self.eval(domain.rule, {"it": raw} if domain.base else raw, logic=True)
@@ -125,22 +137,81 @@ class Machine:
             require(term, self.eval(term, {**inputs, fn.result: answer}, True),
                     f"result violates {fn.name}'s specification", "POSTCONDITION")
 
+    def _eval_fn_measure(self, fn, inputs):
+        m_expr = self.rec_measures.get(fn.name, fn.measure)
+        if m_expr is None:
+            return None, None
+        env = {**inputs, **self.lengths} if fn.sizes else inputs
+        val = self.eval(m_expr, env, True)
+        require(m_expr, val >= 0, "expected nonnegative recursive measure", "MEASURE")
+        return m_expr, val
+
     def run(self, fn, inputs):
         parent = self.model, self.entry, self.frame, self.lengths, self.length
+        prev_tail_target = self._tail_target
         self.enter(fn, inputs)
         if parent[2] is not None and not self.frame <= parent[2]:
             index, field = sorted(self.frame - parent[2])[0]
             (table, _), = self.model.fields
             raise Diagnostic("FRAME", fn.at, f"The caller's changes clause excludes {table}[{index}].{field}")
+
+        m_expr, m_val = self._eval_fn_measure(fn, inputs)
+        if m_val is not None and self._call_stack:
+            caller_name, caller_m = self._call_stack[-1]
+            same_scc = (caller_name == fn.name) or (
+                fn.name in self.rec_sccs and caller_name in self.rec_sccs[fn.name]
+            )
+            if same_scc and caller_m is not None:
+                require(m_expr, m_val < caller_m, f"recursive call to {fn.name} must decrease measure", "DESCENT")
+
+        scc_for_fn = self.rec_sccs.get(fn.name)
+        use_tco = is_self_tail_recursive(fn, scc_size=len(scc_for_fn) if scc_for_fn else 1)
+        tail_history = []
+        cur_inputs = inputs
+        cur_m = m_val
+        self._call_stack.append((fn.name, cur_m))
         try:
-            result = self.eval(fn.body, {**inputs, **self.lengths} if fn.sizes else inputs)
-        except Propagate as error:
-            result = {"err": error.args[0]}
-        except Returned as done:
-            result = done.args[0]
+            while True:
+                self._tail_target = fn.name if use_tco else None
+                try:
+                    result = self.eval(
+                        fn.body,
+                        {**cur_inputs, **self.lengths} if fn.sizes else cur_inputs,
+                        in_tail=use_tco,
+                    )
+                    break
+                except _TailSelfCall as bounce:
+                    next_inputs, call_at = bounce.args
+                    tail_history.append((cur_inputs, self.lengths, self.length))
+                    try:
+                        self.enter(fn, next_inputs)
+                    except Diagnostic as fault:
+                        if fault.code == "PRECONDITION":
+                            raise Diagnostic("CALL_PRE", call_at, fault.message) from fault
+                        raise
+                    next_m_expr, next_m = self._eval_fn_measure(fn, next_inputs)
+                    if next_m is not None and cur_m is not None:
+                        require(next_m_expr, next_m < cur_m,
+                                f"recursive call to {fn.name} must decrease measure", "DESCENT")
+                    cur_inputs = next_inputs
+                    cur_m = next_m
+                    self._call_stack[-1] = (fn.name, cur_m)
+                except Propagate as error:
+                    result = {"err": error.args[0]}
+                    break
+                except Returned as done:
+                    result = done.args[0]
+                    break
+        finally:
+            self._call_stack.pop()
+            self._tail_target = prev_tail_target
+
         if fn.atomic and "!" in fn.kind and "err" in result:
             self.state = self.entry
-        self.finish(fn, inputs, result)
+        self.finish(fn, cur_inputs, result)
+        for prev_inp, prev_lens, prev_len in reversed(tail_history):
+            self.lengths, self.length = prev_lens, prev_len
+            self.finish(fn, prev_inp, result)
         self.model, self.entry, self.frame, self.lengths, self.length = parent
         return result
 
@@ -158,12 +229,13 @@ class Machine:
             previous = current
             self.steps(body.args, env)
 
-    def steps(self, steps, env):
+    def steps(self, steps, env, *, in_tail=False):
         local = env.copy()
         result = None
-        for step in steps:
+        for idx, step in enumerate(steps):
+            is_last = idx == len(steps) - 1
             if step.op == "return":
-                raise Returned(self.eval(step.args[0], local))
+                raise Returned(self.eval(step.args[0], local, in_tail=(self._tail_target is not None)))
             if step.op == "write":
                 self.write(step.args[0], self.eval(step.args[1], local), local)
             elif step.op == "while":
@@ -181,12 +253,12 @@ class Machine:
                 self.steps(step.args[0].args, local)
                 require(step, self.eval(step.args[1], local, True), "asserted claim failed", step.value)
             else:
-                result = self.eval(step, local)
+                result = self.eval(step, local, in_tail=(in_tail and is_last))
         for key in env:
             env[key] = local[key]
         return result
 
-    def eval(self, e, env, logic=False):
+    def eval(self, e, env, logic=False, *, in_tail=False):
         self.fuel -= 1
         require(e, self.fuel >= 0, "execution budget exhausted", "FUEL")
         op, value, args = e.op, e.value, e.args
@@ -224,6 +296,8 @@ class Machine:
         if op == "call":
             target = self.functions[value]
             inputs = {k: read(arg) for (k, _), arg in zip(target.params, args, strict=True)}
+            if in_tail and self._tail_target == value:
+                raise _TailSelfCall(inputs, e.at)
             try:
                 return self.run(target, inputs)
             except Diagnostic as fault:
@@ -231,7 +305,7 @@ class Machine:
                     raise Diagnostic("CALL_PRE", e.at, fault.message) from fault
                 raise
         if op == "block":
-            return self.steps(args, env)
+            return self.steps(args, env, in_tail=in_tail)
         if op == "construct":
             domain = self.types[value]
             if domain.base:
@@ -292,7 +366,7 @@ class Machine:
         if op == "get":
             return a[value]
         if op == "if":
-            return read(args[1] if a else args[2])
+            return self.eval(args[1] if a else args[2], env, logic, in_tail=in_tail)
         if op == "ok":
             return {"ok": a}
         if op == "try":
@@ -306,12 +380,12 @@ class Machine:
             for arm in args[1:]:
                 if arm.op == "ok" and "ok" in a:
                     scope = {**env, arm.value: a["ok"]}
-                    answer = self.eval(arm.args[0], scope, logic)
+                    answer = self.eval(arm.args[0], scope, logic, in_tail=in_tail)
                     for key in env:
                         env[key] = scope[key]
                     return answer
                 if arm.op == "err" and a.get("err") == arm.value:
-                    return read(arm.args[0])
+                    return self.eval(arm.args[0], env, logic, in_tail=in_tail)
             raise Diagnostic("CORE", e.at, "incomplete match")
         if op == "is_err":
             return a.get("err") == value

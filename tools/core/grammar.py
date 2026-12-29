@@ -28,13 +28,13 @@ field-decl      ::= ident ws ":" ws base-type
 
 cap-decl        ::= "cap" ws1 type-id ws1 "model" ws1 ident ws ":" ws "[" number "]" type-id
 provider-decl   ::= "@transactional" ws1 "spec" ws1 type-id
-lemma-decl      ::= "lemma" ws1 ident size-param? "(" ws param-list? ws ")" (ws "->" ws ident ws ":" ws base-type)? (nl indent ("pre" | "post") ws1 single-expr)+ nl block
+lemma-decl      ::= "lemma" ws1 ident size-param? "(" ws param-list? ws ")" (ws "->" ws ident ws ":" ws base-type)? (nl indent ("pre" | "measure" | "post") ws1 single-expr)+ nl block
 
 fn-decl         ::= (annotation nl)* "fn" ws1 ident size-param? "(" ws param-list? ws ")" ws "->" ws ident ws ":" ws result-type clauses (nl block)?
 kernel-decl     ::= "kernel" ws1 ident "[" ident "]" "(" ws param-list ws ")" ws "->" ws ident ws ":" ws base-type nl indent "each" ws1 ident ws1 "in" ws1 single-expr ".." single-expr clauses (nl block)?
 
 annotation      ::= "@guaranteed" | ("@atomic" ("(" ident ")")?) | ("@idempotent" ("(" ident ")")?) | "@concurrent" | "@nonblocking" | "@shared" | "@host" | "@device" | "@notrap" | "@ghost"
-size-param      ::= "[" ident "]"
+size-param      ::= "[" ident (ws "," ws ident)* "]"
 param-list      ::= param-decl (ws "," ws param-decl)*
 param-decl      ::= ident ws ":" ws param-type
 param-type      ::= ("&read" ws1 type-id) | ("&" type-id) | base-type
@@ -46,8 +46,9 @@ field-type      ::= "Field[" base-type "]"
 guarded-type    ::= ("Secret[" base-type "]") | ("Guarded[" base-type ws "," ws type-id "]") | ("Decision[" type-id "]") | ("DurableDecision[" type-id "]")
 prim-type       ::= "bool" | "u8" | "u32" | "i32" | "u64" | "f32"
 
-clauses         ::= (nl indent pre-clause)* (nl indent changes-clause)? (nl indent post-clause)* (nl indent example-clause)*
+clauses         ::= (nl indent pre-clause)* (nl indent measure-clause)? (nl indent changes-clause)? (nl indent post-clause)* (nl indent example-clause)*
 pre-clause      ::= "pre" ws1 single-expr
+measure-clause  ::= "measure" ws1 single-expr
 changes-clause  ::= "changes" ws1 single-expr (ws "," ws single-expr)*
 post-clause     ::= "post" ws1 single-expr
 example-clause  ::= "example" ws1 single-expr

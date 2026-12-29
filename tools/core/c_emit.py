@@ -342,6 +342,13 @@ class C99Emitter:
             for reg in ins.regions:
                 self._scan_validators(reg)
 
+    def _fn_c_signature(self, fn: Function) -> str:
+        c_ret = self.c_type(fn.kind)
+        params_c = ["daj_ctx_t *ctx"] + [f"{self.c_type(t)} p_{k}" for k, t in fn.params] + [
+            f"uint64_t p_{sz}" for sz in fn.sizes
+        ]
+        return f"{c_ret} daj_{fn.name}({', '.join(params_c)})"
+
     def emit_function(self, fn: Function) -> str:
         order: list[Function] = []
         seen: set[str] = set()
@@ -365,10 +372,13 @@ class C99Emitter:
             self._scan_validators(vir_f.instructions)
 
         type_defs = self._emit_type_defs(order)
+        prototypes = "\n".join(f"{self._fn_c_signature(f)};" for f in order)
         fn_chunks = [self._emit_one_vir_function(f) for f in order]
         parts = [C_PREAMBLE]
         if type_defs:
             parts.append(type_defs)
+        if prototypes:
+            parts.append(prototypes)
         parts.extend(fn_chunks)
         return "\n\n".join(p.rstrip() for p in parts) + "\n"
 
@@ -386,14 +396,8 @@ class C99Emitter:
         self.ssa_c = {}
         self.slots_c = {}
         self.dim_c = {sz: f"p_{sz}" for sz in fn.sizes}
-        c_ret = self.c_type(fn.kind)
         z_ret = self.zero_literal(fn.kind)
-        params_c = ["daj_ctx_t *ctx"] + [f"{self.c_type(t)} p_{k}" for k, t in fn.params] + [
-            f"uint64_t p_{sz}" for sz in fn.sizes
-        ]
-        self.lines.append(f"{c_ret} daj_{fn.name}({', '.join(params_c)}) {{")
-        self.lines.append("  ctx->err_tag = 0;")
-        self.lines.append(f"  if (!daj_charge(ctx, 1ULL)) return {z_ret};")
+        self.lines.append(f"{self._fn_c_signature(fn)} {{")
         for p_name, p_kind in fn.params:
             if p_kind.startswith("["):
                 d_name = array_dim(p_kind)
@@ -410,11 +414,22 @@ class C99Emitter:
                 self.lines.append(f"  const {cap_c} *daj_active_cap = p_{loan_name};")
             else:
                 self.lines.append(f"  {cap_c} *daj_active_cap = p_{loan_name};")
-        tail_v = self._emit_vir_seq(vir_fn.instructions, indent=1, ret_kind=fn.kind)
-        if tail_v is not None:
-            self._emit_return_lines("  ", tail_v)
-        elif not self.lines or not self.lines[-1].strip().startswith("return "):
-            self.lines.append(f"  return {z_ret};")
+        if vir_fn.tail_recursive:
+            self.lines.append("  while (1) {")
+            self.lines.append("    ctx->err_tag = 0;")
+            self.lines.append(f"    if (!daj_charge(ctx, 1ULL)) return {z_ret};")
+            tail_v = self._emit_vir_seq(vir_fn.instructions, indent=2, ret_kind=fn.kind)
+            if tail_v is not None:
+                self._emit_return_lines("    ", tail_v)
+            self.lines.append("  }")
+        else:
+            self.lines.append("  ctx->err_tag = 0;")
+            self.lines.append(f"  if (!daj_charge(ctx, 1ULL)) return {z_ret};")
+            tail_v = self._emit_vir_seq(vir_fn.instructions, indent=1, ret_kind=fn.kind)
+            if tail_v is not None:
+                self._emit_return_lines("  ", tail_v)
+            elif not self.lines or not self.lines[-1].strip().startswith("return "):
+                self.lines.append(f"  return {z_ret};")
         self.lines.append("}")
         return "\n".join(self.lines)
 
@@ -805,6 +820,20 @@ class C99Emitter:
                 self.lines.append(f"{pad}}}")
             elif op == "yield_val":
                 yielded = self.ssa_c[ins.args[0]]
+            elif op == "tail_self_call":
+                assert self.cur_fn is not None
+                param_specs = [(f"p_{k}", self.c_type(t)) for k, t in self.cur_fn.params] + [
+                    (f"p_{sz}", "uint64_t") for sz in self.cur_fn.sizes
+                ]
+                tco_vars = []
+                for (_, p_ct), arg_ssa in zip(param_specs, ins.args, strict=True):
+                    tv = self.fresh("tco")
+                    self.lines.append(f"{pad}{p_ct} {tv} = {self.ssa_c[arg_ssa]};")
+                    tco_vars.append(tv)
+                for (p_name_c, _), tv in zip(param_specs, tco_vars, strict=True):
+                    self.lines.append(f"{pad}{p_name_c} = {tv};")
+                self.lines.append(f"{pad}continue;")
+                return None
             elif op == "return":
                 self._emit_return_lines(pad, self.ssa_c[ins.args[0]])
                 return None
@@ -847,7 +876,7 @@ def audit_c99_source(c_code: str) -> dict:
 
 
 def qualify_c_backend(source: str, cases: list[dict], *, fn_name: str | None = None,
-                      catalogue: Catalogue | None = None) -> dict:
+                      catalogue: Catalogue | None = None, fuel: int = 5_000_000) -> dict:
     """Verify DAJ function/module, lower via VIR to ISO C99, audit UB freedom, and differentially compare Core, Wasmtime, and C99!"""
     if catalogue is not None:
         cat = catalogue
@@ -885,7 +914,13 @@ def qualify_c_backend(source: str, cases: list[dict], *, fn_name: str | None = N
     elif fn.atomic or fn.loan[1].startswith("&read "):
         wasm_img = Image(cat, fn.name, grant=type_name(fn.loan[1]))
 
-    machine = Machine(tmap, fn_map)
+    machine = Machine(
+        tmap,
+        fn_map,
+        fuel=fuel,
+        rec_measures=getattr(cat, "_rec_measures", None),
+        rec_sccs=getattr(cat, "_rec_sccs", None),
+    )
     emitter = C99Emitter(tmap, fn_map, verified=not getattr(catalogue, "draft", False))
     c_source = emitter.emit_function(fn)
     audit = audit_c99_source(c_source)
@@ -918,7 +953,7 @@ def qualify_c_backend(source: str, cases: list[dict], *, fn_name: str | None = N
                     args_c.append(f"{int(v)}LL")
                 else:
                     args_c.append(f"{int(v)}ULL")
-            call_lines.append("  { uint8_t arena[1024]; daj_ctx_t ctx = {2000000ULL, 0, 0, arena, (uint32_t)sizeof(arena), 0U};")
+            call_lines.append(f"  {{ uint8_t arena[1024]; daj_ctx_t ctx = {{{fuel}ULL, 0, 0, arena, (uint32_t)sizeof(arena), 0U}};")
             call_lines.append(f"    {emitter.c_type(fn.kind)} r = daj_{fn.name}({', '.join(args_c)});")
             call_lines.append(f'    printf("{fmt_spec}:%d\\n", {cast_out}r, (int)ctx.trap); }}')
         call_lines.append("  return 0;\n}")

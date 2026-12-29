@@ -256,9 +256,12 @@ class Parser:
         parts.extend(self.comma_list(")", lambda: self.named_type("param")))
         if self.accept("->"):
             parts.append(self.named_type("result"))
-        for clause in ("pre", "post"):
-            while self.text == clause:
-                parts.append(self.clause())
+        while self.text == "pre":
+            parts.append(self.clause())
+        if self.text == "measure":
+            parts.append(self.clause())
+        while self.text == "post":
+            parts.append(self.clause())
         if not any(p.tag == "post" for p in parts):
             self.error("lemma requires at least one post clause")
         parts.append(self.block())
@@ -674,6 +677,8 @@ class Parser:
             self.need("..")
             parts.append(Node("each", start, index, (lower, self.expr())))
         for clause in ("pre", "post", "example"):
+            if self.domain and clause == "post" and self.text == "measure":
+                parts.append(self.clause())
             if self.domain and clause == "post" and self.text == "changes":
                 self.newline()
                 start = self.take()

@@ -239,9 +239,19 @@ class Emitter:
         self.vir_functions[fn.name] = vir_fn
         self.vir_perceus[fn.name] = vir_fn.perceus_stats
 
+        self._tco_loop = ""
+        self._tco_temps = ()
+        if vir_fn.tail_recursive:
+            self._tco_loop = f"$tco_{self.label()}"
+            self._tco_temps = tuple(self.temp() for _ in range(len(self.params)))
+
         body = self.emit_vir_seq(vir_fn.instructions, env, top_level=True)
-        if fn.body.kind == "never":
+        if vir_fn.tail_recursive:
+            body = f"(loop {self._tco_loop}\n{body}\nunreachable)\nunreachable"
+        elif fn.body.kind == "never":
             body = f"{body}\nunreachable"
+        self._tco_loop = ""
+        self._tco_temps = ()
         temps = " ".join(f"(local $t{i} i64)" for i in range(self.count))
         export = '(export "run")' if root else ""
         return f"(func $f{self.names.index(fn.name)} {export} {params} (result i64) {temps}\n" + "\n".join([*prolog, body]) + ")"
@@ -618,8 +628,14 @@ class Emitter:
                 )
             elif op == "yield_val":
                 code.append(self.get_ssa(ins.args[0]))
+            elif op == "tail_self_call":
+                for arg_ssa, tmp_slot in zip(ins.args, self._tco_temps, strict=True):
+                    code.append(f"{self.get_ssa(arg_ssa)} local.set {tmp_slot}")
+                for idx_p, tmp_slot in enumerate(self._tco_temps):
+                    code.append(f"local.get {tmp_slot} local.set $p{idx_p}")
+                code.append(f"i32.const 0 global.set $error i64.const 1 call $charge br {self._tco_loop}")
             elif op == "return":
-                if top_level and ins is instrs[-1]:
+                if top_level and ins is instrs[-1] and not self._tco_loop:
                     code.append(self.get_ssa(ins.args[0]))
                 else:
                     code.append(f"{self.get_ssa(ins.args[0])} return")

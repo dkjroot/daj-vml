@@ -50,6 +50,7 @@ class Function:
     idempotent: str | None = None  # None absent, empty for a pure transformation.
     size: str = ""
     extra_sizes: tuple = ()
+    measure: Expr | None = None
 
     @property
     def sizes(self):
@@ -58,6 +59,62 @@ class Function:
     @property
     def loan(self):
         return self.params[0] if self.params and self.params[0][1].startswith("&") else None
+
+
+def classify_self_calls(fn: Function) -> tuple[int, int]:
+    """Return `(tail_self_calls, non_tail_self_calls)` inside `fn.body`."""
+    if fn.body is None or fn.atomic:
+        return (0, 0)
+    tail_cnt = 0
+    non_tail_cnt = 0
+
+    def visit(e: Expr, in_tail: bool) -> None:
+        nonlocal tail_cnt, non_tail_cnt
+        op = e.op
+        if op == "block":
+            steps = e.args
+            for idx, st in enumerate(steps):
+                is_last = idx == len(steps) - 1
+                if st.op == "return":
+                    visit(st.args[0], True)
+                elif st.op in {"let", "mut", "set", "store", "write", "while", "assert_fact"}:
+                    for ch in st.args:
+                        visit(ch, False)
+                else:
+                    visit(st, in_tail if is_last else False)
+            return
+        if op == "if":
+            visit(e.args[0], False)
+            visit(e.args[1], in_tail)
+            visit(e.args[2], in_tail)
+            return
+        if op == "match":
+            visit(e.args[0], False)
+            for arm in e.args[1:]:
+                visit(arm.args[0], in_tail)
+            return
+        if op == "call":
+            for arg in e.args:
+                visit(arg, False)
+            if e.value == fn.name:
+                if in_tail:
+                    tail_cnt += 1
+                else:
+                    non_tail_cnt += 1
+            return
+        for ch in e.args:
+            visit(ch, False)
+
+    visit(fn.body, True)
+    return (tail_cnt, non_tail_cnt)
+
+
+def is_self_tail_recursive(fn: Function, *, scc_size: int = 1) -> bool:
+    """True iff `fn` is a single-function recursive body where every self-call is in tail position."""
+    if scc_size != 1 or fn.loan is not None or fn.atomic:
+        return False
+    tail_cnt, non_tail_cnt = classify_self_calls(fn)
+    return tail_cnt > 0 and non_tail_cnt == 0
 
 
 def array_dim(kind):
