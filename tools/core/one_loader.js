@@ -55,7 +55,16 @@ async function loadOne(bytes, name, snapshot) {
             throw Error("INPUT");
           dims.set(dim, x.length);
         }
-        const item = kind.split("]")[1];
+        const item = kind.slice(kind.indexOf("]") + 1);
+        if (item === "u8") {
+          for (let i = 0; i < x.length; i++) {
+            const b = x[i];
+            if (!Number.isInteger(b) || b < 0 || b > 255) throw Error("INPUT");
+          }
+          const p = host.alloc(BigInt(Math.ceil(x.length / 8)));
+          if (x.length > 0) new Uint8Array(host.memory.buffer, Number(p), x.length).set(x);
+          return p;
+        }
         return store(Array.from(x, value => put(item, value)));
       }
       if (kind.startsWith("?")) {
@@ -80,7 +89,13 @@ async function loadOne(bytes, name, snapshot) {
       if (kind.startsWith("[")) {
         const dim = kind.slice(1, kind.indexOf("]"));
         const outLen = /^\d+$/.test(dim) ? Number(dim) : (dims.has(dim) ? dims.get(dim) : [...dims.values()][0]);
-        const item = kind.split("]")[1];
+        const item = kind.slice(kind.indexOf("]") + 1);
+        if (item === "u8") {
+          const memBytes = new Uint8Array(host.memory.buffer);
+          const base = Number(word);
+          if (base < 8 || base % 8 || base + outLen > memBytes.byteLength) throw Error("OUTPUT");
+          return Array.from(memBytes.subarray(base, base + outLen));
+        }
         return Array.from({length:outLen}, (_,i) => get(item,load(i)));
       }
       if (kind.startsWith("?")) {

@@ -41,6 +41,7 @@ class Image:
         self.engine = wasmtime.Engine(config)
         self.module = wasmtime.Module(self.engine, self.binary)
         require(self.fn, not self.module.imports, "unexpected host import", "WASM")
+        self._cached_arena: Arena | None = None
 
     def report(self):
         return dict(
@@ -66,7 +67,11 @@ class Image:
         guard.enter(fn, inputs)
         memory = None
         try:
-            memory = Arena(self)
+            if self._cached_arena is None:
+                self._cached_arena = Arena(self)
+            else:
+                self._cached_arena.reset()
+            memory = self._cached_arena
             args = [memory.put(t, inputs[k]) for k, t in fn.params]
             if fn.sizes:
                 memory.length = guard.length
@@ -90,10 +95,12 @@ class Image:
             guard.finish(fn, inputs, result)
             return result, guard.state
         except wasmtime.Trap as exc:
+            self._cached_arena = None
             trap = memory.exports["trap"].value(memory.store) if memory is not None else 0
             code = TRAPS[trap] if 0 < trap < len(TRAPS) else "WASM"
             raise Diagnostic(code, fn.at, f"Wasm execution trapped ({code}). No result published.") from exc
         except (wasmtime.WasmtimeError, IndexError, struct.error) as exc:
+            self._cached_arena = None
             raise Diagnostic("WASM", fn.at, "Wasm execution or arena failed. No result published.") from exc
 
     def run(self, inputs):
@@ -118,10 +125,27 @@ class Arena:
         self.length = 0
         self.lengths = {}
 
+    def reset(self):
+        self.store.set_fuel(50_000_000)
+        self.exports["reset_arena"](self.store)
+        self.length = 0
+        self.lengths = {}
+
+    def arena_used_bytes(self) -> int:
+        return int(self.exports["arena_used"](self.store))
+
     def words(self, values):
         pointer = self.exports["alloc"](self.store, len(values))
         if values:
             self.memory.write(self.store, struct.pack(f"<{len(values)}q", *values), pointer)
+        return pointer
+
+    def put_bytes(self, values):
+        raw = values if isinstance(values, (bytes, bytearray)) else bytes(values)
+        n_words = (len(raw) + 7) >> 3
+        pointer = self.exports["alloc"](self.store, n_words)
+        if raw:
+            self.memory.write(self.store, raw, pointer)
         return pointer
 
     def load(self, pointer, count):
@@ -129,11 +153,20 @@ class Arena:
             raise IndexError("bad arena reference")
         return struct.unpack(f"<{count}q", self.memory.read(self.store, pointer, pointer + count * 8))
 
+    def load_bytes(self, pointer, count):
+        if pointer < 8 or pointer % 8 or pointer + count > self.memory.data_len(self.store):
+            raise IndexError("bad arena byte reference")
+        if count == 0:
+            return []
+        return list(self.memory.read(self.store, pointer, pointer + count))
+
     def put(self, t, value):
         if t.startswith("&"):
             (table, row), = self.types[type_name(t)].fields
             return self.words([self.put(row, item) for item in value[table]])
         if t.startswith("["):
+            if element(t) == "u8":
+                return self.put_bytes(value)
             return self.words([self.put(element(t), x) for x in value])
         if t.startswith("?"):
             return 0 if value is None else self.words([self.put(t[1:], value["some"])])
@@ -154,6 +187,8 @@ class Arena:
         if t.startswith("["):
             d = array_dim(t)
             out_len = int(d) if d.isdigit() else self.lengths.get(d, self.length)
+            if element(t) == "u8":
+                return self.load_bytes(raw, out_len)
             return [self.get(element(t), x) for x in self.load(raw, out_len)]
         if t.startswith("?"):
             if raw == 0:

@@ -382,8 +382,14 @@ class _VirLowerer:
         if op == "index":
             arr = self.lower_expr(args[0], env)
             idx = self.lower_expr(args[1], env)
-            return self.emit("index", k, (arr, idx), region_meta=(("dim", array_dim(args[0].kind)),),
-                             facts={"in_bounds"} if self.verified else set(), at=e.at)
+            return self.emit(
+                "index",
+                k,
+                (arr, idx),
+                region_meta=(("dim", array_dim(args[0].kind)), ("elem", element(args[0].kind))),
+                facts={"in_bounds"} if self.verified else set(),
+                at=e.at,
+            )
         if op == "cell":
             idx = self.lower_expr(args[0], env)
             return self.emit("cell_read", k, (idx,), imm=v, facts={"in_bounds"} if self.verified else set(), at=e.at)

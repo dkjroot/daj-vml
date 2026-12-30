@@ -207,13 +207,18 @@ def _core_run_verified(cat: Catalogue, fn_name: str, inputs: dict[str, Any], *, 
     return res
 
 
-def _wasm_run_with_peak_memory(img: Image, inputs: dict[str, Any]) -> tuple[Any, int]:
-    """Invoke a verified Wasmtime `Image` and return `(decoded_result, linear_memory_bytes)`."""
-    arena = Arena(img)
+def _wasm_run_with_peak_memory(img: Image, inputs: dict[str, Any]) -> tuple[Any, int, int]:
+    """Invoke a verified Wasmtime `Image` on a reusable arena and return `(result, linear_mem_bytes, arena_used_bytes)`."""
+    if img._cached_arena is None:
+        img._cached_arena = Arena(img)
+    else:
+        img._cached_arena.reset()
+    arena = img._cached_arena
     fn = img.fn
     args = [arena.put(kind, inputs[k]) for k, kind in fn.params]
     raw = arena.exports["run"](arena.store, *args)
     mem_bytes = arena.memory.data_len(arena.store)
+    used_bytes = arena.arena_used_bytes()
     tag = arena.exports["error"].value(arena.store)
     if tag:
         res: Any = {"err": img.tags[tag]}
@@ -221,7 +226,7 @@ def _wasm_run_with_peak_memory(img: Image, inputs: dict[str, Any]) -> tuple[Any,
         res = arena.get(fn.kind.split("!")[0], raw)
         if "!" in fn.kind:
             res = {"ok": res}
-    return res, mem_bytes
+    return res, mem_bytes, used_bytes
 
 
 def _verify_minimal_manifest_grants(cat: Catalogue, sandbox_dir: Path) -> dict[str, Any]:
@@ -314,6 +319,7 @@ def run_grep_tool_via_dir_read(
     first_global_match = 0
     total_bytes = 0
     peak_wasm_mem = 0
+    peak_arena_used = 0
 
     for rel_name in chunk_names:
         path_buf = make_daj_buf(rel_name.encode("ascii"), MAX_FS_PATH_BYTES)
@@ -327,8 +333,9 @@ def run_grep_tool_via_dir_read(
             "anchored": anchored,
         }
         if engine == "wasm":
-            out, mem_b = _wasm_run_with_peak_memory(wasm_img, inp)
+            out, mem_b, used_b = _wasm_run_with_peak_memory(wasm_img, inp)
             peak_wasm_mem = max(peak_wasm_mem, mem_b)
+            peak_arena_used = max(peak_arena_used, used_b)
         else:
             out = _core_run_verified(cat, "grep_scan_buffer", inp, fuel=25_000_000)
         if out["matching_lines"] > 0 and first_global_match == 0:
@@ -345,6 +352,7 @@ def run_grep_tool_via_dir_read(
             "scanned_bytes": total_bytes,
         },
         peak_wasm_mem,
+        peak_arena_used,
     )
 
 
@@ -363,6 +371,7 @@ def run_jq_tool_via_dir_read(
     sum_amount = 0
     max_amount = 0
     peak_wasm_mem = 0
+    peak_arena_used = 0
 
     for rel_name in chunk_names:
         path_buf = make_daj_buf(rel_name.encode("ascii"), MAX_FS_PATH_BYTES)
@@ -375,12 +384,13 @@ def run_jq_tool_via_dir_read(
             "min_amount": min_amount,
         }
         if engine == "wasm":
-            res, mem_b = _wasm_run_with_peak_memory(wasm_img, inp)
+            res, mem_b, used_b = _wasm_run_with_peak_memory(wasm_img, inp)
             peak_wasm_mem = max(peak_wasm_mem, mem_b)
+            peak_arena_used = max(peak_arena_used, used_b)
         else:
             res = _core_run_verified(cat, "jq_filter_ndjson", inp, fuel=25_000_000)
         if "err" in res:
-            return res, peak_wasm_mem
+            return res, peak_wasm_mem, peak_arena_used
         ok = res["ok"]
         total_rows += int(ok["total_rows"])
         matched_rows += int(ok["matched_rows"])
@@ -397,6 +407,7 @@ def run_jq_tool_via_dir_read(
             }
         },
         peak_wasm_mem,
+        peak_arena_used,
     )
 
 
@@ -417,13 +428,15 @@ def run_fd_tool_via_dir_read(
     manifest_bytes = ("\n".join(rel_entries) + "\n").encode("ascii")
     listing_buf = make_daj_buf(manifest_bytes, MAX_FS_BUF_BYTES)
     peak_wasm_mem = 0
+    peak_arena_used = 0
 
     if engine == "wasm":
-        man_res, m1 = _wasm_run_with_peak_memory(
+        man_res, m1, u1 = _wasm_run_with_peak_memory(
             wasm_manifest_img,
             {"listing": listing_buf, "query": query_buf, "suffix_only": suffix_only},
         )
         peak_wasm_mem = max(peak_wasm_mem, m1)
+        peak_arena_used = max(peak_arena_used, u1)
     else:
         man_res = _core_run_verified(
             cat,
@@ -432,7 +445,7 @@ def run_fd_tool_via_dir_read(
             fuel=25_000_000,
         )
     if "err" in man_res:
-        return man_res, peak_wasm_mem
+        return man_res, peak_wasm_mem, peak_arena_used
 
     # Also verify individual directory capability slots (`&read DirRead`) on the first 8 entries
     batch = rel_entries[:8]
@@ -467,8 +480,9 @@ def run_fd_tool_via_dir_read(
             "min_bytes": min_bytes,
         }
         if engine == "wasm":
-            e_res, m2 = _wasm_run_with_peak_memory(wasm_entry_img, e_inp)
+            e_res, m2, u2 = _wasm_run_with_peak_memory(wasm_entry_img, e_inp)
             peak_wasm_mem = max(peak_wasm_mem, m2)
+            peak_arena_used = max(peak_arena_used, u2)
         else:
             e_res = _core_run_verified(cat, "fd_check_entry", e_inp)["result"]
         if "ok" in e_res and e_res["ok"]["matched"]:
@@ -482,6 +496,7 @@ def run_fd_tool_via_dir_read(
             }
         },
         peak_wasm_mem,
+        peak_arena_used,
     )
 
 
@@ -564,12 +579,13 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
 
         # Benchmark `daj_grep` (Wasmtime, Core, Audited C99, ReDoS probe, `rg` if present, Python `re`)
         grep_pattern = "WARN|ERROR"
-        grep_wasm_mem_holder = [0]
+        grep_wasm_mem_holder = [0, 0]
 
         def _bench_grep_wasm():
             dh = Layer0Host.open_dir_read(grep_cat, grep_dir, byte_quota=4_194_304)
-            res, pm = run_grep_tool_via_dir_read(grep_cat, grep_wasm, dh, grep_chunks, grep_pattern, engine="wasm")
+            res, pm, pu = run_grep_tool_via_dir_read(grep_cat, grep_wasm, dh, grep_chunks, grep_pattern, engine="wasm")
             grep_wasm_mem_holder[0] = max(grep_wasm_mem_holder[0], pm)
+            grep_wasm_mem_holder[1] = max(grep_wasm_mem_holder[1], pu)
             return res
 
         grep_wasm_out, grep_wasm_lat, grep_wasm_py_mem = _measure_python_callable(_bench_grep_wasm, trials=trials)
@@ -662,14 +678,15 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
         combined_ndjson_file = jq_dir / "events_all.ndjson"
         combined_ndjson_file.write_bytes(("\n".join(all_ndjson_lines) + "\n").encode("ascii"))
 
-        jq_wasm_mem_holder = [0]
+        jq_wasm_mem_holder = [0, 0]
 
         def _bench_jq_wasm():
             dh = Layer0Host.open_dir_read(jq_cat, jq_dir, byte_quota=4_194_304)
-            res, pm = run_jq_tool_via_dir_read(
+            res, pm, pu = run_jq_tool_via_dir_read(
                 jq_cat, jq_wasm, dh, jq_chunks, target_dept=6, min_amount=1500, engine="wasm"
             )
             jq_wasm_mem_holder[0] = max(jq_wasm_mem_holder[0], pm)
+            jq_wasm_mem_holder[1] = max(jq_wasm_mem_holder[1], pu)
             return res
 
         jq_wasm_out, jq_wasm_lat, jq_wasm_py_mem = _measure_python_callable(_bench_jq_wasm, trials=trials)
@@ -757,7 +774,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
             (fd_dir / rel_p).write_bytes(f"# fixture {i}\n".encode("ascii"))
             rel_entries.append(rel_p)
 
-        fd_wasm_mem_holder = [0]
+        fd_wasm_mem_holder = [0, 0]
 
         def _bench_fd_wasm():
             dh = Layer0Host.open_dir_read(fd_cat, fd_dir, byte_quota=1_048_576)
@@ -768,7 +785,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
                     rel_posix = Path(dirpath, fn_i).relative_to(fd_dir).as_posix()
                     discovered.append(rel_posix)
             discovered.sort()
-            res, pm = run_fd_tool_via_dir_read(
+            res, pm, pu = run_fd_tool_via_dir_read(
                 fd_cat,
                 fd_manifest_wasm,
                 fd_entry_wasm,
@@ -780,6 +797,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
                 engine="wasm",
             )
             fd_wasm_mem_holder[0] = max(fd_wasm_mem_holder[0], pm)
+            fd_wasm_mem_holder[1] = max(fd_wasm_mem_holder[1], pu)
             return res
 
         fd_wasm_out, fd_wasm_lat, fd_wasm_py_mem = _measure_python_callable(_bench_fd_wasm, trials=trials)
@@ -867,6 +885,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
                 "wasm_compile_ms": grep_wasm_compile_ms,
                 "wasm_binary_bytes": len(grep_wasm.binary),
                 "wasm_linear_memory_peak_bytes": grep_wasm_mem_holder[0],
+                "wasm_arena_used_peak_bytes": grep_wasm_mem_holder[1],
                 "c99": grep_c99,
                 "workload": "120 log lines across 4 files (~7.6 KB) read via DirRead, regex 'WARN|ERROR'",
                 "result": grep_wasm_out,
@@ -890,6 +909,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
                 "wasm_compile_ms": jq_wasm_compile_ms,
                 "wasm_binary_bytes": len(jq_wasm.binary),
                 "wasm_linear_memory_peak_bytes": jq_wasm_mem_holder[0],
+                "wasm_arena_used_peak_bytes": jq_wasm_mem_holder[1],
                 "c99": jq_c99,
                 "workload": "120 NDJSON records across 4 files read via DirRead, filter active && dept==6 && amount>=1500",
                 "result": jq_wasm_out["ok"],
@@ -909,6 +929,7 @@ def run_real_tools_benchmark(*, cache_dir: Path | None = None, trials: int = 5) 
                 "wasm_manifest_binary_bytes": len(fd_manifest_wasm.binary),
                 "wasm_entry_binary_bytes": len(fd_entry_wasm.binary),
                 "wasm_linear_memory_peak_bytes": fd_wasm_mem_holder[0],
+                "wasm_arena_used_peak_bytes": fd_wasm_mem_holder[1],
                 "c99": fd_c99,
                 "workload": "80 files across 5 nested directories via DirRead, suffix '.daj' + capability slot stat",
                 "result": fd_wasm_out["ok"],

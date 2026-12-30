@@ -70,6 +70,11 @@ class Machine:
             require(node, type(value) is list and len(value) == want_len,
                     f"{path} must have length {want_len}", "INPUT")
             elem_k = element(kind)
+            if elem_k == "u8":
+                for i, item in enumerate(value):
+                    if type(item) is not int or not (0 <= item <= 255):
+                        require(node, False, f"{path}[{i}] must fit u8", "INPUT")
+                return
             prev_admitted = object()
             for i, item in enumerate(value):
                 if item is prev_admitted:

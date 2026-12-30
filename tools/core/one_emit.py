@@ -40,6 +40,12 @@ ARENA = f"""(memory (export "memory") 1 64)
       (then unreachable))))
   (global.set $free (local.get $end))
   (i64.extend_i32_u (local.get $p)))
+(func $reset_arena (export "reset_arena")
+  (global.set $free (i32.const 8)))
+(func $arena_used (export "arena_used") (result i32)
+  (global.get $free))
+(func $alloc_bytes (export "alloc_bytes") (param $n i64) (result i64)
+  (call $alloc (i64.shr_u (i64.add (local.get $n) (i64.const 7)) (i64.const 3))))
 (func $box (param $v i64) (result i64) (local $p i64)
   (local.set $p (call $alloc (i64.const 1)))
   (i64.store (i32.wrap_i64 (local.get $p)) (local.get $v))
@@ -50,9 +56,18 @@ ARENA = f"""(memory (export "memory") 1 64)
   (memory.copy (i32.wrap_i64 (local.get $dst)) (i32.wrap_i64 (local.get $src))
     (i32.shl (i32.wrap_i64 (local.get $n)) (i32.const 3)))
   (local.get $dst))
+(func $copy_bytes (param $src i64) (param $n i64) (result i64) (local $dst i64)
+  (call $charge (local.get $n))
+  (local.set $dst (call $alloc_bytes (local.get $n)))
+  (memory.copy (i32.wrap_i64 (local.get $dst)) (i32.wrap_i64 (local.get $src))
+    (i32.wrap_i64 (local.get $n)))
+  (local.get $dst))
 (func $index_addr (param $base i64) (param $idx i64) (param $len i64) (result i32)
   (if (i64.ge_u (local.get $idx) (local.get $len)) (then (i32.const 2) (call $fail)))
   (i32.wrap_i64 (i64.add (local.get $base) (i64.shl (local.get $idx) (i32.const 3 if False else 3)))))
+(func $byte_addr (param $base i64) (param $idx i64) (param $len i64) (result i32)
+  (if (i64.ge_u (local.get $idx) (local.get $len)) (then (i32.const 2) (call $fail)))
+  (i32.wrap_i64 (i64.add (local.get $base) (local.get $idx))))
 """.replace("(i32.const 3 if False else 3)", "(i64.const 3)") + """(func $nz (param $v i64) (result i64)
   (if (i64.eqz (local.get $v)) (then (i32.const 3) (call $fail)))
   (local.get $v))
@@ -353,6 +368,9 @@ class Emitter:
                 return f"i64.const {d}"
             return param_env.get(d, n_get) if d else n_get
 
+        def is_byte_arr(k_str: str) -> bool:
+            return k_str.startswith("[") and element(k_str) == "u8"
+
         def bind_dst(dst: str, val_expr: str):
             slot = self.ssa_slot(dst)
             code.append(f"{val_expr} local.set {slot}")
@@ -374,7 +392,8 @@ class Emitter:
                 self.slots[ins.imm] = slot
                 val_c = self.get_ssa(ins.args[0])
                 if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
-                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call $copy_words"
+                    cp_fn = "$copy_bytes" if is_byte_arr(ins.kind) else "$copy_words"
+                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call {cp_fn}"
                 code.append(f"{val_c} local.set {slot}")
             elif op == "slot_load":
                 bind_dst(ins.dst, f"local.get {self.slots[ins.imm]}")
@@ -382,16 +401,21 @@ class Emitter:
                 slot = self.slots[ins.imm]
                 val_c = self.get_ssa(ins.args[0])
                 if ins.kind.startswith("[") and "fresh_array" not in ins.facts:
-                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call $copy_words"
+                    cp_fn = "$copy_bytes" if is_byte_arr(ins.kind) else "$copy_words"
+                    val_c = f"{val_c} {dim_for_kind(ins.kind)} call {cp_fn}"
                 code.append(f"{val_c} local.set {slot}")
             elif op == "slot_array_store":
                 arr_slot = self.slots[ins.imm]
                 idx_c = self.get_ssa(ins.args[0])
                 val_c = self.get_ssa(ins.args[1])
-                code.append(f"local.get {arr_slot} {idx_c} {dim_for_kind(ins.kind)} call $index_addr {val_c} i64.store")
+                if is_byte_arr(ins.kind):
+                    code.append(f"local.get {arr_slot} {idx_c} {dim_for_kind(ins.kind)} call $byte_addr {val_c} i64.store8")
+                else:
+                    code.append(f"local.get {arr_slot} {idx_c} {dim_for_kind(ins.kind)} call $index_addr {val_c} i64.store")
             elif op == "copy_array":
                 res_slot = self.ssa_slot(ins.dst)
-                code.append(f"{self.get_ssa(ins.args[0])} {dim_for_kind(ins.kind)} call $copy_words local.set {res_slot}")
+                cp_fn = "$copy_bytes" if is_byte_arr(ins.kind) else "$copy_words"
+                code.append(f"{self.get_ssa(ins.args[0])} {dim_for_kind(ins.kind)} call {cp_fn} local.set {res_slot}")
                 self.owned_ssas.add(ins.dst)
             elif op == "const_int":
                 if not -(2**63) <= int(ins.imm) < 2**64:
@@ -468,11 +492,16 @@ class Emitter:
                 src_ssa, idx_ssa, val_ssa = ins.args
                 slot = self.ssa_slot(ins.dst)
                 arr_dim_c = dim_for_kind(ins.kind)
+                byte_mode = is_byte_arr(ins.kind)
                 if op == "reuse_update_array" and src_ssa in self.owned_ssas:
                     code.append(f"{self.get_ssa(src_ssa)} local.set {slot}")
                 else:
-                    code.append(f"{self.get_ssa(src_ssa)} {arr_dim_c} call $copy_words local.set {slot}")
-                code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {arr_dim_c} call $index_addr {self.get_ssa(val_ssa)} i64.store")
+                    cp_fn = "$copy_bytes" if byte_mode else "$copy_words"
+                    code.append(f"{self.get_ssa(src_ssa)} {arr_dim_c} call {cp_fn} local.set {slot}")
+                if byte_mode:
+                    code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {arr_dim_c} call $byte_addr {self.get_ssa(val_ssa)} i64.store8")
+                else:
+                    code.append(f"local.get {slot} {self.get_ssa(idx_ssa)} {arr_dim_c} call $index_addr {self.get_ssa(val_ssa)} i64.store")
                 self.owned_ssas.add(ins.dst)
             elif op == "get_field":
                 rec_kind = dict(ins.region_meta)["record_kind"]
@@ -490,20 +519,30 @@ class Emitter:
             elif op == "zeros":
                 slot = self.ssa_slot(ins.dst)
                 cnt_c = self.get_ssa(ins.args[0])
-                code.append(
-                    f"{cnt_c} call $charge {cnt_c} call $alloc local.tee {slot} i32.wrap_i64 i32.const 0 "
-                    f"{cnt_c} i32.wrap_i64 i32.const 3 i32.shl memory.fill"
-                )
+                if is_byte_arr(ins.kind):
+                    code.append(
+                        f"{cnt_c} call $charge {cnt_c} call $alloc_bytes local.tee {slot} i32.wrap_i64 i32.const 0 "
+                        f"{cnt_c} i32.wrap_i64 memory.fill"
+                    )
+                else:
+                    code.append(
+                        f"{cnt_c} call $charge {cnt_c} call $alloc local.tee {slot} i32.wrap_i64 i32.const 0 "
+                        f"{cnt_c} i32.wrap_i64 i32.const 3 i32.shl memory.fill"
+                    )
                 self.owned_ssas.add(ins.dst)
             elif op == "index":
-                d_meta = dict(ins.region_meta).get("dim", "")
+                meta_d = dict(ins.region_meta)
+                d_meta = meta_d.get("dim", "")
                 if d_meta.isdigit():
                     arr_dim_c = f"i64.const {d_meta}"
                 else:
                     if not self.fn or not self.fn.sizes:
                         unsupported(ins, "unsized array index")
                     arr_dim_c = param_env.get(d_meta, n_get)
-                bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {arr_dim_c} call $index_addr i64.load")
+                if meta_d.get("elem") == "u8":
+                    bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {arr_dim_c} call $byte_addr i64.load8_u")
+                else:
+                    bind_dst(ins.dst, f"{self.get_ssa(ins.args[0])} {self.get_ssa(ins.args[1])} {arr_dim_c} call $index_addr i64.load")
             elif op == "cell_read":
                 addr = self._cell_addr(loan_get, self.get_ssa(ins.args[0]), ins.imm)
                 bind_dst(ins.dst, f"{addr} i64.load")
@@ -629,11 +668,18 @@ class Emitter:
                 lid = self.label()
                 cnt_c = self.get_ssa(ins.args[0])
                 item_c = self.emit_vir_seq(ins.regions[0], param_env)
-                loc = address(f"local.get {dst_slot}", f"local.get {idx_slot}")
+                if is_byte_arr(ins.kind):
+                    loc = f"local.get {dst_slot} local.get {idx_slot} i64.add i32.wrap_i64"
+                    alloc_fn = "$alloc_bytes"
+                    store_op = "i64.store8"
+                else:
+                    loc = address(f"local.get {dst_slot}", f"local.get {idx_slot}")
+                    alloc_fn = "$alloc"
+                    store_op = "i64.store"
                 code.append(
-                    f"{cnt_c} call $alloc local.set {dst_slot} i64.const 0 local.set {idx_slot}\n"
+                    f"{cnt_c} call {alloc_fn} local.set {dst_slot} i64.const 0 local.set {idx_slot}\n"
                     f"(block $b{lid} (loop $l{lid} local.get {idx_slot} {cnt_c} i64.ge_u br_if $b{lid}\n"
-                    f"i64.const 1 call $charge {loc}\n{item_c}\ni64.store\n"
+                    f"i64.const 1 call $charge {loc}\n{item_c}\n{store_op}\n"
                     f"local.get {idx_slot} i64.const 1 i64.add local.set {idx_slot} br $l{lid}))"
                 )
                 self.owned_ssas.add(ins.dst)
@@ -704,12 +750,16 @@ class Emitter:
         ptr, lim, i = self.temp(), self.temp(), self.temp()
         lid = self.label()
         gt = "i64.gt_s" if self.base_numeric(elem_kind) == "i32" else "i64.gt_u"
-        prev_addr = address(f"local.get {ptr}", f"local.get {i} i64.const 1 i64.sub")
-        curr_addr = address(f"local.get {ptr}", f"local.get {i}")
+        if elem_kind == "u8":
+            prev_load = f"local.get {ptr} local.get {i} i64.const 1 i64.sub i64.add i32.wrap_i64 i64.load8_u"
+            curr_load = f"local.get {ptr} local.get {i} i64.add i32.wrap_i64 i64.load8_u"
+        else:
+            prev_load = f"{address(f'local.get {ptr}', f'local.get {i} i64.const 1 i64.sub')} i64.load"
+            curr_load = f"{address(f'local.get {ptr}', f'local.get {i}')} i64.load"
         return (f"{arr_code} local.set {ptr} {limit_code} local.tee {lim} call $charge "
                 f"i64.const 1 local.set {i} (block $b{lid} (result i64) (loop $l{lid} "
                 f"local.get {i} local.get {lim} i64.ge_u if i64.const 1 br $b{lid} end "
-                f"{prev_addr} i64.load {curr_addr} i64.load {gt} if i64.const 0 br $b{lid} end "
+                f"{prev_load} {curr_load} {gt} if i64.const 0 br $b{lid} end "
                 f"local.get {i} i64.const 1 i64.add local.set {i} br $l{lid}) i64.const 1)")
 
     def expr(self, e, env, rule=False):
@@ -772,11 +822,12 @@ class Emitter:
             return f"{read(0)} drop {env[self.fn.size]}"
         if op == "index":
             d_e = array_dim(args[0].kind)
+            addr_op = "call $byte_addr i64.load8_u" if element(args[0].kind) == "u8" else "call $index_addr i64.load"
             if d_e.isdigit():
-                return f"{read(0)} {read(1)} i64.const {d_e} call $index_addr i64.load"
+                return f"{read(0)} {read(1)} i64.const {d_e} {addr_op}"
             if not self.fn or not self.fn.size:
                 unsupported(e, "unsized array index")
-            return f"{read(0)} {read(1)} {env[self.fn.size]} call $index_addr i64.load"
+            return f"{read(0)} {read(1)} {env[self.fn.size]} {addr_op}"
         if op == "sorted":
             if not self.fn or not self.fn.size:
                 unsupported(e, "unsized sorted predicate")
@@ -794,7 +845,10 @@ class Emitter:
             ptr, needle, i = self.temp(), self.temp(), self.temp()
             lid = self.label()
             n = env[self.fn.size]
-            item = address(f"local.get {ptr}", f"local.get {i}") + " i64.load"
+            if element(args[0].kind) == "u8":
+                item = f"local.get {ptr} local.get {i} i64.add i32.wrap_i64 i64.load8_u"
+            else:
+                item = address(f"local.get {ptr}", f"local.get {i}") + " i64.load"
             return (f"{read(0)} local.set {ptr} {read(1)} local.set {needle} {n} call $charge "
                     f"i64.const 0 local.set {i} (block $b{lid} (result i64) (loop $l{lid} "
                     f"local.get {i} {n} i64.ge_u if i64.const 0 br $b{lid} end "
