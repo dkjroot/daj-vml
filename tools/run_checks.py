@@ -109,6 +109,18 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_m62_buffers_arenas_and_symmaps"], TOOLS / "core"))
         checks.append(("multi-module use linking, ProofCache, @tier1 and DB-agnostic Layer 0 specs",
                        [sys.executable, "-m", "unittest", "-q", "test_m63_modules_cache_and_layer0"], TOOLS / "core"))
+        checks.append(("fast incremental edit loop and per-declaration frontend cache",
+                       [sys.executable, "-m", "unittest", "-q", "test_m64_fast_edit_loop"], TOOLS / "core"))
+        checks.append(("property blocks with SplitMix64 shrinking and simulated capabilities",
+                       [sys.executable, "-m", "unittest", "-q", "test_m65_property_blocks"], TOOLS / "core"))
+        checks.append(("bounded finite-state model declarations in DAJ",
+                       [sys.executable, "-m", "unittest", "-q", "test_m66_model_checking"], TOOLS / "core"))
+        checks.append(("derived JSON, CLI and HTTP query codecs with round-trip proofs",
+                       [sys.executable, "-m", "unittest", "-q", "test_m67_derived_codecs"], TOOLS / "core"))
+        checks.append(("capability bundles, expanded interface views and offline tokcost trial",
+                       [sys.executable, "-m", "unittest", "-q", "test_m68_capability_bundles"], TOOLS / "core"))
+        checks.append(("real verified DAJ CLI tools (grep, jq, fd) and stdlib inventory",
+                       [sys.executable, "-m", "unittest", "-q", "test_m69_real_tools"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

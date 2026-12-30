@@ -2300,3 +2300,58 @@ Linux
 .venv/bin/python tools/core/daj.py build tools/core/layer0/pure_daj_db_client.daj --entry wal_encode_single_frame --wasm-out wal_frame.wasm --c-out wal_frame.c --cache-dir .daj_cache
 .venv/bin/python tools/core/daj.py view tools/core/layer0/fs.spec.daj
 ~~~
+
+## Fast edit loop, property and model checks, derived codecs, capability bundles and real CLI tools
+
+Milestones 64–69 bring in five practical ideas from Blood while keeping DAJ's
+rules (tests and bounded checks never count as proofs, and every capability a
+function can reach stays visible in its signature):
+
+- **Fast incremental edit loop ([fast_check.py](fast_check.py)):**
+  `daj check --fast` splits front-end checking (parsing, names, types, planes,
+  ownership and capabilities) from Z3 proofs and caches per declaration by
+  content hash. Unchanged callers aren't rechecked on a body edit, and any
+  edited declaration stays marked `open` (`verified: false`) until `--prove`
+  finishes. `--bench-latency` measures p50/p95 edit-loop times on
+  [self_compiler.daj](tcb_kernel/self_compiler.daj) and an 8-module project.
+- **Property blocks with simulated capabilities ([property_blocks.py](property_blocks.py)):**
+  `property "label" trials N seed S { ... }` draws validated values (`draw[T]()`)
+  and multi-step capability fault traces (`trace K { step "name" { ... } }`)
+  with a cross-platform `SplitMix64` RNG, shrinking any failure to the shortest
+  trace and smallest values (`daj test --seed 42 --save-shrunk repro.daj`).
+- **Model checks written in DAJ ([model_check.py](model_check.py), [task_lifecycle.daj](examples/models/task_lifecycle.daj)):**
+  `model` declarations specify bounded state records, guarded `step`s,
+  `invariant`s and `goal`s in `.daj`. `daj check --model` explores every
+  reachable state within the stated bounds and prints the shortest trace on
+  any failure.
+- **Derived JSON, CLI and HTTP query codecs with proofs ([derived_codecs.py](derived_codecs.py), [quotation_json.daj](examples/quotation/quotation_json.daj)):**
+  `@derive(json, cli, query)` (`daj codec`) generates ordinary verified `.daj`
+  encoders and decoders, proving both Tier-2 validation soundness (rejecting
+  unknown keys, duplicate keys, missing keys, leading zeros, overflow and
+  trailing garbage with typed `CodecError`s) and unbounded round-trip
+  (`decode(encode(val)) == ok(val)`).
+- **Capability bundles and real verified CLI tools ([cap_bundles.py](cap_bundles.py), [real_tools_bench.py](real_tools_bench.py), [examples/tools/](examples/tools/)):**
+  `bundle Name { ... }` threads three or more capabilities through deep call
+  chains while rendering expanded in `daj view` (with explicit `&Cap` kept as
+  the default where it uses fewer tokens). [daj_grep.daj](examples/tools/daj_grep.daj),
+  [daj_jq.daj](examples/tools/daj_jq.daj) and [daj_fd.daj](examples/tools/daj_fd.daj)
+  each run strictly within `grant fs.read "."` across Core, Wasmtime and
+  audited ISO C99 (`daj bench-tools`).
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py check --fast tools\core\tcb_kernel\self_compiler.daj
+.venv\Scripts\python.exe tools\core\daj.py check --model tools\core\examples\models\task_lifecycle.daj
+.venv\Scripts\python.exe tools\core\daj.py codec tools\core\examples\quotation\quotation_json.daj
+.venv\Scripts\python.exe tools\core\daj.py bench-tools
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py check --fast tools/core/tcb_kernel/self_compiler.daj
+.venv/bin/python tools/core/daj.py check --model tools/core/examples/models/task_lifecycle.daj
+.venv/bin/python tools/core/daj.py codec tools/core/examples/quotation/quotation_json.daj
+.venv/bin/python tools/core/daj.py bench-tools
+~~~

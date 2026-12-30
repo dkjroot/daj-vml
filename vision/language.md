@@ -53,6 +53,7 @@ Where something is still open, it says so in
 |Verifiable|**≥ 95%** of safety obligations (bounds, overflow, division, unwrap, validation) in typical code discharged automatically without annotations.|
 |Fast (stretch)|Compute-heavy benchmarks within **1.25×** of idiomatic C on CPU; data-parallel kernels within **1.25×** of hand-written GPU compute. Deliberately ambitious: set the bar high and see how close the compiler and the agents writing DAJ can get. Never pursued at the expense of safety or verification.|
 |Lean|A "hello world" Wasm module under **10 KB**; no runtime reflection metadata, no GC.|
+|Interactive edit loop|Incremental front-end feedback (`daj check --fast`: parsing, names, types, planes, ownership and capabilities) rechecks only changed declarations and direct users of changed interfaces without blocking on solver proofs, reporting running or unproved obligations as `open` and never marking an edited body verified early. Targets on a warm per-declaration cache (reported separately by toolchain): **≤ 25 ms** p95 no-op and **≤ 150 ms** p95 single-body edit for the Python reference prototype; **≤ 5 ms** p95 no-op and **≤ 20 ms** p95 single-body edit for the compiled DAJ toolchain.|
 |Deterministic|Given the same inputs and sequence of observations from granted capabilities (including UI events and service replies), the same source produces bit-identical output on a given plane unless nondeterminism was explicitly requested. Cross-plane rules in [10.4](#104-floating-point-across-planes). Builds are reproducible.|
 
 ## 3. Foundations: built on Wasm and WGSL
@@ -837,6 +838,13 @@ re-check, and nothing can forget to.
 `Invalid[T]` says which rule failed and on which field, so error messages
 and API responses can be precise without hand-written validation code.
 
+`@derive(json, cli, query)` generates ordinary, inspectable DAJ encoders and
+decoders (`encode_<fmt>_<t>` and `decode_<fmt>_<t>`) for a validated scalar or
+record type. Each derived decoder is proved sound (`T ! CodecError`, rejecting
+unknown fields, duplicate fields, missing fields, leading zeros, primitive
+overflow, domain validation failures and trailing garbage) and proved in SMT
+to round-trip across every valid inhabitant (`decode(encode(val)) == ok(val)`).
+
 ### 6.5 Opaque and use-once types
 
 **Opaque types** let a library promise more than a validation rule can
@@ -1150,6 +1158,15 @@ code never holds an absolute path with authority.
 * Capabilities are **use-once** ([6.5](#65-opaque-and-use-once-types)): they
 can be passed and narrowed, but never duplicated. Revocable capabilities
 (`Revocable[C]`) let a parent cut off a child task.
+* **Capability bundles (`bundle Name { docs: &Docs, audit: &Audit, quota: &read Quota }`)**
+are optional syntactic sugar for threading three or more distinct capabilities
+through deep multi-hop call chains (`>= 3` hops). Fields narrow at call sites
+(`&caps.docs`, `&read caps.quota`), borrowing `&read Name` attenuates every
+field to read-only, no capability may be aliased twice in one bundle, and
+`daj view` always renders bundles expanded inline (`caps: &Name {docs: &Docs @ref, …} @ref`)
+so zero authority is ever hidden. For one or two capabilities or shallow calls,
+keep explicit `&Cap` / `&read Cap` parameters, which cost fewer tokens in both
+full source and interface views.
 
 ### 7.3 The host manifest
 
@@ -1581,9 +1598,18 @@ test "a dropped broker reply is not resubmitted" {
   restart, and check what the user would see and what was sent.
 - The canonical split: a fixed input/output case of a pure function is an
   `example`; anything needing state, capabilities or a sequence of events is
-  a `test`.
-- A passing test never discharges a proof obligation or counts as a proof in
-  reports.
+  a `test` or `property`; finite-state protocol exploration is a `model`.
+- **`property` blocks** (`property "label" trials N seed S { … }`) draw values
+  from validated types (`draw[T]()`) and multi-step capability fault traces
+  (`trace K { step "name" { … } }`) using a deterministic cross-platform
+  `SplitMix64` generator, shrinking any failure to the shortest event trace and
+  smallest values (`--save-shrunk` emits a standalone `test`).
+- **`model` declarations** (`model Name(bound: Cap, …) { state { … } init { … } step s when g { … } invariant inv: … }`)
+  run bounded exhaustive breadth-first exploration (`daj check --model`),
+  reporting exact state counts and bounds alongside shortest counterexample
+  traces.
+- A passing `test`, `property` run or bounded `model` check never discharges a
+  proof obligation or counts as a proof in reports.
 
 ### 9.7 Transactional modules
 
