@@ -670,7 +670,8 @@ class _TestRunner:
         raise Diagnostic("UNSUPPORTED", node.at, f"unsupported test expression {tag} {val}")
 
 
-def run_tests_source(source: str, *, catalogue=None, wasm: bool = False, search_paths=()) -> dict:
+def run_tests_source(source: str, *, catalogue=None, wasm: bool = False, search_paths=(),
+                     seed: int | None = None, save_shrunk=None) -> dict:
     """Verify any local functions and execute all simulated-capability test blocks."""
     from unified_frontend import (
         UnifiedContext,
@@ -700,7 +701,7 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False, search_
     headers = {k: replace(f, body=None) for k, f in functions.items()}
 
     for child in ast.children:
-        if child.tag in {"grant", "use_decl"}:
+        if child.tag in {"grant", "use_decl", "derive_decl", "model_decl"}:
             continue
         if child.tag == "provider":
             model = types.get(child.value)
@@ -749,21 +750,55 @@ def run_tests_source(source: str, *, catalogue=None, wasm: bool = False, search_
     runner = _TestRunner(types, functions, wasm=wasm,
                          snapshot=catalogue.snapshot if catalogue else "", ctx=ctx)
     results = [runner.run_test(t) for t in ast.children if t.tag == "test"]
+    prop_nodes = [p for p in ast.children if p.tag == "property"]
+    prop_results = []
+    if prop_nodes:
+        from property_blocks import PropertyFailure, run_property_node
+        for p_node in prop_nodes:
+            try:
+                prop_results.append(run_property_node(runner, p_node, seed_override=seed))
+            except PropertyFailure as pf:
+                if save_shrunk is not None:
+                    Path(save_shrunk).write_text(pf.saved_test_source, encoding="utf-8", newline="\n")
+                diag = Diagnostic(
+                    "PROPERTY_FAILED",
+                    pf.at,
+                    f'property "{pf.property_name}" failed on trial {pf.trial_index} (seed {pf.seed}); '
+                    f'shrunk events {pf.original_events} -> {pf.shrunk_events}',
+                )
+                diag.witness = {
+                    "seed": pf.seed,
+                    "trials_run": pf.trials_run,
+                    "original_events": pf.original_events,
+                    "shrunk_events": pf.shrunk_events,
+                    "shrink_steps": pf.shrink_steps,
+                    "shrunk_draws": pf.shrunk_draws,
+                    "saved_test": pf.saved_test_source,
+                    "counts_as_proof": False,
+                }
+                raise diag from pf
     return dict(
         kind="tests",
         evidence="concrete_test_only",
-        note="Tests run solely against simulated capabilities and never discharge proof obligations.",
-        passed=len(results),
-        assertions=sum(r["assertions"] for r in results),
+        counts_as_proof=False,
+        note="Tests and property blocks run solely against simulated capabilities and never discharge proof obligations.",
+        passed=len(results) + len(prop_results),
+        tests_passed=len(results),
+        properties_passed=len(prop_results),
+        cases_run=len(results) + sum(pr["trials_run"] for pr in prop_results),
+        assertions=sum(r["assertions"] for r in results) + sum(pr["assertions"] for pr in prop_results),
         wasm=wasm,
         results=results,
+        properties=prop_results,
     )
 
 
-def run_source(source: str, *, catalogue=None, library=None, wasm: bool = False, search_paths=()) -> dict:
+def run_source(source: str, *, catalogue=None, library=None, wasm: bool = False, search_paths=(),
+               seed: int | None = None, save_shrunk=None) -> dict:
     kind, _ = detect_kind(source)
     if kind == "tests":
-        return run_tests_source(source, catalogue=catalogue, wasm=wasm, search_paths=search_paths)
+        return run_tests_source(source, catalogue=catalogue, wasm=wasm, search_paths=search_paths,
+                                seed=seed, save_shrunk=save_shrunk)
     return check_examples_source(source, catalogue=catalogue, library=library, wasm=wasm)
 
 
@@ -778,12 +813,15 @@ def command(args) -> int:
         library=pure,
         wasm=args.wasm,
         search_paths=(args.path.resolve().parent,),
+        seed=getattr(args, "seed", None),
+        save_shrunk=getattr(args, "save_shrunk", None),
     )
     if args.json:
         print(json.dumps(report, indent=2))
     elif report["kind"] == "tests":
-        print(f"PASSED {report['passed']} simulated test(s) ({report['assertions']} assertion(s)"
-              + (", Core + Wasm" if report["wasm"] else "") + "). Concrete test evidence only.")
+        prop_note = f", {report['properties_passed']} property block(s) ({report['cases_run']} cases)" if report.get("properties_passed") else ""
+        print(f"PASSED {report['tests_passed']} simulated test(s){prop_note} ({report['assertions']} assertion(s)"
+              + (", Core + Wasm" if report["wasm"] else "") + "). Concrete test evidence only (not a proof).")
     else:
         print(f"PASSED {report['count']} example clause(s)"
               + (" (Core + Wasm)." if report["wasm"] else "."))

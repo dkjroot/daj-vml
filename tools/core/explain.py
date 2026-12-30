@@ -192,6 +192,15 @@ def _type_node_summary(node: Node) -> dict:
         m_type = _format_base(model.children[0].value)
         return dict(kind="capability", name=node.value, model_field=model.value, model_type=m_type,
                     summary=f"Capability {node.value} modelled by {model.value}: {m_type}.")
+    if node.tag == "bundle_decl":
+        fields = [(f.value, _format_base(f.children[0].value)) for f in node.children]
+        fs = ", ".join(f"{k}: {v}" for k, v in fields)
+        return dict(kind="capability_bundle", name=node.value, fields=fields,
+                    summary=f"Capability bundle {node.value} grouping explicit loans {{{fs}}}.")
+    if node.tag == "derive_decl":
+        fmts = [c.value for c in node.children]
+        return dict(kind="derived_codecs", target=node.value, formats=fmts,
+                    summary=f"Derives verified {', '.join(fmts)} encoder/decoder pair(s) for {node.value}.")
     if node.tag == "arena":
         cap_n, node_t, id_t = node.children
         return dict(kind="arena", name=node.value, capacity=int(cap_n.value),

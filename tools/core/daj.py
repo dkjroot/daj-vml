@@ -59,6 +59,8 @@ def main(argv=None):
     test_cmd.add_argument("--catalogue", type=Path, help="verified One Core catalogue manifest")
     test_cmd.add_argument("--library", type=Path, help="verified pure .dajlib or .toml library")
     test_cmd.add_argument("--wasm", action="store_true", help="also cross-check examples and calls in Wasmtime")
+    test_cmd.add_argument("--seed", type=int, help="override deterministic SplitMix64 seed for property blocks")
+    test_cmd.add_argument("--save-shrunk", type=Path, help="save shrunk failing property witness as a standalone test file")
     test_cmd.add_argument("--json", action="store_true")
     approve_cmd = sub.add_parser("approve", help="record a content-addressed designer approval for a standalone spec")
     approve_cmd.add_argument("path", type=Path)

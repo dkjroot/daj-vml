@@ -11,10 +11,11 @@ from tree import Diagnostic
 
 DAJ_GBNF = r"""# DAJ Verified Meta-Language — Rust-style v0 GBNF grammar (llama.cpp compatible)
 root            ::= ws top-item (ws top-item)* ws
-top-item        ::= grant-decl | use-decl | type-decl | refine-decl | opaque-decl | arena-decl | buf-decl | symmap-decl | cap-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | reduce-decl | test-decl
+top-item        ::= grant-decl | use-decl | derive-decl | type-decl | refine-decl | opaque-decl | arena-decl | buf-decl | symmap-decl | cap-decl | bundle-decl | provider-decl | lemma-decl | fn-decl | kernel-decl | persist-decl | migrate-decl | scope-decl | model-decl | reduce-decl | test-decl | property-decl
 
 grant-decl      ::= "grant" ws1 (("fs.read" | "fs.write" | "net.https") ws1 string-lit | ("clock" | "gpu"))
 use-decl        ::= "use" ws1 ident ("::" ident)* ";"
+derive-decl     ::= "@derive(" ws ("json" | "cli" | "query") (ws "," ws ("json" | "cli" | "query"))* ws ")"
 type-decl       ::= "type" ws1 type-id ws "=" ws type-rhs
 refine-decl     ::= "refine" ws1 type-id size-param? ws "=" ws base-type ws1 "valid" ws1 single-expr
 opaque-decl     ::= "opaque" ws1 "type" ws1 type-id ws "=" ws type-rep ws1 "valid" ws1 single-expr
@@ -30,6 +31,7 @@ record-type     ::= "{" ws field-decl (ws "," ws field-decl)* ws "}"
 field-decl      ::= ident ws ":" ws base-type
 
 cap-decl        ::= "cap" ws1 type-id ws1 "model" ws1 ident ws ":" ws "[" number "]" type-id
+bundle-decl     ::= "bundle" ws1 type-id ws "{" ws param-decl (ws "," ws param-decl)* ws "}"
 provider-decl   ::= "@transactional" ws1 "spec" ws1 type-id
 lemma-decl      ::= "lemma" ws1 ident size-param? "(" ws param-list? ws ")" (ws "->" ws ident ws ":" ws base-type)? (nl indent ("pre" | "measure" | "post") ws1 single-expr)+ nl block
 
@@ -57,18 +59,21 @@ post-clause     ::= "post" ws1 single-expr
 example-clause  ::= "example" ws1 single-expr
 
 block           ::= "{" (ws stmt)* (ws expr)? ws "}"
-stmt            ::= ghost-let-stmt | let-stmt | set-stmt | return-stmt | assert-stmt | while-stmt | for-stmt | atomic-stmt | if-expr | match-expr | call-stmt
+stmt            ::= ghost-let-stmt | let-stmt | set-stmt | return-stmt | assert-stmt | trace-stmt | while-stmt | for-stmt | atomic-stmt | if-expr | match-expr | call-stmt
 ghost-let-stmt  ::= "ghost" ws1 "let" ws1 ident (ws ":" ws base-type)? ws "=" ws expr ";"
 let-stmt        ::= "let" (ws1 "mut")? ws1 ident (ws ":" ws base-type)? ws "=" ws expr ";"
 set-stmt        ::= postfix-expr ws "=" ws expr ";"
 return-stmt     ::= "return" ws1 expr ";"
 assert-stmt     ::= "assert" ws1 expr (ws1 "by" ws block)? ";"
+trace-stmt      ::= "trace" ws1 number ws "{" (ws "step" ws1 string-lit ws block)+ ws "}"
 call-stmt       ::= ("atomic_add(" ws "&" postfix-expr ws "," ws expr ws ");") | (ident "(" (ws expr (ws "," ws expr)*)? ws ");")
 atomic-stmt     ::= "atomic" ws1 "&" ident ws block
 while-stmt      ::= "while" ws1 single-expr (nl indent "inv" ws1 single-expr)+ nl indent "measure" ws1 single-expr nl block
 for-stmt        ::= "for" ws1 ident ws1 "in" ws1 single-expr ".." single-expr (nl indent "inv" ws1 single-expr)* nl block
 
 test-decl       ::= "test" ws1 string-lit ws block
+property-decl   ::= "property" ws1 string-lit (ws1 "trials" ws1 number)? (ws1 "seed" ws1 number)? ws block
+model-decl      ::= "model" ws1 type-id ("(" ws ident ws ":" ws number (ws "," ws ident ws ":" ws number)* ws ")")? ws "{" ws "init" ws1 expr ";" (ws "step" ws1 ident ws1 "when" ws1 expr ws "=>" ws expr ";")+ (ws "invariant" ws1 ident ws ":" ws expr ";")+ (ws "goal" ws1 ident ws ":" ws expr ";")* ws "}"
 
 persist-decl    ::= "persist" ws1 type-id "." ident ws1 "via" ws1 ident "(" ident ws "," ws ident ")" ws "{" (ws persist-item)+ ws "}"
 persist-item    ::= ("table" ws1 ident ws1 "key" ws1 ident ws1 "stamp" ws1 ident ";") | (("column" | "version") ws1 ident ws "=" ws ident ";") | ("frozen" ws1 ident ws "=" ws ident "." ident ws1 "from" ws1 ident ";") | reserve-item | ("requests" ws1 ident ";") | ("audit" ws1 ident ";")
@@ -104,7 +109,7 @@ atom            ::= if-expr | match-expr | atomic-stmt | adt-ctor | bracket-call
 adt-ctor        ::= (type-id | field-type) "::" ident ("(" (ws expr (ws "," ws expr)*)? ws ")")?
 if-expr         ::= "if" ws1 expr ws block (ws "else" ws block)?
 match-expr      ::= ("match" ws1 expr | "match_adt[" type-id "](" ws expr ws ")") ws "{" (ws pattern ws "=>" ws (block | expr) ",")+ ws "}"
-bracket-call    ::= ("valid" | "val" | "try_map" | "sim" | "gen" | "sum" | "guard" | "decide" | "decide_durable" | "release" | "release_durable" | "release_aggregate") "[" (type-id | expr) "](" (ws (expr | pair) (ws "," ws (expr | pair))*)? ws ")"
+bracket-call    ::= ("valid" | "val" | "try_map" | "sim" | "draw" | "gen" | "sum" | "guard" | "decide" | "decide_durable" | "release" | "release_durable" | "release_aggregate") "[" (base-type | expr) "](" (ws (expr | pair) (ws "," ws (expr | pair))*)? ws ")"
 call-expr       ::= (ident | type-id) "(" (ws expr (ws "," ws expr)*)? ws ")"
 record-lit      ::= "{" ws pair (ws "," ws pair)* ws "}"
 update-lit      ::= "{" ws ident ws1 "with" ws1 pair (ws "," ws pair)* ws "}"

@@ -32,7 +32,7 @@ def lex(source, *, domain=False):
         while i < len(line):
             if domain and line[i] == "@":
                 annotation = re.match(
-                    r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking|host|device|shared|notrap|ghost|tier1)\b",
+                    r"@(guaranteed|atomic|idempotent|transactional|service|concurrent|nonblocking|host|device|shared|notrap|ghost|tier1|derive)\b",
                     line[i:],
                 )
                 if annotation:
@@ -174,6 +174,18 @@ class Parser:
         self.need("model")
         return Node("cap", start.at, name, (self.named_type("model"),))
 
+    def bundle_decl(self):
+        start = self.take()
+        name = self.typename()
+        self.need("{")
+        fields = self.comma_list("}", lambda: self.named_type("param"))
+        if not fields:
+            self.error("capability bundle requires at least one capability loan field", code="CAPABILITY")
+        for f_n in fields:
+            if not f_n.children[0].value.startswith("&"):
+                self.error(f"bundle field {f_n.value} must be a capability loan (&Cap or &read Cap)", code="CAPABILITY")
+        return Node("bundle_decl", start.at, name, fields)
+
     def _adt_field(self):
         at = self.token.at
         if NAME.fullmatch(self.text) and self.text not in KEYWORDS and self.tokens[self.i + 1].text == ":":
@@ -307,11 +319,26 @@ class Parser:
         return Node("lemma", start.at, name, tuple(parts))
 
     def _is_type_item(self):
-        if self.text in {"type", "cap", "@transactional", "refine", "arena", "buf", "symmap", "policy"}:
+        if self.text in {"type", "cap", "@transactional", "@derive", "refine", "arena", "buf", "symmap", "policy", "bundle"}:
             return True
         return self.text == "opaque" and self.tokens[self.i + 1].text == "type"
 
     def _read_type_item(self):
+        if self.text == "@derive":
+            marker = self.take()
+            self.need("(")
+            fmts = self.comma_list(")", lambda: Node("name", self.token.at, self.name()))
+            if not fmts:
+                self.error("@derive requires at least one format (json, cli, query)")
+            for f_n in fmts:
+                if f_n.value not in {"json", "cli", "query"}:
+                    self.error(f"unknown @derive format {f_n.value!r}; expected json, cli or query")
+            if self.text != "type":
+                self.error("@derive must immediately precede a 'type' declaration")
+            target_t = self.tokens[self.i + 1].text
+            return Node("derive_decl", marker.at, target_t, fmts)
+        if self.text == "bundle":
+            return self.bundle_decl()
         if self.text == "@transactional":
             marker = self.take()
             self.need("spec")
@@ -569,6 +596,63 @@ class Parser:
             *items,
         ))
 
+    def model_decl(self):
+        start = self.take()
+        m_name = self.typename()
+        bounds = []
+        if self.accept("("):
+            def _read_bound():
+                b_at, b_key = self.token.at, self.name()
+                self.need(":")
+                v_at = self.token.at
+                if not self.text.isdecimal():
+                    self.error(f"expected integer bound for {b_key}", code="BOUND")
+                return Node("model_bound", b_at, b_key, (Node("number", v_at, self.take().text),))
+            bounds = list(self.comma_list(")", _read_bound))
+        self.need("{")
+        init_at = self.token.at
+        self.need("init")
+        init_expr = self.expr()
+        self.need(";")
+        steps = []
+        while self.text == "step":
+            st_at = self.take().at
+            st_name = self.name()
+            self.need("when")
+            guard_e = self.expr()
+            self.need("=>")
+            next_e = self.expr()
+            self.need(";")
+            steps.append(Node("model_step", st_at, st_name, (guard_e, next_e)))
+        if not steps:
+            self.error("model requires at least one 'step <name> when <guard> => <next>;' transition")
+        invs = []
+        while self.text == "invariant":
+            inv_at = self.take().at
+            inv_name = self.name()
+            self.need(":")
+            inv_e = self.expr()
+            self.need(";")
+            invs.append(Node("model_inv", inv_at, inv_name, (inv_e,)))
+        if not invs:
+            self.error("model requires at least one 'invariant <name>: <expr>;' clause")
+        goals = []
+        while self.text == "goal":
+            g_at = self.take().at
+            g_name = self.name()
+            self.need(":")
+            g_e = self.expr()
+            self.need(";")
+            goals.append(Node("model_goal", g_at, g_name, (g_e,)))
+        self.need("}")
+        return Node("model_decl", start.at, m_name, (
+            *bounds,
+            Node("model_init", init_at, "", (init_expr,)),
+            *steps,
+            *invs,
+            *goals,
+        ))
+
     def declaration(self):
         start = self.take()
         name = self.typename()
@@ -648,12 +732,14 @@ class Parser:
                 items.append(self.scope_decl())
             elif self.text == "pipeline":
                 items.append(self.pipeline_decl())
+            elif self.text == "model":
+                items.append(self.model_decl())
             else:
                 items.append(self.function())
         if not items or not any(n.tag in {
-            "fn", "kernel", "lemma", "persist_decl", "migrate_decl", "scope_decl", "pipeline_decl",
+            "fn", "kernel", "lemma", "persist_decl", "migrate_decl", "scope_decl", "pipeline_decl", "model_decl",
             "combinator_decl", "workgroup_decl", "float_fn_decl", "float_reduce_decl", "simd_fn_decl",
-            "type", "adt", "opaque_type", "refine", "cap", "arena", "buf_decl", "symmap_decl",
+            "type", "adt", "opaque_type", "refine", "cap", "bundle_decl", "arena", "buf_decl", "symmap_decl",
         } for n in items):
             self.error("expected at least one type, function, kernel, lemma, platform or device declaration")
         self.end()
@@ -799,6 +885,22 @@ class Parser:
             elif self.accept("return" if self.rust else "ret"):
                 item = Node("return", pos, "", (self.expr(),))
                 self.finish()
+            elif self.domain and self.text == "trace" and self.tokens[self.i + 1].text.isdigit():
+                self.take()
+                max_steps = self.take().text
+                self.need("{")
+                p_steps = []
+                while not self.accept("}"):
+                    st_at = self.token.at
+                    self.need("step")
+                    if self.text.startswith('"') and len(self.text) >= 2:
+                        st_lbl = self.take().text[1:-1]
+                    else:
+                        st_lbl = self.name()
+                    p_steps.append(Node("prop_step", st_at, st_lbl, (self.block(),)))
+                if not p_steps:
+                    self.error("trace requires at least one step block")
+                item = Node("trace", pos, max_steps, tuple(p_steps))
             elif self.domain and self.text == "ghost" and self.tokens[self.i + 1].text == "let":
                 g_at = self.take().at
                 if self.tokens[self.i + 1].text == "mut":
@@ -1014,6 +1116,14 @@ class Parser:
             arg = self.expr()
             self.need(")")
             return Node("sim", start.at, kind, (arg,))
+        if self.domain and self.text == "draw" and self.tokens[self.i + 1].text == "[":
+            self.take()
+            self.need("[")
+            kind_n = self.base()
+            self.need("]")
+            self.need("(")
+            self.need(")")
+            return Node("draw", start.at, kind_n.value)
         if self.accept("("):
             value = self.expr()
             self.need(")")
@@ -1285,6 +1395,27 @@ class Parser:
             label = self.name()
         return Node("test", start.at, label, (self.block(),))
 
+    def property_case(self):
+        start = self.take()
+        if self.text.startswith('"') and len(self.text) >= 2:
+            label = self.take().text[1:-1]
+            if not label.strip():
+                self.error("property label cannot be empty")
+        else:
+            label = self.name()
+        cfg = []
+        if self.accept("trials"):
+            t_at = self.token.at
+            if not self.text.isdecimal():
+                self.error("expected integer trial count after 'trials'")
+            cfg.append(Node("prop_trials", t_at, self.take().text))
+        if self.accept("seed"):
+            s_at = self.token.at
+            if not self.text.isdecimal():
+                self.error("expected integer seed after 'seed'")
+            cfg.append(Node("prop_seed", s_at, self.take().text))
+        return Node("property", start.at, label, (*cfg, self.block()))
+
 
 def parse(source, style="rust", *, fragment="module", domain=False):
     """No guesses about which spelling or which fragment was requested."""
@@ -1318,12 +1449,16 @@ def parse(source, style="rust", *, fragment="module", domain=False):
                     items.append(p.scope_decl())
                 elif p.text == "pipeline":
                     items.append(p.pipeline_decl())
+                elif p.text == "model":
+                    items.append(p.model_decl())
                 elif p.text == "test":
                     items.append(p.test_case())
+                elif p.text == "property":
+                    items.append(p.property_case())
                 else:
                     items.append(p.function())
-            if not any(n.tag == "test" for n in items):
-                p.error("expected at least one test block")
+            if not any(n.tag in {"test", "property"} for n in items):
+                p.error("expected at least one test or property block")
             root = Node("tests", p.token.at, "", tuple(items))
         elif fragment == "block":
             root = p.block()

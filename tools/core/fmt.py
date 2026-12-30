@@ -171,6 +171,8 @@ def _format_expr(node: Node, *, single_line: bool = False) -> str:
         return f"valid[{val}]({_format_expr(ch[0], single_line=single_line)})"
     if tag == "sim":
         return f"sim[{val}]({_format_expr(ch[0], single_line=single_line)})"
+    if tag == "draw":
+        return f"draw[{_format_base(val)}]()"
     if tag == "policy_call":
         op, pol = val.split(":", 1)
         args_s = ", ".join(_format_expr(c, single_line=single_line) for c in ch)
@@ -333,6 +335,14 @@ class _Emitter:
             return
         if node.tag == "provider":
             self.add(indent, f"@transactional spec {node.value}", node.at.line, end)
+            return
+        if node.tag == "derive_decl":
+            fmts_s = ", ".join(c.value for c in node.children)
+            self.add(indent, f"@derive({fmts_s})", node.at.line, end)
+            return
+        if node.tag == "bundle_decl":
+            fields_s = ", ".join(self.emit_named_type(f) for f in node.children)
+            self.add(indent, f"bundle {node.value} {{{fields_s}}}", node.at.line, end)
             return
         if node.tag == "cap":
             model = node.children[0]
@@ -530,6 +540,17 @@ class _Emitter:
         self.add(indent, f"test {label}", node.at.line, node.at.line)
         self.emit_block(block, indent, standalone_open=True)
 
+    def emit_property(self, node: Node, indent: int = 0):
+        *cfg, block = node.children
+        head_parts = [f'property "{node.value}"']
+        for c in cfg:
+            if c.tag == "prop_trials":
+                head_parts.append(f"trials {c.value}")
+            elif c.tag == "prop_seed":
+                head_parts.append(f"seed {c.value}")
+        self.add(indent, " ".join(head_parts), node.at.line, node.at.line)
+        self.emit_block(block, indent, standalone_open=True)
+
     def emit_platform_decl(self, node: Node, indent: int = 0):
         end = _max_line(node, self.closing)
         if node.tag == "migrate_decl":
@@ -577,6 +598,28 @@ class _Emitter:
                     self.add(indent + 1, f"spawn {sp.value} = {tgt_n.value}({cfg});", sp.at.line)
                 else:
                     self.add(indent + 1, f"spawn {sp.value} = {tgt_n.value};", sp.at.line)
+            self.add(indent, "}", end, end, close_brace=True)
+            return
+        if node.tag == "model_decl":
+            bounds = [c for c in node.children if c.tag == "model_bound"]
+            init_n = next(c for c in node.children if c.tag == "model_init")
+            steps = [c for c in node.children if c.tag == "model_step"]
+            invs = [c for c in node.children if c.tag == "model_inv"]
+            goals = [c for c in node.children if c.tag == "model_goal"]
+            b_str = (
+                "(" + ", ".join(f"{b.value}: {b.children[0].value}" for b in bounds) + ")"
+                if bounds else ""
+            )
+            self.add(indent, f"model {node.value}{b_str} {{", node.at.line, node.at.line)
+            self.add(indent + 1, f"init {_format_expr(init_n.children[0], single_line=True)};", init_n.at.line)
+            for st in steps:
+                g_s = _format_expr(st.children[0], single_line=True)
+                n_s = _format_expr(st.children[1], single_line=True)
+                self.add(indent + 1, f"step {st.value} when {g_s} => {n_s};", st.at.line)
+            for iv in invs:
+                self.add(indent + 1, f"invariant {iv.value}: {_format_expr(iv.children[0], single_line=True)};", iv.at.line)
+            for gl in goals:
+                self.add(indent + 1, f"goal {gl.value}: {_format_expr(gl.children[0], single_line=True)};", gl.at.line)
             self.add(indent, "}", end, end, close_brace=True)
             return
         if node.tag == "pipeline_decl":
@@ -718,6 +761,14 @@ class _Emitter:
                     self.emit_stmt(sub, indent + 1)
                 close = self.closing.get(proof_blk.at.line, _max_line(proof_blk, self.closing))
                 self.add(indent, "};", close, close, close_brace=True)
+            return
+        if tag == "trace":
+            self.add(indent, f"trace {item.value} {{", item.at.line, item.at.line)
+            for st in item.children:
+                self.add(indent + 1, f'step "{st.value}"', st.at.line, st.at.line)
+                self.emit_block(st.children[0], indent + 1, standalone_open=True)
+            close = self.closing.get(item.at.line, _max_line(item, self.closing))
+            self.add(indent, "}", close, close, close_brace=True)
             return
         if tag == "while":
             guard = _format_expr(item.children[0], single_line=True)
@@ -1023,7 +1074,7 @@ def detect_kind(source: str, fragment: str = "auto"):
             return "scope", tokens
         except Diagnostic:
             return "module", tokens
-    if first in {"pipeline", "combinator", "workgroup", "float_fn", "float_reduce", "simd_fn"}:
+    if first in {"pipeline", "model", "combinator", "workgroup", "float_fn", "float_reduce", "simd_fn"}:
         return "module", tokens
     if first == "reduce":
         return "reduce", tokens
@@ -1035,9 +1086,9 @@ def detect_kind(source: str, fragment: str = "auto"):
         return "spec", tokens
     if first == "use":
         return ("tests" if any(tok.text == "test" for tok in tokens) else "module"), tokens
-    if first == "test" or any(tok.text == "test" for tok in tokens):
+    if first in {"test", "property"} or any(tok.text in {"test", "property"} for tok in tokens):
         return "tests", tokens
-    if first in {"", "cap", "@transactional", "type", "refine", "opaque", "arena", "buf", "symmap", "grant", "policy"}:
+    if first in {"", "cap", "bundle", "@transactional", "@derive", "type", "refine", "opaque", "arena", "buf", "symmap", "grant", "policy"}:
         if first == "":
             return "types", tokens
         try:
@@ -1098,8 +1149,8 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
     else:
         ast = parse(source, "rust", fragment="types", domain=True)
 
-    _TYPE_TAGS = {"grant", "use_decl", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl", "policy_decl"}
-    _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl"}
+    _TYPE_TAGS = {"grant", "use_decl", "derive_decl", "type", "adt", "refine", "opaque_type", "cap", "bundle_decl", "provider", "arena", "buf_decl", "symmap_decl", "policy_decl"}
+    _PLATFORM_TAGS = {"persist_decl", "migrate_decl", "scope_decl", "pipeline_decl", "model_decl"}
     _DEVICE_TAGS = _Emitter.DEVICE_TAGS
     em = _Emitter(closing)
     if kind == "tests":
@@ -1114,6 +1165,8 @@ def format_source(source: str, *, fragment: str = "auto") -> str:
                 em.emit_lemma(child)
             elif child.tag == "test":
                 em.emit_test(child)
+            elif child.tag == "property":
+                em.emit_property(child)
             else:
                 em.emit_function(child)
     elif kind == "module":

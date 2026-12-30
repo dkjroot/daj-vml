@@ -244,6 +244,16 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
             elif child.tag == "cap":
                 m = child.children[0]
                 type_lines.append(f"cap {child.value} model {m.value}: {_format_base(m.children[0].value)}")
+            elif child.tag == "bundle_decl":
+                fs = ", ".join(f"{f.value}: {_format_base(f.children[0].value)}" for f in child.children)
+                type_lines.append(f"bundle {child.value} {{{fs}}}")
+            elif child.tag == "derive_decl":
+                fmts = ", ".join(c.value for c in child.children)
+                type_lines.append(f"@derive({fmts})")
+            elif child.tag == "model_decl":
+                b_parts = [f"{b.value}: {b.children[0].value}" for b in child.children if b.tag == "model_bound"]
+                b_s = f"({', '.join(b_parts)})" if b_parts else ""
+                type_lines.append(f"model {child.value}{b_s}")
             elif child.tag == "arena":
                 cap_n, node_t, id_t = child.children
                 type_lines.append(f"arena {child.value}[{cap_n.value}] of {node_t.value} as {id_t.value}")
