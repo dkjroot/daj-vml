@@ -879,11 +879,22 @@ class Catalogue:
             )
             if base_catalogue is not None:
                 pure = None
+        from cap_bundles import ast_uses_bundles_or_multicap, preprocess_bundle_ast
+
+        bundle_specs = {}
+        bundle_synth: set[str] = set()
+        base_bundles = base_catalogue.ctx.bundles if base_catalogue is not None else None
+        if ast_uses_bundles_or_multicap(raw_ast, base_bundles):
+            base_types = base_catalogue.types if base_catalogue is not None else None
+            raw_ast, bundle_specs, bundle_synth = preprocess_bundle_ast(
+                raw_ast, base_types=base_types, base_bundles=base_bundles
+            )
         guarded_policies = {}
-        guarded_synth: set[str] = set()
+        guarded_synth: set[str] = set(bundle_synth)
         if ast_uses_guarded(raw_ast):
             base_types = base_catalogue.types if base_catalogue is not None else None
-            ast, guarded_policies, guarded_synth = preprocess_guarded_ast(raw_ast, base_types=base_types)
+            ast, guarded_policies, g_synth = preprocess_guarded_ast(raw_ast, base_types=base_types)
+            guarded_synth.update(g_synth)
         else:
             ast = raw_ast
 
@@ -939,6 +950,8 @@ class Catalogue:
             tier1=tier1,
             imports_used=tuple(u.value for u in use_nodes),
         )
+        if bundle_specs:
+            cat.ctx.bundles.update(bundle_specs)
         if guarded_policies:
             cat.ctx.platform_policies.update(guarded_policies)
             cat.ctx.synthesized_entries.update(guarded_synth)

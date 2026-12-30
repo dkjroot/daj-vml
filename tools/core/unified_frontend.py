@@ -118,6 +118,7 @@ class UnifiedContext:
     platform_scopes: list[object] = field(default_factory=list)
     device_specs: list[object] = field(default_factory=list)
     payload_outcomes: dict[str, PayloadOutcomeInfo] = field(default_factory=dict)
+    bundles: dict[str, object] = field(default_factory=dict)
 
     def clone(self, *, module_name: str | None = None) -> "UnifiedContext":
         return UnifiedContext(
@@ -140,6 +141,7 @@ class UnifiedContext:
             platform_scopes=list(self.platform_scopes),
             device_specs=list(self.device_specs),
             payload_outcomes=dict(self.payload_outcomes),
+            bundles=dict(self.bundles),
         )
 
 

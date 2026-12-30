@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from cap_bundles import BundleSpec, collect_bundles_from_ast, format_expanded_bundle_param
+from core_ir import type_name
 from domain_library import Catalogue
 from explain import load_pure_library
 from fmt import _format_base, _format_expr, detect_kind
@@ -49,7 +51,14 @@ def _detect_checks_and_traps(fn_node: Node) -> tuple[int, str]:
     return explicit_checks, trap_status
 
 
-def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verified_record: dict | None = None) -> tuple[str, dict]:
+def _render_fn_interface(
+    fn_node: Node,
+    *,
+    types=None,
+    callee_planes=None,
+    verified_record: dict | None = None,
+    bundles: dict[str, BundleSpec] | None = None,
+) -> tuple[str, dict]:
     plane_info = infer_function_plane(fn_node, types=types, callee_planes=callee_planes, enforce_annotations=False)
     parts = [c for c in fn_node.children if c.tag != "block"]
     sizes = [p.value for p in parts if p.tag == "size"]
@@ -93,10 +102,24 @@ def _render_fn_interface(fn_node: Node, *, types=None, callee_planes=None, verif
     for p in params:
         raw_t = p.children[0].value
         mode, fmt_t = _param_mode(raw_t)
-        param_entries.append({"name": p.value, "type": fmt_t, "mode": mode})
-        param_strs.append(f"{p.value}: {fmt_t} {mode}")
-        if raw_t.startswith("&"):
-            caps_required.append({"param": p.value, "capability": fmt_t, "mode": mode})
+        b_name = type_name(raw_t) if raw_t.startswith("&") else ""
+        if b_name and bundles and b_name in bundles and not bundles[b_name].synthetic_multicap:
+            bspec = bundles[b_name]
+            rendered_p, exp_caps = format_expanded_bundle_param(p.value, raw_t, bspec)
+            param_entries.append({
+                "name": p.value,
+                "type": fmt_t,
+                "mode": mode,
+                "bundle": bspec.name,
+                "expanded": exp_caps,
+            })
+            param_strs.append(rendered_p)
+            caps_required.extend(exp_caps)
+        else:
+            param_entries.append({"name": p.value, "type": fmt_t, "mode": mode})
+            param_strs.append(f"{p.value}: {fmt_t} {mode}")
+            if raw_t.startswith("&"):
+                caps_required.append({"param": p.value, "capability": fmt_t, "mode": mode})
         if "Guarded[" in raw_t or "Secret[" in raw_t or "Decision[" in raw_t:
             guarded_io.append(f"in {p.value}: {fmt_t}")
     if "Guarded[" in res_type or "Secret[" in res_type or "Decision[" in res_type:
@@ -160,18 +183,32 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
         for imp_mod in getattr(catalogue, "imports_used", ()):
             type_lines.append(f"use {imp_mod};")
         opaques = getattr(getattr(catalogue, "ctx", None), "opaques", {})
+        bundles = getattr(getattr(catalogue, "ctx", None), "bundles", {})
+        synthesized = getattr(getattr(catalogue, "ctx", None), "synthesized_entries", set())
+        bundle_row_names = {f"{bname}BundleRow" for bname in bundles}
         for tname, dom in catalogue.types.items():
             rec = catalogue.records.get(tname)
             if not rec:
                 continue
+            if tname in bundle_row_names or tname.startswith("MultiCap__"):
+                continue
             full_source_chunks.append(rec["spec"])
-            if tname in opaques:
+            if tname in bundles:
+                bspec = bundles[tname]
+                fs = ", ".join(
+                    f"{bf.name}: {'&read ' if bf.readonly else '&'}{bf.cap_name}"
+                    for bf in bspec.fields
+                )
+                type_lines.append(f"bundle {bspec.name} {{{fs}}}")
+            elif tname in opaques:
                 type_lines.append(f"opaque type {tname}")
             else:
                 type_lines.append(rec["spec"].strip())
                 if dom.rule is not None and dom.rule.op == "bool" and dom.rule.value == "true":
                     valid_true_types.append(tname)
         for fname, (spec_src, body_src) in catalogue.raw.items():
+            if "__via_" in fname and fname in synthesized:
+                continue
             full_source_chunks.append(spec_src + "\n" + body_src)
             ast = parse(body_src, "rust", fragment="module", domain=True)
             fn_node = next(c for c in ast.children if c.tag in {"fn", "kernel"})
@@ -180,6 +217,7 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
                 types=catalogue.types,
                 callee_planes=callee_planes,
                 verified_record=catalogue.records.get(fname),
+                bundles=bundles,
             )
             callee_planes[fname] = meta["plane"]
             fn_blocks.append(text)
@@ -194,6 +232,11 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
             ast = parse(source, "rust", fragment="module", domain=False)
         callee_planes = {}
         types = catalogue.types if catalogue else None
+        base_bundles = getattr(getattr(catalogue, "ctx", None), "bundles", None)
+        try:
+            bundles = collect_bundles_from_ast(ast, base_bundles)
+        except Diagnostic:
+            bundles = dict(base_bundles or {})
         for child in ast.children:
             if child.tag == "grant":
                 g_line = f'grant {child.value} "{child.children[0].value}"' if child.children else f"grant {child.value}"
@@ -294,7 +337,9 @@ def build_interface_view(source: str | None = None, *, catalogue: Catalogue | No
                 res_n = next(c for c in child.children if c.tag == "result")
                 type_lines.append(f"simd_fn {child.value}({', '.join(ps)}) -> {res_n.children[0].value}")
             elif child.tag in {"fn", "kernel"}:
-                text, meta = _render_fn_interface(child, types=types, callee_planes=callee_planes)
+                text, meta = _render_fn_interface(
+                    child, types=types, callee_planes=callee_planes, bundles=bundles
+                )
                 callee_planes[meta["name"]] = meta["plane"]
                 fn_blocks.append(text)
                 fn_metas.append(meta)

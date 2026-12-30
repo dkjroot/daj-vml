@@ -568,21 +568,29 @@ class FastEditSession:
         fn_items: list[tuple[str, str, int, Node]] = []
 
         # 1. Register types & synthesized container headers across the DAG (cached per module prefix SHA chain).
+        from cap_bundles import ast_uses_bundles_or_multicap, preprocess_bundle_ast
+
         prefix_sha = ""
         for mod_owner, mod_sha, ast in dag:
             prefix_sha = _sha256_text(f"{prefix_sha}:{mod_owner}:{mod_sha}")
             cached_mt = self._mod_type_cache.get(prefix_sha)
             if cached_mt is not None:
-                c_types, c_trevs, c_hdrs, c_hrevs, c_ctx = cached_mt
+                c_types, c_trevs, c_hdrs, c_hrevs, c_ctx, c_ast = cached_mt
                 types = dict(c_types)
                 type_revs = dict(c_trevs)
                 headers = dict(c_hdrs)
                 header_iface_revs = dict(c_hrevs)
                 ctx = c_ctx.clone(module_name=module_name)
-                for ord_i, child in enumerate(ast.children):
+                for ord_i, child in enumerate(c_ast.children):
                     if child.tag == "fn":
                         fn_items.append((mod_owner, mod_sha, ord_i, child))
                 continue
+            if ast_uses_bundles_or_multicap(ast, ctx.bundles):
+                ast, b_specs, b_synth = preprocess_bundle_ast(
+                    ast, base_types=types, base_bundles=ctx.bundles
+                )
+                ctx.bundles.update(b_specs)
+                ctx.synthesized_entries.update(b_synth)
             mod_derives: list[tuple[Node, str, tuple[str, ...]]] = []
             for ord_i, child in enumerate(ast.children):
                 if child.tag == "derive_decl":
@@ -614,7 +622,7 @@ class FastEditSession:
                 for fn_s in d_fns:
                     header_iface_revs[fn_s] = revision(headers[fn_s])
             self._mod_type_cache[prefix_sha] = (
-                dict(types), dict(type_revs), dict(headers), dict(header_iface_revs), ctx.clone()
+                dict(types), dict(type_revs), dict(headers), dict(header_iface_revs), ctx.clone(), ast
             )
 
         type_sig_hash = _sha256_text(repr(sorted(type_revs.items())))

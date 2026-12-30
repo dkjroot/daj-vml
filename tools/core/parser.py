@@ -178,7 +178,16 @@ class Parser:
         start = self.take()
         name = self.typename()
         self.need("{")
-        fields = self.comma_list("}", lambda: self.named_type("param"))
+        items = []
+        if not self.accept("}"):
+            while True:
+                items.append(self.named_type("param"))
+                if self.accept("}"):
+                    break
+                self.need(",")
+                if self.accept("}"):
+                    break
+        fields = tuple(items)
         if not fields:
             self.error("capability bundle requires at least one capability loan field", code="CAPABILITY")
         for f_n in fields:
