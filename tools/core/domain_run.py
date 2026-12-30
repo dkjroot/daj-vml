@@ -28,7 +28,8 @@ COMPARE = {"==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
 
 
 class Machine:
-    def __init__(self, types, functions, fuel=100000, *, rec_measures=None, rec_sccs=None):
+    def __init__(self, types, functions, fuel=100000, *, rec_measures=None, rec_sccs=None,
+                 skip_verified_contracts=False):
         self.types, self.functions = types, functions
         self.fuel = fuel
         self.state = self.entry = self.frame = self.model = None
@@ -36,6 +37,7 @@ class Machine:
         self.length = 0
         self.rec_measures = dict(rec_measures or {})
         self.rec_sccs = dict(rec_sccs or {})
+        self.skip_verified_contracts = bool(skip_verified_contracts)
         self._call_stack = []
         self._tail_target = None
 
@@ -153,6 +155,19 @@ class Machine:
         return m_expr, val
 
     def run(self, fn, inputs):
+        if (
+            self.skip_verified_contracts
+            and not fn.loan
+            and not fn.sizes
+            and fn.measure is None
+            and fn.name not in self.rec_measures
+        ):
+            try:
+                return self.eval(fn.body, inputs)
+            except Propagate as error:
+                return {"err": error.args[0]}
+            except Returned as done:
+                return done.args[0]
         parent = self.model, self.entry, self.frame, self.lengths, self.length
         prev_tail_target = self._tail_target
         self.enter(fn, inputs)

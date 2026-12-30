@@ -73,7 +73,7 @@ for-stmt        ::= "for" ws1 ident ws1 "in" ws1 single-expr ".." single-expr (n
 
 test-decl       ::= "test" ws1 string-lit ws block
 property-decl   ::= "property" ws1 string-lit (ws1 "trials" ws1 number)? (ws1 "seed" ws1 number)? ws block
-model-decl      ::= "model" ws1 type-id ("(" ws ident ws ":" ws number (ws "," ws ident ws ":" ws number)* ws ")")? ws "{" ws "init" ws1 expr ";" (ws "step" ws1 ident ws1 "when" ws1 expr ws "=>" ws expr ";")+ (ws "invariant" ws1 ident ws ":" ws expr ";")+ (ws "goal" ws1 ident ws ":" ws expr ";")* ws "}"
+model-decl      ::= "model" ws1 type-id ("(" ws ident ws ":" ws number (ws "," ws ident ws ":" ws number)* ws ")")? ws "{" ws "init" ws1 expr ";" (ws "step" ws1 ident ws1 "when" ws1 or-expr ws "=>" ws expr ";")+ (ws "invariant" ws1 ident ws ":" ws expr ";")+ (ws "goal" ws1 ident ws ":" ws expr ";")* ws "}"
 
 persist-decl    ::= "persist" ws1 type-id "." ident ws1 "via" ws1 ident "(" ident ws "," ws ident ")" ws "{" (ws persist-item)+ ws "}"
 persist-item    ::= ("table" ws1 ident ws1 "key" ws1 ident ws1 "stamp" ws1 ident ";") | (("column" | "version") ws1 ident ws "=" ws ident ";") | ("frozen" ws1 ident ws "=" ws ident "." ident ws1 "from" ws1 ident ";") | reserve-item | ("requests" ws1 ident ";") | ("audit" ws1 ident ";")

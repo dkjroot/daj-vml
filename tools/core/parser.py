@@ -619,7 +619,7 @@ class Parser:
             st_at = self.take().at
             st_name = self.name()
             self.need("when")
-            guard_e = self.expr()
+            guard_e = self.expr(2)
             self.need("=>")
             next_e = self.expr()
             self.need(";")
