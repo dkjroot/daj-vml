@@ -1,0 +1,164 @@
+grant fs.read "."
+use layer0::fs;
+type NfaTable16 = {init_mask: u32, accept_mask: u32, accept_empty: bool, f0: u32, f1: u32, f2: u32, f3: u32, f4: u32, f5: u32, f6: u32, f7: u32, f8: u32, f9: u32, f10: u32, f11: u32, f12: u32, f13: u32, f14: u32, f15: u32} valid init_mask <= 65535 and accept_mask <= 65535 and f0 <= 65535 and f1 <= 65535 and f2 <= 65535 and f3 <= 65535 and f4 <= 65535 and f5 <= 65535 and f6 <= 65535 and f7 <= 65535 and f8 <= 65535 and f9 <= 65535 and f10 <= 65535 and f11 <= 65535 and f12 <= 65535 and f13 <= 65535 and f14 <= 65535 and f15 <= 65535
+type GrepSummary = {matching_lines: u32, total_lines: u32, first_match_line: u32, scanned_bytes: u32} valid matching_lines <= total_lines and total_lines <= 4096 and scanned_bytes <= 4096
+@guaranteed
+fn bitor16(a: u32, b: u32) -> r: u32
+  pre a <= 65535 and b <= 65535
+  post r <= 65535
+  post a == 0 and b == 0 => r == 0
+  post a == 65535 or b == 65535 => r == 65535
+{
+  let d0: u32 = if a % 2 == 1 or b % 2 == 1 { 1 } else { 0 };
+  let d1: u32 = if a / 2 % 2 == 1 or b / 2 % 2 == 1 { 2 } else { 0 };
+  let d2: u32 = if a / 4 % 2 == 1 or b / 4 % 2 == 1 { 4 } else { 0 };
+  let d3: u32 = if a / 8 % 2 == 1 or b / 8 % 2 == 1 { 8 } else { 0 };
+  let d4: u32 = if a / 16 % 2 == 1 or b / 16 % 2 == 1 { 16 } else { 0 };
+  let d5: u32 = if a / 32 % 2 == 1 or b / 32 % 2 == 1 { 32 } else { 0 };
+  let d6: u32 = if a / 64 % 2 == 1 or b / 64 % 2 == 1 { 64 } else { 0 };
+  let d7: u32 = if a / 128 % 2 == 1 or b / 128 % 2 == 1 { 128 } else { 0 };
+  let d8: u32 = if a / 256 % 2 == 1 or b / 256 % 2 == 1 { 256 } else { 0 };
+  let d9: u32 = if a / 512 % 2 == 1 or b / 512 % 2 == 1 { 512 } else { 0 };
+  let d10: u32 = if a / 1024 % 2 == 1 or b / 1024 % 2 == 1 { 1024 } else { 0 };
+  let d11: u32 = if a / 2048 % 2 == 1 or b / 2048 % 2 == 1 { 2048 } else { 0 };
+  let d12: u32 = if a / 4096 % 2 == 1 or b / 4096 % 2 == 1 { 4096 } else { 0 };
+  let d13: u32 = if a / 8192 % 2 == 1 or b / 8192 % 2 == 1 { 8192 } else { 0 };
+  let d14: u32 = if a / 16384 % 2 == 1 or b / 16384 % 2 == 1 { 16384 } else { 0 };
+  let d15: u32 = if a / 32768 % 2 == 1 or b / 32768 % 2 == 1 { 32768 } else { 0 };
+  d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15
+}
+@guaranteed
+fn bitand16(a: u32, b: u32) -> r: u32
+  pre a <= 65535 and b <= 65535
+  post r <= 65535
+  post a == 0 or b == 0 => r == 0
+  post a == 65535 and b == 65535 => r == 65535
+{
+  let d0: u32 = if a % 2 == 1 and b % 2 == 1 { 1 } else { 0 };
+  let d1: u32 = if a / 2 % 2 == 1 and b / 2 % 2 == 1 { 2 } else { 0 };
+  let d2: u32 = if a / 4 % 2 == 1 and b / 4 % 2 == 1 { 4 } else { 0 };
+  let d3: u32 = if a / 8 % 2 == 1 and b / 8 % 2 == 1 { 8 } else { 0 };
+  let d4: u32 = if a / 16 % 2 == 1 and b / 16 % 2 == 1 { 16 } else { 0 };
+  let d5: u32 = if a / 32 % 2 == 1 and b / 32 % 2 == 1 { 32 } else { 0 };
+  let d6: u32 = if a / 64 % 2 == 1 and b / 64 % 2 == 1 { 64 } else { 0 };
+  let d7: u32 = if a / 128 % 2 == 1 and b / 128 % 2 == 1 { 128 } else { 0 };
+  let d8: u32 = if a / 256 % 2 == 1 and b / 256 % 2 == 1 { 256 } else { 0 };
+  let d9: u32 = if a / 512 % 2 == 1 and b / 512 % 2 == 1 { 512 } else { 0 };
+  let d10: u32 = if a / 1024 % 2 == 1 and b / 1024 % 2 == 1 { 1024 } else { 0 };
+  let d11: u32 = if a / 2048 % 2 == 1 and b / 2048 % 2 == 1 { 2048 } else { 0 };
+  let d12: u32 = if a / 4096 % 2 == 1 and b / 4096 % 2 == 1 { 4096 } else { 0 };
+  let d13: u32 = if a / 8192 % 2 == 1 and b / 8192 % 2 == 1 { 8192 } else { 0 };
+  let d14: u32 = if a / 16384 % 2 == 1 and b / 16384 % 2 == 1 { 16384 } else { 0 };
+  let d15: u32 = if a / 32768 % 2 == 1 and b / 32768 % 2 == 1 { 32768 } else { 0 };
+  d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15
+}
+@guaranteed
+fn nfa_follow16(active: u32, tbl: NfaTable16) -> r: u32
+  pre active <= 65535
+  post r <= 65535
+{
+  let r0: u32 = if active % 2 == 1 { tbl.f0 } else { 0 };
+  let r1: u32 = if active / 2 % 2 == 1 { bitor16(r0, tbl.f1) } else { r0 };
+  let r2: u32 = if active / 4 % 2 == 1 { bitor16(r1, tbl.f2) } else { r1 };
+  let r3: u32 = if active / 8 % 2 == 1 { bitor16(r2, tbl.f3) } else { r2 };
+  let r4: u32 = if active / 16 % 2 == 1 { bitor16(r3, tbl.f4) } else { r3 };
+  let r5: u32 = if active / 32 % 2 == 1 { bitor16(r4, tbl.f5) } else { r4 };
+  let r6: u32 = if active / 64 % 2 == 1 { bitor16(r5, tbl.f6) } else { r5 };
+  let r7: u32 = if active / 128 % 2 == 1 { bitor16(r6, tbl.f7) } else { r6 };
+  let r8: u32 = if active / 256 % 2 == 1 { bitor16(r7, tbl.f8) } else { r7 };
+  let r9: u32 = if active / 512 % 2 == 1 { bitor16(r8, tbl.f9) } else { r8 };
+  let r10: u32 = if active / 1024 % 2 == 1 { bitor16(r9, tbl.f10) } else { r9 };
+  let r11: u32 = if active / 2048 % 2 == 1 { bitor16(r10, tbl.f11) } else { r10 };
+  let r12: u32 = if active / 4096 % 2 == 1 { bitor16(r11, tbl.f12) } else { r11 };
+  let r13: u32 = if active / 8192 % 2 == 1 { bitor16(r12, tbl.f13) } else { r12 };
+  let r14: u32 = if active / 16384 % 2 == 1 { bitor16(r13, tbl.f14) } else { r13 };
+  if active / 32768 % 2 == 1 {
+    bitor16(r14, tbl.f15)
+  } else {
+    r14
+  }
+}
+@guaranteed
+fn grep_scan_buffer(buf: FsBuf, lut: [256]u32, tbl: NfaTable16, anchored: bool) -> r: GrepSummary
+  post r.matching_lines <= r.total_lines and r.total_lines <= buf.used
+  post r.scanned_bytes == buf.used
+  post buf.used == 0 => r.matching_lines == 0 and r.total_lines == 0 and r.first_match_line == 0
+{
+  let mut idx: u32 = 0;
+  let mut active: u32 = 0;
+  let mut at_line_start: bool = true;
+  let mut in_unterminated_line: bool = false;
+  let mut line_has_bytes: bool = false;
+  let mut sub_matched: bool = tbl.accept_empty;
+  let mut total_lines: u32 = 0;
+  let mut matching_lines: u32 = 0;
+  let mut first_match_line: u32 = 0;
+  while idx < buf.used
+    inv idx <= buf.used
+    inv active <= 65535
+    inv matching_lines <= total_lines
+    inv matching_lines == 0 => first_match_line == 0
+    inv (in_unterminated_line => total_lines < idx) and (not in_unterminated_line => total_lines <= idx)
+    measure buf.used - idx
+  {
+    let ch: u8 = buf.data[idx];
+    if ch == 10 {
+      let line_ok: bool = if anchored {
+        if line_has_bytes {
+          bitand16(active, tbl.accept_mask) > 0
+        } else {
+          tbl.accept_empty
+        }
+      } else {
+        sub_matched
+      };
+      total_lines = total_lines + 1;
+      if line_ok {
+        matching_lines = matching_lines + 1;
+        if first_match_line == 0 { first_match_line = total_lines; }
+      }
+      active = 0;
+      at_line_start = true;
+      in_unterminated_line = false;
+      line_has_bytes = false;
+      sub_matched = tbl.accept_empty;
+    } else {
+      in_unterminated_line = true;
+      let is_trailing_cr: bool = ch == 13 and (idx + 1 == buf.used or buf.data[idx + 1] == 10);
+      if not is_trailing_cr {
+        let sym_mask: u32 = lut[u32(ch)] % 65536;
+        if anchored {
+          if at_line_start {
+            active = bitand16(tbl.init_mask, sym_mask);
+            at_line_start = false;
+          } else {
+            active = bitand16(nfa_follow16(active, tbl), sym_mask);
+          }
+        } else {
+          let reach: u32 = bitor16(nfa_follow16(active, tbl), tbl.init_mask);
+          active = bitand16(reach, sym_mask);
+          if bitand16(active, tbl.accept_mask) > 0 { sub_matched = true; }
+        }
+        line_has_bytes = true;
+      }
+    }
+    idx = idx + 1;
+  }
+  if in_unterminated_line {
+    let tail_ok: bool = if anchored {
+      if line_has_bytes {
+        bitand16(active, tbl.accept_mask) > 0
+      } else {
+        tbl.accept_empty
+      }
+    } else {
+      sub_matched
+    };
+    total_lines = total_lines + 1;
+    if tail_ok {
+      matching_lines = matching_lines + 1;
+      if first_match_line == 0 { first_match_line = total_lines; }
+    }
+  }
+  {matching_lines: matching_lines, total_lines: total_lines, first_match_line: first_match_line, scanned_bytes: buf.used}
+}

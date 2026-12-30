@@ -238,6 +238,10 @@ class Machine:
 
     def loop(self, loop, env):
         condition, *invariants, measure, body = loop.args
+        if self.skip_verified_contracts:
+            while self.eval(condition, env):
+                self.steps(body.args, env)
+            return
         previous = None
         while True:
             for inv in invariants:

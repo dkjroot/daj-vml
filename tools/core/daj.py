@@ -165,6 +165,11 @@ def main(argv=None):
     codec_cmd.add_argument("--type", help="target validated type name (defaults to @derive declarations in path)")
     codec_cmd.add_argument("--formats", help="comma-separated formats (json,cli,query)")
     codec_cmd.add_argument("--json", action="store_true")
+    btools_cmd = sub.add_parser("bench-tools", help="verify and benchmark daj_grep, daj_jq and daj_fd across Wasmtime and ISO C99")
+    btools_cmd.add_argument("--trials", type=int, default=5, help="benchmark trials per workload")
+    btools_cmd.add_argument("--cache-dir", type=Path, help="optional ProofCache directory")
+    btools_cmd.add_argument("--out", type=Path, help="fresh JSON output path for benchmark report")
+    btools_cmd.add_argument("--json", action="store_true")
     cert_cmd = sub.add_parser("certify", help="generate or solver-free verify a .dajcert proof certificate")
     cert_cmd.add_argument("path", type=Path)
     cert_cmd.add_argument("--against", type=Path, help="optional standalone approved declaration")
@@ -426,6 +431,9 @@ def main(argv=None):
             return command(args)
         if args.command == "codec":
             from derived_codecs import command
+            return command(args)
+        if args.command == "bench-tools":
+            from real_tools_bench import command
             return command(args)
         if args.command == "certify":
             from certificates import command

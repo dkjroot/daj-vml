@@ -874,7 +874,9 @@ def _derive_record_format_daj(
     out.append(_key_match_fn_daj(t_low, fmt, field_names))
     match_fn = f"codec_match_{fmt}_key_{t_low}"
 
-    all_unsigned = all(pr in {"u8", "u32"} for _, _, pr, _ in fields)
+    unsigned_fids = [i for i, (_, _, pr, _) in enumerate(fields) if pr in {"u8", "u32"}]
+    non_unsigned_fids = [i for i in range(k_count) if i not in unsigned_fids]
+    all_unsigned = len(unsigned_fids) == k_count
 
     def build_member_step(step_idx: int) -> str:
         km_v = f"km_{step_idx}"
@@ -891,18 +893,9 @@ def _derive_record_format_daj(
         else:
             lines.append(f"  let {pval_v}: u32 = {km_v}.next;")
         lines.append(f"  let {pk_shared}: CodecPeek11 = codec_peek11(raw, {pval_v});")
-        u64_shared: tuple[str, str] | None = None
-        if all_unsigned:
-            ds_sh = f"ds_step_{step_idx}"
-            n64_sh = f"n64_step_{step_idx}"
-            lines.extend([
-                f"  let {ds_sh}: CodecDecSpan = try codec_parse_dec10({pk_shared});",
-                f"  let {n64_sh}: u64 = codec_dec10_value({ds_sh}.dec);",
-            ])
-            u64_shared = (n64_sh, f"{ds_sh}.next")
 
-        def build_fid_branch(f_i: int) -> str:
-            fname_i, fkind_i, prim_i, is_nom_i = fields[f_i]
+        def build_single_fid_body(f_i: int, u64_sh: tuple[str, str] | None) -> str:
+            _, fkind_i, prim_i, is_nom_i = fields[f_i]
             p_stmts, fv_var, np_var = _parse_value_stmts(
                 f"s{step_idx}_f{f_i}",
                 pval_v,
@@ -910,7 +903,7 @@ def _derive_record_format_daj(
                 prim_i,
                 is_nom_i,
                 shared_pk=pk_shared,
-                shared_u64=u64_shared,
+                shared_u64=u64_sh,
             )
             seen_fields = ", ".join(
                 f"seen{j}: {'true' if j == f_i else f'st.seen{j}'}" for j in range(k_count)
@@ -918,36 +911,48 @@ def _derive_record_format_daj(
             val_fields = ", ".join(
                 f"v{j}: {fv_var if j == f_i else f'st.v{j}'}" for j in range(k_count)
             )
-            blk = "\n".join([
+            return "\n".join([
                 f"    if st.seen{f_i} {{ return err(duplicate_field); }}",
                 p_stmts,
                 f"    st = {{pos: {np_var}, {seen_fields}, {val_fields}}};",
             ])
-            if f_i == k_count - 1:
-                return "{\n" + blk + "\n  }"
-            nested = build_fid_branch(f_i + 1)
-            if f_i == k_count - 2:
-                return f"if {km_v}.fid == {f_i} {{\n{blk}\n  }} else {nested}"
-            return f"if {km_v}.fid == {f_i} {{\n{blk}\n  }} else {{\n  {nested}\n  }}"
 
-        if k_count == 1:
-            _, fkind_0, prim_0, is_nom_0 = fields[0]
-            p_stmts0, fv_var0, np_var0 = _parse_value_stmts(
-                f"s{step_idx}_f0",
-                pval_v,
-                fkind_0,
-                prim_0,
-                is_nom_0,
-                shared_pk=pk_shared,
-                shared_u64=u64_shared,
-            )
+        def build_fid_list_stmt(fids: list[int], u64_sh: tuple[str, str] | None) -> str:
+            if len(fids) == 1:
+                return build_single_fid_body(fids[0], u64_sh)
+            f0 = fids[0]
+            b0 = build_single_fid_body(f0, u64_sh)
+            if len(fids) == 2:
+                b1 = build_single_fid_body(fids[1], u64_sh)
+                return f"  if {km_v}.fid == {f0} {{\n{b0}\n  }} else {{\n{b1}\n  }}"
+            rest = build_fid_list_stmt(fids[1:], u64_sh)
+            return f"  if {km_v}.fid == {f0} {{\n{b0}\n  }} else {{\n{rest}\n  }}"
+
+        if all_unsigned:
+            ds_sh = f"ds_step_{step_idx}"
+            n64_sh = f"n64_step_{step_idx}"
             lines.extend([
-                "  if st.seen0 { return err(duplicate_field); }",
-                p_stmts0,
-                f"  st = {{pos: {np_var0}, seen0: true, v0: {fv_var0}}};",
+                f"  let {ds_sh}: CodecDecSpan = try codec_parse_dec10({pk_shared});",
+                f"  let {n64_sh}: u64 = codec_dec10_value({ds_sh}.dec);",
+                build_fid_list_stmt(unsigned_fids, (n64_sh, f"{ds_sh}.next")),
             ])
+        elif len(unsigned_fids) >= 2 and non_unsigned_fids:
+            ds_sh = f"ds_step_{step_idx}"
+            n64_sh = f"n64_step_{step_idx}"
+            u_cond = " or ".join(f"{km_v}.fid == {fi}" for fi in unsigned_fids)
+            u_body = build_fid_list_stmt(unsigned_fids, (n64_sh, f"{ds_sh}.next"))
+            nu_body = build_fid_list_stmt(non_unsigned_fids, None)
+            lines.append(
+                f"  if {u_cond} {{\n"
+                f"    let {ds_sh}: CodecDecSpan = try codec_parse_dec10({pk_shared});\n"
+                f"    let {n64_sh}: u64 = codec_dec10_value({ds_sh}.dec);\n"
+                f"{u_body}\n"
+                f"  }} else {{\n"
+                f"{nu_body}\n"
+                f"  }}"
+            )
         else:
-            lines.append("  " + build_fid_branch(0))
+            lines.append(build_fid_list_stmt(list(range(k_count)), None))
         return "\n".join(lines)
 
     init_seen = ", ".join(f"seen{i}: false" for i in range(k_count))

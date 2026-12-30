@@ -1,0 +1,74 @@
+grant fs.read "."
+use layer0::fs;
+type AmountCents = u32 valid it <= 99999
+type DeptCode = u8 valid it <= 99
+@derive(json)
+type LogRecord = {dept: DeptCode, amount: AmountCents, active: bool} valid true
+type JqSummary = {total_rows: u32, matched_rows: u32, sum_amount: u64, max_amount: u32} valid matched_rows <= total_rows and total_rows <= 4096
+fn jq_extract_line(buf: FsBuf, start: u32, end: u32) -> r: CodecBuf ! CodecError
+  pre start <= end and end <= buf.used
+  post r is ok(cb) => (cb.used == end - start)
+{
+  let span: u32 = end - start;
+  if span > 256 { return err(buf_full); }
+  let mut arr: [256]u8 = zeros(256);
+  let mut k: u32 = 0;
+  while k < span
+    inv k <= span and span <= 256 and start + span == end and end <= buf.used
+    measure span - k
+  {
+    arr[k] = buf.data[start + k];
+    k = k + 1;
+  }
+  ok({used: span, data: arr})
+}
+fn jq_skip_line_ws(buf: FsBuf, start: u32) -> r: u32
+  pre start <= buf.used
+  post start <= r and r <= buf.used
+{
+  let mut p: u32 = start;
+  while p < buf.used and (buf.data[p] == 10 or buf.data[p] == 13 or buf.data[p] == 32 or buf.data[p] == 9)
+    inv start <= p and p <= buf.used
+    measure buf.used - p
+  {
+    p = p + 1;
+  }
+  p
+}
+fn jq_filter_ndjson(buf: FsBuf, target_dept: DeptCode, min_amount: u32) -> r: JqSummary ! CodecError
+  post r is ok(s) => s.matched_rows <= s.total_rows and s.total_rows <= buf.used
+  post r is ok(s) => buf.used == 0 => s.total_rows == 0 and s.matched_rows == 0 and s.sum_amount == 0
+{
+  let mut pos: u32 = jq_skip_line_ws(buf, 0);
+  let mut total_rows: u32 = 0;
+  let mut matched_rows: u32 = 0;
+  let mut sum_amount: u64 = 0;
+  let mut max_amount: u32 = 0;
+  while pos < buf.used
+    inv pos <= buf.used
+    inv matched_rows <= total_rows and total_rows <= pos
+    inv sum_amount <= u64(matched_rows) * 99999
+    measure buf.used - pos
+  {
+    let mut end_pos: u32 = pos + 1;
+    while end_pos < buf.used and buf.data[end_pos] != 10
+      inv pos < end_pos and end_pos <= buf.used
+      measure buf.used - end_pos
+    {
+      end_pos = end_pos + 1;
+    }
+    let clean_end: u32 = if buf.data[end_pos - 1] == 13 { end_pos - 1 } else { end_pos };
+    let line_cb: CodecBuf = try jq_extract_line(buf, pos, clean_end);
+    let rec: LogRecord = try decode_json_logrecord(line_cb);
+    total_rows = total_rows + 1;
+    let amt: u32 = u32(rec.amount);
+    if rec.active and u8(rec.dept) == u8(target_dept) and amt >= min_amount {
+      matched_rows = matched_rows + 1;
+      sum_amount = sum_amount + u64(amt);
+      if amt > max_amount { max_amount = amt; }
+    }
+    let next_start: u32 = if end_pos < buf.used { end_pos + 1 } else { end_pos };
+    pos = jq_skip_line_ws(buf, next_start);
+  }
+  ok({total_rows: total_rows, matched_rows: matched_rows, sum_amount: sum_amount, max_amount: max_amount})
+}

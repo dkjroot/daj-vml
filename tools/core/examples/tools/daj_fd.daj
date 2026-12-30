@@ -1,0 +1,114 @@
+grant fs.read "."
+use layer0::fs;
+type FdEntryMatch = {matched: bool, byte_len: u32, synced: bool} valid byte_len <= 4096
+type FdScanSummary = {total_entries: u32, matched_entries: u32, first_match_index: u32} valid matched_entries <= total_entries and total_entries <= 4096
+@guaranteed
+fn fd_slice_eq(path: FsPath, query: FsPath, offset: u32) -> r: bool
+  pre offset + query.used <= path.used
+  post query.used == 0 => r
+{
+  let mut j: u32 = 0;
+  while j < query.used
+    inv j <= query.used and offset + query.used <= path.used
+    measure query.used - j
+  {
+    if path.data[offset + j] != query.data[j] { return false; }
+    j = j + 1;
+  }
+  true
+}
+@guaranteed
+fn fd_path_matches(path: FsPath, query: FsPath, suffix_only: bool) -> r: bool
+  post path.used == 0 => not r
+{
+  if not fs_path_is_safe(path) { return false; }
+  if query.used == 0 { return true; }
+  if query.used > path.used { return false; }
+  if suffix_only { return fd_slice_eq(path, query, path.used - query.used); }
+  let limit: u32 = path.used - query.used;
+  let mut off: u32 = 0;
+  while off <= limit
+    inv off <= limit + 1 and limit + query.used == path.used
+    measure limit + 1 - off
+  {
+    if fd_slice_eq(path, query, off) { return true; }
+    off = off + 1;
+  }
+  false
+}
+fn fd_check_entry(dir: &read DirRead, slot: FsSlotId, path: FsPath, query: FsPath, suffix_only: bool, min_bytes: u32) -> r: FdEntryMatch ! FsError
+  post path.used == 0 => r is err(path_escaped)
+  post r is ok(m) => m.byte_len <= 4096
+{
+  let st: FsSlot = try fs_stat_slot(&read dir, slot, path);
+  let hit: bool = st.byte_len >= min_bytes and fd_path_matches(path, query, suffix_only);
+  ok({matched: hit, byte_len: st.byte_len, synced: st.synced})
+}
+fn fd_extract_path(listing: FsBuf, start: u32, end: u32) -> r: FsPath ! FsError
+  pre start <= end and end <= listing.used
+  post r is ok(p) => (p.used == end - start)
+{
+  let span: u32 = end - start;
+  if span > 128 { return err(buf_full); }
+  let mut arr: [128]u8 = zeros(128);
+  let mut k: u32 = 0;
+  while k < span
+    inv k <= span and span <= 128 and start + span == end and end <= listing.used
+    measure span - k
+  {
+    arr[k] = listing.data[start + k];
+    k = k + 1;
+  }
+  ok({used: span, data: arr})
+}
+fn fd_skip_newlines(listing: FsBuf, start: u32) -> r: u32
+  pre start <= listing.used
+  post start <= r and r <= listing.used
+{
+  let mut p: u32 = start;
+  while p < listing.used and (listing.data[p] == 10 or listing.data[p] == 13)
+    inv start <= p and p <= listing.used
+    measure listing.used - p
+  {
+    p = p + 1;
+  }
+  p
+}
+fn fd_scan_manifest(listing: FsBuf, query: FsPath, suffix_only: bool) -> r: FdScanSummary ! FsError
+  post r is ok(s) => s.matched_entries <= s.total_entries and s.total_entries <= listing.used
+  post r is ok(s) => listing.used == 0 => s.total_entries == 0 and s.matched_entries == 0 and s.first_match_index == 0
+{
+  let mut pos: u32 = fd_skip_newlines(listing, 0);
+  let mut total_entries: u32 = 0;
+  let mut matched_entries: u32 = 0;
+  let mut first_match_index: u32 = 0;
+  while pos < listing.used
+    inv pos <= listing.used
+    inv matched_entries <= total_entries and total_entries <= pos
+    inv matched_entries == 0 => first_match_index == 0
+    measure listing.used - pos
+  {
+    let mut end_pos: u32 = pos + 1;
+    while end_pos < listing.used and listing.data[end_pos] != 10
+      inv pos < end_pos and end_pos <= listing.used
+      measure listing.used - end_pos
+    {
+      end_pos = end_pos + 1;
+    }
+    let clean_end: u32 = if listing.data[end_pos - 1] == 13 {
+      end_pos - 1
+    } else {
+      end_pos
+    };
+    let entry_path: FsPath = try fd_extract_path(listing, pos, clean_end);
+    if not fs_path_is_safe(entry_path) { return err(path_escaped); }
+    total_entries = total_entries + 1;
+    if fd_path_matches(entry_path, query, suffix_only) {
+      matched_entries = matched_entries + 1;
+      if first_match_index == 0 { first_match_index = total_entries; }
+    }
+    let next_start: u32 = if end_pos < listing.used { end_pos + 1 } else { end_pos };
+    pos = fd_skip_newlines(listing, next_start);
+  }
+  ok({total_entries: total_entries, matched_entries: matched_entries, first_match_index: first_match_index})
+}
