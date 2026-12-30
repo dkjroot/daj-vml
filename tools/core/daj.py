@@ -160,6 +160,11 @@ def main(argv=None):
     c_cmd.add_argument("--name", help="optional target function name in a unified .daj module or .toml catalogue")
     c_cmd.add_argument("--out", type=Path)
     c_cmd.add_argument("--inputs", type=Path)
+    codec_cmd = sub.add_parser("codec", help="generate and verify derived JSON, CLI and HTTP query codecs as ordinary DAJ")
+    codec_cmd.add_argument("path", type=Path)
+    codec_cmd.add_argument("--type", help="target validated type name (defaults to @derive declarations in path)")
+    codec_cmd.add_argument("--formats", help="comma-separated formats (json,cli,query)")
+    codec_cmd.add_argument("--json", action="store_true")
     cert_cmd = sub.add_parser("certify", help="generate or solver-free verify a .dajcert proof certificate")
     cert_cmd.add_argument("path", type=Path)
     cert_cmd.add_argument("--against", type=Path, help="optional standalone approved declaration")
@@ -418,6 +423,9 @@ def main(argv=None):
             return command(args)
         if args.command == "c-emit":
             from c_emit import command
+            return command(args)
+        if args.command == "codec":
+            from derived_codecs import command
             return command(args)
         if args.command == "certify":
             from certificates import command

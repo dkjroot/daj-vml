@@ -564,7 +564,7 @@ class FastEditSession:
         headers: dict[str, Function] = {}
         header_iface_revs: dict[str, str] = {}
 
-        type_tags = {"grant", "use_decl", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
+        type_tags = {"grant", "use_decl", "derive_decl", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
         fn_items: list[tuple[str, str, int, Node]] = []
 
         # 1. Register types & synthesized container headers across the DAG (cached per module prefix SHA chain).
@@ -583,8 +583,20 @@ class FastEditSession:
                     if child.tag == "fn":
                         fn_items.append((mod_owner, mod_sha, ord_i, child))
                 continue
+            mod_derives: list[tuple[Node, str, tuple[str, ...]]] = []
             for ord_i, child in enumerate(ast.children):
-                if child.tag in type_tags:
+                if child.tag == "derive_decl":
+                    from derived_codecs import ensure_codec_base_types
+                    dt_pre, df_pre = ensure_codec_base_types(
+                        child, types, headers, {}, None, ctx, frontend_only=True
+                    )
+                    for tn in dt_pre:
+                        if tn in types:
+                            type_revs[tn] = revision(types[tn])
+                    for fn_s in df_pre:
+                        header_iface_revs[fn_s] = revision(headers[fn_s])
+                    mod_derives.append((child, child.value, tuple(c.value for c in child.children)))
+                elif child.tag in type_tags:
                     added_t, added_f = _register_type_frontend(child, types, headers, ctx, mod_owner)
                     for tn in added_t:
                         if tn in types:
@@ -593,6 +605,14 @@ class FastEditSession:
                         header_iface_revs[fn_s] = revision(headers[fn_s])
                 elif child.tag == "fn":
                     fn_items.append((mod_owner, mod_sha, ord_i, child))
+            if mod_derives:
+                from derived_codecs import register_derived_codecs_frontend
+                d_types, d_fns = register_derived_codecs_frontend(mod_derives, types, headers, ctx)
+                for tn in d_types:
+                    if tn in types:
+                        type_revs[tn] = revision(types[tn])
+                for fn_s in d_fns:
+                    header_iface_revs[fn_s] = revision(headers[fn_s])
             self._mod_type_cache[prefix_sha] = (
                 dict(types), dict(type_revs), dict(headers), dict(header_iface_revs), ctx.clone()
             )

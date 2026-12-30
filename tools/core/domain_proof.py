@@ -30,7 +30,7 @@ class Vector:
     dim: str = ""
 
     def at(self, i):
-        return leaves(self.columns, lambda column: column[i])
+        return leaves(self.columns, lambda column: z3.simplify(column[i]))
 
     def store(self, i, value):
         def put(column, item):
@@ -101,6 +101,10 @@ class Proof:
         self.rec_require_stack_bound = False
         self.stack_bounded = True
         self.tier1 = False
+        self._in_eval_pure = False
+        self._skip_eval_checks = False
+        self._eval_call_facts = None
+        self._assuming_callee_post = False
 
     def _dim_z3(self, dim_name=""):
         if dim_name and dim_name.isdigit():
@@ -186,6 +190,8 @@ class Proof:
         return concrete(fixed(model, value))
 
     def prove(self, node, guard, claim, code, message):
+        if self._skip_eval_checks:
+            return
         self.checks += 1
         bad = z3.simplify(z3.And(self.path, guard, z3.Not(claim)))
         if z3.is_false(bad):
@@ -432,17 +438,33 @@ class Proof:
                 self.prove(term, guard, claim, "POSTCONDITION", f"result may violate {self.fn.name}'s specification")
         self.state = staged
 
-    def eval_pure(self, fn, arg_value):
+    def eval_pure(self, fn, arg_value, *, skip_body_checks=False):
         saved_returns = self.returns
+        saved_path = self.path
+        saved_fn = getattr(self, "fn", None)
+        saved_in = self._in_eval_pure
+        saved_skip = self._skip_eval_checks
+        saved_facts = self._eval_call_facts
         self.returns = []
+        self._in_eval_pure = True
+        self._skip_eval_checks = bool(skip_body_checks)
+        self._eval_call_facts = []
+        self.fn = fn
         try:
             env = {fn.params[0][0]: arg_value}
             answer = self.block(fn.body, env, z3.BoolVal(True))
             for ret_guard, ret_val in reversed(self.returns):
                 answer = ret_val if answer is None else choose(ret_guard, ret_val, answer)
+            call_facts = list(self._eval_call_facts)
             return answer
         finally:
             self.returns = saved_returns
+            self._in_eval_pure = saved_in
+            self._skip_eval_checks = saved_skip
+            self._eval_call_facts = saved_facts
+            if saved_fn is not None:
+                self.fn = saved_fn
+            self.path = z3.And(saved_path, *call_facts) if "call_facts" in locals() and call_facts else saved_path
 
     def repeat(self, first):
         """Unkeyed, pure idempotence also requires closure under the precondition."""
@@ -493,10 +515,17 @@ class Proof:
             staged, valid = self.outcomes(targets, guard)
             self.state = self.visible(fn, answer, staged)
             if fn.tier1:
-                self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid)))
+                fact = z3.Implies(guard, z3.And(domain, valid))
             else:
-                post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
-                self.path = z3.And(self.path, z3.Implies(guard, z3.And(domain, valid, post)))
+                self._assuming_callee_post = True
+                try:
+                    post = self.clauses(fn.post, env, z3.And(guard, domain, valid, pre), assuming=True)
+                finally:
+                    self._assuming_callee_post = False
+                fact = z3.Implies(guard, z3.And(domain, valid, post))
+            self.path = z3.And(self.path, fact)
+            if self._eval_call_facts is not None:
+                self._eval_call_facts.append(fact)
             if targets:
                 self.state = choose(guard, self.state, before)
             self.entry = outer
@@ -648,7 +677,8 @@ class Proof:
                 self.path = z3.And(self.path, z3.Implies(guard, claim))
             elif op == "return":
                 val = self.expr(step.args[0], local, guard)
-                self.finish(guard, val)
+                if not self._in_eval_pure:
+                    self.finish(guard, val)
                 self.returns.append((z3.And(self.path, guard), val))
                 self.path = z3.And(self.path, z3.Not(guard))
                 result = None
@@ -791,7 +821,8 @@ class Proof:
         if op == "index":
             i = read(args[1])
             vec_n = self._vec_len(a)
-            self.prove(e, guard, z3.And(i >= 0, i < vec_n), "BOUNDS", "prove the index is in bounds")
+            if not self._assuming_callee_post:
+                self.prove(e, guard, z3.And(i >= 0, i < vec_n), "BOUNDS", "prove the index is in bounds")
             return a.at(i)
         if op == "len":
             return self._vec_len(a)
@@ -834,7 +865,10 @@ class Proof:
             # The caller may return a different success type. Its payload
             # is inaccessible on this propagated error branch.
             placeholder, _ = self.fresh(self.fn.kind.split("!")[0])
-            self.finish(z3.And(guard, a.tag != 0), Result(a.tag, placeholder))
+            if self._in_eval_pure:
+                self.returns.append((z3.And(self.path, guard, a.tag != 0), Result(a.tag, placeholder)))
+            else:
+                self.finish(z3.And(guard, a.tag != 0), Result(a.tag, placeholder))
             # Subsequent expressions execute only on the continuing paths.
             self.path = z3.And(self.path, z3.Implies(guard, a.tag == 0))
             return a.payload

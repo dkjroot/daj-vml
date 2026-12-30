@@ -110,6 +110,23 @@ class ProofCache:
     def _entry_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.json"
 
+    def lookup_raw(self, key: str) -> dict | None:
+        p = self._entry_path(key)
+        if not p.exists():
+            return None
+        self.hits += 1
+        return dict(json.loads(p.read_text(encoding="utf-8"))["report"])
+
+    def store_raw(self, key: str, report: dict) -> None:
+        p = self._entry_path(key)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"proof_key": key, "report": report}, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        tmp.replace(p)
+
     def _load_index(self) -> dict[str, dict]:
         if not self._index_path.exists():
             return {}

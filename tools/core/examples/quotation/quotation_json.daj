@@ -1,0 +1,59 @@
+type Quantity = u32 valid it > 0
+type Cents = u32 valid true
+@derive(json, cli, query)
+type Line = {quantity: Quantity, unit: Cents, discount: Percent} valid true
+type Quote = {gross: Cents, total: Cents} valid u32(total) <= u32(gross)
+type QuoteError = overflow
+type QuoteCodecError = CodecError | QuoteError
+type WireFormat = u8 valid it <= 2
+fn subtotal(quantity: Quantity, unit: Cents) -> r: Cents ! QuoteError
+  post r is err(overflow) == (u32(quantity) * u32(unit) > 4294967295)
+  post r is ok(g) => (u32(g) == u32(quantity) * u32(unit))
+{
+  let wide = u64(u32(quantity)) * u64(u32(unit));
+  if wide > 4294967295 {
+    err(overflow)
+  } else {
+    ok(Cents(u32(wide)))
+  }
+}
+@guaranteed
+fn discounted(gross: Cents, discount: Percent) -> r: Cents
+  post u32(r) == (u32(gross) * (100 - u32(u8(discount))) + 50) / 100
+  post u32(r) <= u32(gross)
+{
+  let keep: u64 = 100 - u64(u8(discount));
+  let rounded = (u64(u32(gross)) * keep + 50) / 100;
+  Cents(u32(rounded))
+}
+fn quote(line: Line) -> r: Quote ! QuoteError
+  post r is err(overflow) == (u32(line.quantity) * u32(line.unit) > 4294967295)
+  post r is ok(q) => (u32(q.gross) == u32(line.quantity) * u32(line.unit))
+  post r is ok(q) => (u32(q.total) == (u32(q.gross) * (100 - u32(u8(line.discount))) + 50) / 100)
+{
+  let gross = try subtotal(line.quantity, line.unit);
+  let total = discounted(gross, line.discount);
+  ok({gross: gross, total: total})
+}
+fn quote_from_json(raw: CodecBuf) -> r: Quote ! QuoteCodecError
+  post r is ok(q) => u32(q.total) <= u32(q.gross)
+{
+  let line: Line = try decode_json_line(raw);
+  let out: Quote = try quote(line);
+  ok(out)
+}
+fn quote_from_wire(fmt: WireFormat, raw: CodecBuf) -> r: Quote ! QuoteCodecError
+  post r is ok(q) => u32(q.total) <= u32(q.gross)
+{
+  let line: Line = if u8(fmt) == 0 {
+    try decode_json_line(raw)
+  } else {
+    if u8(fmt) == 1 {
+      try decode_cli_line(raw)
+    } else {
+      try decode_query_line(raw)
+    }
+  };
+  let out: Quote = try quote(line);
+  ok(out)
+}

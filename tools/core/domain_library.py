@@ -212,6 +212,7 @@ class Catalogue:
         init_batches = ([] if base_catalogue is not None else [(True, "core", read(SHARED))]) + [
             (False, m, s) for m, s in type_batches
         ]
+        pending_derives: list[tuple] = []
         for shared, mod_owner, source in init_batches:
             prev_mod = self.ctx.module_name
             self.ctx.module_name = mod_owner
@@ -221,6 +222,21 @@ class Catalogue:
                 stop = nodes[index + 1].at.line - 1 if index + 1 < len(nodes) else len(lines)
                 spec = "\n".join(lines[node.at.line - 1:stop]).strip()
                 if node.tag == "use_decl":
+                    continue
+                if node.tag == "derive_decl":
+                    from derived_codecs import ensure_codec_base_types
+                    ensure_codec_base_types(
+                        node,
+                        self.types,
+                        synthesized_headers,
+                        self.functions,
+                        self.records,
+                        self.ctx,
+                        timeout_ms=timeout_ms,
+                        proof_cache=self.proof_cache if not self.draft else None,
+                        draft=self.draft,
+                    )
+                    pending_derives.append((node, node.value, tuple(c.value for c in node.children)))
                     continue
                 if node.tag == "grant":
                     self.ctx.grants.append(GrantRequest(node.value, node.children[0].value if node.children else ""))
@@ -304,6 +320,22 @@ class Catalogue:
                 Proof(self.types, timeout_ms).check_type(t)
                 _record_type(t, spec, is_shared=shared)
             self.ctx.module_name = prev_mod
+
+        if pending_derives:
+            from derived_codecs import register_derived_codecs_into_catalogue
+            register_derived_codecs_into_catalogue(
+                pending_derives,
+                self.types,
+                synthesized_headers,
+                self.functions,
+                self.records,
+                self.ctx,
+                timeout_ms=timeout_ms,
+                proof_cache=self.proof_cache if not self.draft else None,
+                prove_roundtrips=not self.draft and not self.tier1,
+                draft=self.draft,
+                tier1=self.tier1,
+            )
 
         headers, bodies = dict(synthesized_headers), {}
         resolved_owners = dict(fn_owners or {})
@@ -855,7 +887,7 @@ class Catalogue:
         else:
             ast = raw_ast
 
-        type_tags = {"grant", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
+        type_tags = {"grant", "derive_decl", "type", "adt", "refine", "opaque_type", "cap", "provider", "arena", "buf_decl", "symmap_decl"}
         type_nodes = tuple(c for c in ast.children if c.tag in type_tags)
         lemma_nodes = tuple(c for c in ast.children if c.tag == "lemma")
         fn_nodes = [c for c in ast.children if c.tag == "fn"]
