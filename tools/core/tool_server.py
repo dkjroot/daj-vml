@@ -119,6 +119,7 @@ TOOLS = [
                 "library": {"type": "string", "description": "Optional pure .dajlib or .toml path."},
                 "replace": {"type": "string", "description": "Existing catalogue entry name to test-replace without editing files."},
                 "draft": {"type": "boolean", "default": False, "description": "Allow unproved runtime check(...) obligations in draft mode."},
+                "fast": {"type": "boolean", "default": False, "description": "Run incremental front-end checks immediately and report unproved obligations as open."},
                 "include_vir": {"type": "boolean", "default": False, "description": "Include VIR Perceus reuse summaries for verified functions."},
                 "timeout_ms": {"type": "integer", "default": 5000},
             },
@@ -745,6 +746,15 @@ class ToolServer:
                 )
             except Diagnostic:
                 has_domain_items = False
+            if bool(args.get("fast", False)):
+                from fast_check import FastEditSession
+                if not hasattr(self, "_fast_session"):
+                    self._fast_session = FastEditSession()
+                try:
+                    rep, _ = self._fast_session.check_source(source, prove=False, timeout_ms=timeout_ms)
+                    return rep
+                except Diagnostic as exc:
+                    return dict(status="rejected", profile="fast_frontend", issue=diagnostic_dict(exc))
             if has_domain_items:
                 try:
                     pure = self._load_pure(args.get("library"))

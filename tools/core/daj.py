@@ -290,7 +290,22 @@ def main(argv=None):
     lint.add_argument("--base", help="target branch for --publish")
     for command in ("parse", "check", "contract", "admit", "core", "run", "prove", "review", "verify"):
         p = sub.add_parser(command)
-        p.add_argument("path", type=Path)
+        if command == "check":
+            p.add_argument("path", nargs="?", type=Path)
+            p.add_argument("--fast", action="store_true",
+                           help="run cached front-end pass only and report unproved obligations as open")
+            p.add_argument("--prove", action="store_true",
+                           help="also discharge open proof obligations via ProofCache")
+            p.add_argument("--model", action="store_true",
+                           help="explore bounded finite-state model declarations and report shortest traces")
+            p.add_argument("--cache-dir", type=Path,
+                           help="persistent directory for front-end and proof caches")
+            p.add_argument("--bench-latency", action="store_true",
+                           help="measure p50/p95 edit-loop latency across no-op, body, interface and rename edits")
+            p.add_argument("--trials", type=int, default=25, help="benchmark trials per edit kind")
+            p.add_argument("--json", action="store_true")
+        else:
+            p.add_argument("path", type=Path)
         p.add_argument("--style", choices=("rust", "original"), default="rust")
         if command == "admit":
             p.add_argument("case", type=Path, help="UTF-8 JSON containing inputs and result")
@@ -448,6 +463,65 @@ def main(argv=None):
         if args.command == "build":
             from project_build import command
             return command(args)
+        if args.command == "check":
+            if getattr(args, "bench_latency", False):
+                from fast_check import benchmark_edit_loop
+                rep = benchmark_edit_loop(trials=args.trials)
+                if args.json:
+                    print(json.dumps(rep, indent=2))
+                else:
+                    w1 = rep["workloads"]["toolchain_self_compiler_daj"]
+                    w2 = rep["workloads"]["generated_multimodule_8x5"]
+                    print(f"Toolchain self_compiler.daj: noop p50={w1['noop_edit']['p50_ms']}ms p95={w1['noop_edit']['p95_ms']}ms | "
+                          f"body p50={w1['body_edit']['p50_ms']}ms p95={w1['body_edit']['p95_ms']}ms | "
+                          f"iface p50={w1['interface_edit']['p50_ms']}ms p95={w1['interface_edit']['p95_ms']}ms | "
+                          f"rename p50={w1['rename_edit']['p50_ms']}ms p95={w1['rename_edit']['p95_ms']}ms")
+                    print(f"Multi-module 8x5 project:    noop p50={w2['noop_edit']['p50_ms']}ms p95={w2['noop_edit']['p95_ms']}ms | "
+                          f"body p50={w2['body_edit']['p50_ms']}ms p95={w2['body_edit']['p95_ms']}ms | "
+                          f"iface p50={w2['interface_edit']['p50_ms']}ms p95={w2['interface_edit']['p95_ms']}ms | "
+                          f"rename p50={w2['rename_edit']['p50_ms']}ms p95={w2['rename_edit']['p95_ms']}ms")
+                return 0
+            if args.path is None:
+                raise ValueError("daj check requires a path unless --bench-latency is set")
+            if getattr(args, "model", False):
+                from model_check import command as model_command
+                return model_command(args)
+            raw_src = source(args.path)
+            use_fast = bool(args.fast or args.prove or args.cache_dir or args.json)
+            if not use_fast and args.style == "rust":
+                try:
+                    stage0_mod = parse(raw_src, args.style)
+                    check(stage0_mod)
+                    print("Static checks passed. No proof attempted.")
+                    return 0
+                except Diagnostic as stage0_exc:
+                    if stage0_exc.code not in {"SYNTAX", "UNSUPPORTED"}:
+                        raise
+                    use_fast = True
+            if use_fast and args.style == "rust":
+                from fast_check import FastEditSession
+                sess = FastEditSession(
+                    cache_dir=args.cache_dir,
+                    search_paths=(args.path.resolve().parent,),
+                )
+                try:
+                    rep, _ = sess.check_source(
+                        raw_src,
+                        module_name=args.path.stem,
+                        entry_path=args.path.resolve(),
+                        prove=bool(args.prove),
+                    )
+                finally:
+                    sess.close()
+                if args.json:
+                    print(json.dumps(rep, indent=2))
+                else:
+                    print(
+                        f"{rep['status'].upper()} ({len(rep['rechecked_declarations'])} rechecked, "
+                        f"{len(rep['reused_declarations'])} reused, {len(rep['open_proofs'])} open proof(s), "
+                        f"{rep['elapsed_ms']} ms)."
+                    )
+                return 0
         if args.command == "persist":
             from persistence import command
             return command(args)
