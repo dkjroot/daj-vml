@@ -826,6 +826,106 @@ outward-rounded `float_fn` / `float_reduce` (`f32[lo..hi]`) and 128-bit
 `simd_fn` (`i32x4` and `u8x16`) into unified `.daj` modules across Core,
 Wasmtime (`v128` / `f32`), audited ISO C99 and hardware WebGPU.
 
+### Milestones 64 to 69 — Ideas borrowed from Blood
+
+[Blood](https://github.com/anomalyco/blood) is a pre-alpha systems
+language from the OpenCode team, also aimed at coding agents. It does
+a few things better than DAJ does today: a very fast edit loop,
+property tests and model checks as everyday tools, derived codecs, light
+plumbing for services and real tools to show for its compiler. These
+milestones take those ideas and keep DAJ's rules. A test or a bounded
+check never counts as a proof. Every capability a function can reach
+stays visible in its signature. None of these milestones has started.
+
+64. **A fast edit loop.** Split `daj check` into a front-end pass
+    (parsing, names, types, planes, ownership and capabilities) and
+    proofs. Cache front-end results per declaration, keyed by content
+    hash in the same way as [proof records](language.md#85-modularity-and-caching).
+    After an edit, recheck the changed declarations and the direct users
+    of any changed interface. Report proof obligations still running as
+    open rather than waiting for them. *Exit: on stated hardware, measure
+    50th and 95th percentile latency for a body edit, an interface edit
+    and a rename, on the toolchain's own `.daj` sources and on a
+    generated multi-module project. Report the Python prototype and any
+    later toolchain separately, then set a latency target in the
+    [pillars](language.md#2-pillars-and-measurable-targets). An edit
+    that changes nothing reuses every cached result. A body edit is never
+    reported as verified before its proofs finish.*
+65. **Property blocks with simulated capabilities.**
+    [proptest.py](../tools/core/proptest.py) already generates inputs
+    from `pre` and shrinks counterexamples, but only for pure functions
+    and only from the command line. Add `property` blocks to `.daj`.
+    They draw values from validated types and sequences of events from
+    [capability models](language.md#91-capability-state-models):
+    requests, interrupts, restarts, dropped replies and clock steps.
+    Assertions are checked after every step. A failure shrinks to the
+    shortest event sequence and the smallest values, prints its seed
+    and can be saved as an ordinary [`test`](language.md#96-tests).
+    Reports say how many cases ran and never count as a proof.
+    *Exit: a property over the document store finds the rename helper
+    that also clears the body and shrinks the failure to one rename.
+    A property over the order desk finds a duplicate trade after a
+    dropped broker reply in a deliberately broken adapter, shrunk to
+    three events or fewer. The same seed gives the same cases on Windows
+    and Linux.*
+66. **Model checks written in DAJ.** The
+    [task lifecycle model](../tools/tasks/lifecycle.py) is hand-written
+    Python. Add a `model` declaration that describes a finite state
+    machine in DAJ: a state record, guarded transitions, invariants and
+    progress goals. `daj check --model` explores every reachable state
+    within declared bounds and prints the shortest trace to any failure.
+    Every result names its bounds, for example "holds for up to two
+    workers and three jobs". Where possible the transitions come from
+    the same capability models the simulated capabilities use, so the
+    model and the code can't drift apart. *Exit: port the lifecycle
+    model to DAJ and reproduce its results. A seeded bug that releases
+    outcome capacity out of admission order gives a shortest trace.
+    State counts and times are reported with the bounds.*
+67. **Derived codecs with proofs.** Generate JSON, command-line argument
+    and HTTP query decoders and encoders for a
+    [validated type](language.md#64-every-type-is-validated) as
+    ordinary DAJ. Prove that a decoder only admits values that pass
+    validation and that decoding an encoded value gives it back.
+    Reject unknown and duplicate fields unless the type says otherwise.
+    This moves JSON admission out of the trusted Python runner and
+    continues the work of Milestone 17. *Exit: the order quotation's
+    JSON entry point uses a derived decoder. A 101% discount, 256 for a
+    `u8`, a duplicate key and trailing garbage each give a typed error.
+    The round trip is proved, and the fuzzer agrees with the trusted
+    runner on every admitted input.*
+68. **Lighter capability plumbing, as a measured trial.** Blood routes
+    services to calls with `needs` and `provide`, so nobody threads them
+    through by hand. DAJ passes each capability explicitly, which costs
+    tokens in deep call chains. Try a capability bundle: a named record
+    of capabilities declared once and passed as one parameter. Interface
+    views still show it expanded. Fields can still be narrowed and lent
+    with `&` at the call. There's still no ambient authority and
+    [no global state](language.md#610-no-global-state). *Exit: measure
+    token cost with tokcost and first-attempt type-check rates on paired
+    Stage 0-style tasks. Adopt bundles only if they save tokens without
+    weakening attenuation or making an interface view less exact.
+    Otherwise record the result and keep explicit passing.*
+69. **Real tools as benchmarks.** Write a few everyday tools in DAJ:
+    a line search using the standard library's linear-time regex
+    matcher, a JSON query tool using derived codecs and a file finder
+    using `Dir` capabilities. Compare speed, binary size and memory
+    with ripgrep, jq and fd on Windows and Linux, through Wasmtime and
+    the C99 back end. Keep a list of what the standard library ships and
+    what's still missing, such as HTTP, SQL, UI and TLS. *Exit: numbers
+    published with hardware and versions, slower results included.
+    Every tool runs with only the capabilities in its manifest.*
+
+Three of Blood's ideas aren't being adopted:
+
+- **Inferred lifetimes for stored references.** DAJ's ban on
+  [first-class references](language.md#61-mutable-value-semantics) is
+  what keeps verification free of separation logic. Arenas with typed
+  handles cover the cases that need links between values.
+- **A separate native back end.** The C99 emitter already produces
+  native code. Phase 3 still decides on a native target by measurement.
+- **Hidden service injection.** Nothing may let a call reach a
+  capability that its signature doesn't show.
+
 ### Long-term goal — DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,
@@ -884,13 +984,15 @@ patch code is grounds to rethink the design.
    blocks with simulated capabilities. *Exit: equivalent layouts yield
    identical canonical source; ambiguous input produces a diagnostic and
    leaves the last accepted source intact; first-attempt type-check rates
+   and [edit-loop latency](#milestones-64-to-69--ideas-borrowed-from-blood)
    measured. Reject overlapping exclusive loans, leaked child tasks and
    cyclic waits, and accept a matching example with disjoint ownership.
    Reject a service without a wakeable shutdown path.*
 2. **Verifier.** Safety obligations, validation rules, contracts,
    operation properties, frames over capability models, counterexamples, vacuity checks, standalone
    specs and `daj explain`, verification cache and a local index of verified
-   components. Run the sorting demonstration as soon as the subset works.
+   components, `property` blocks and bounded `model` checks. Run the
+   sorting demonstration as soon as the subset works.
    *Exit: a second consumer reuses the registered sort, a renamed copy is
    caught, and a request for a stronger guarantee exposes the missing proof.
    Report verified completions within budget and total tokens per verified
@@ -907,7 +1009,8 @@ patch code is grounds to rethink the design.
    loader, a [transactional store](language.md#97-transactional-modules) and
    `atomic` blocks. *Exit:
    sandboxed programs running natively and in a browser, with binary sizes
-   and CPU performance measured against C; a candidate rewrite applied when
+   and CPU performance measured against C and the real tools benchmarked
+   against ripgrep, jq and fd; a candidate rewrite applied when
    justified and the baseline kept when a proof is unavailable; a
    transactional rename interrupted before and after commit with title and
    audit entry agreeing on restart. Close an
