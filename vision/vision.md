@@ -1,9 +1,12 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit, [reference interpreter](../tools/core/README.md),
-[Wasm compiler](core.md#first-wasm-compiler), [first GPU kernels](core.md#verified-integer-kernels)
-and [local order desk](../tools/core/README.md#run-the-order-desk)
-run today. A production compiler and general verifier remain proposals.
+Status: draft vision, December 2026. The Stage 0 kit, [reference toolchain](../tools/core/README.md),
+[Wasm compiler](core.md#first-wasm-compiler), [WebGPU kernels](core.md#verified-integer-kernels),
+[local order desk](../tools/core/README.md#run-the-order-desk),
+[Spec Studio](../tools/core/README.md#self-hosted-daj-in-daj-bootstrap-and-spec-studio-workbench),
+[paper-trading bot](../tools/core/README.md#run-the-verified-paper-trading-bot) and
+[24 GB QLoRA training setup](../tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace)
+run in the Python prototype today. A production compiler and general verifier remain proposals.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -47,21 +50,27 @@ such as drawing, receiving input, storing bytes and opening an authorised
 connection.
 
 The server and UI use the same language and can import the same verified
-component. The first target for both is Wasm, with WGSL for GPU work.
-A separate native target would need a measured benefit and the same
-guarantees. Nobody has to write a second implementation for the browser.
+component. The primary targets are Wasm for CPU code and WGSL (WebGPU) for
+GPU work, so nobody has to write a second implementation for the browser and
+compiled code runs inside a memory- and capability-isolated sandbox. Any
+production native target would need a measured benefit and clear accounting
+for its safety model; the prototype includes an experimental ISO C99 emitter
+([c_emit.py](../tools/core/c_emit.py)) used for differential testing against
+Core and Wasmtime, native speed/size benchmarking and standalone C embedding,
+noting that compiled C runs outside Wasm's linear-memory sandbox.
 
 ## 2. The thesis
 
 Three ideas drive the design.
 
-1. **Code is cheap, trust is expensive.** An LLM can write a thousand lines in
-seconds. Working out whether those lines are safe and correct is the slow,
-costly part. The language should move as much of that work as possible onto
-machines: the type checker, the verifier and the sandbox.
-2. **Context is the scarce resource.** An agent can only reason about what fits
-in its window. The language should let an agent understand a module from its
-*interface and contracts alone*, without reading implementations.
+1. **Generating code is cheap; establishing trust in it is expensive.** An LLM
+can write a thousand lines in seconds, whereas working out whether those lines
+are safe and correct takes most of the effort. The language should move as much
+of that work as possible onto machines: the type checker, the verifier and the
+sandbox.
+2. **Context window space is scarce.** An agent can only reason reliably about
+what fits in its window. The language should let an agent understand a module
+from its *interface and contracts alone*, without reading implementations.
 3. **Reuse is mandatory.** Start with small verified components. A
 composition has its own contract, proof and entry in the library, so the
 next agent can use the whole thing without loading its parts. The same rule
@@ -139,7 +148,7 @@ The guiding rule:
 a property matters, it's either enforced by construction (it's impossible to
 write the bad thing) or discharged as a proof obligation (the verifier shows
 the bad thing can't happen), or it becomes an explicit, visible runtime check
-that stops safely. There's no fourth option.
+that stops safely.
 
 **Security takes priority over availability.** Malformed input should normally
 produce a typed error the caller must handle. If a fault leaves the program
@@ -193,8 +202,8 @@ makes it as easy as possible to get right:
   a trivial implementation are reported.
 - Interactive previews and simulated runs let the designer try behaviour
   before signing off.
-- Choices with real consequences are put to the designer as decisions rather
-  than made silently.
+- Choices with real consequences are put to the designer as explicit decisions
+  rather than assumed by the model.
 
 The result: an LLM building an app in DAJ can be **confident** about most
 properties because a machine checked them, and **honest** about the rest
@@ -421,7 +430,7 @@ settled Rust-style syntax before freezing the grammar or training on it.
     [change trials](../tools/core/README.md#changing-the-shop) measure
     repairs, proof reuse and the effect of a changed requirement.
 
-### Milestone 17 — Shrink the trusted host
+### Milestone 17: Shrink the trusted host
 
 The [order desk](../tools/core/README.md#verified-receipts) now uses DAJ
 for the line limit, the totals, the comparison of quotes and the decision
@@ -435,7 +444,7 @@ A test changes the maximum to one line. The browser disables another
 addition and the server rejects a second line without either host being
 edited. The normal limit remains 32.
 
-### Milestone 18 — Verified persistence and request handling
+### Milestone 18: Verified persistence and request handling
 
 The [order book](../tools/core/README.md#verified-order-book) makes a
 lost response a recoverable event. A customer can place an order, lose
@@ -451,7 +460,7 @@ receipt, request and audit event against the planned values before
 committing all three. Independent writers, abrupt process exit and
 lost HTTP replies exercise the parts that still depend on the host.
 
-### Milestone 19 — Declarative persistence
+### Milestone 19: Declarative persistence
 
 The [order desk mapping](../tools/core/examples/desk/storage.daj)
 connects a capability, an atomic contract and a physical layout. The
@@ -471,7 +480,7 @@ even a different implementation satisfying the same published contract
 would have to respect the storage rules. The generated statements and
 transaction protocol still depend on the [trusted runtime](platform.md#the-order-desk-boundary).
 
-### Milestone 20 — Verified multi-record reservations
+### Milestone 20: Verified multi-record reservations
 
 If two buyers try to buy the last notebook, only one order may succeed.
 If the last line of a basket fails, the earlier lines must leave no
@@ -489,7 +498,7 @@ decision under a database lock. Recovery and independent writer tests
 exercise the real provider. General transactions over arbitrary sets
 of capabilities remain future work.
 
-### Milestone 21 — Unified Core and one Wasm ABI
+### Milestone 21: Unified Core and one Wasm ABI
 
 [One Core](core.md#one-core) now checks, proves and compiles pure array
 algorithms alongside validated records, options and checked results
@@ -505,7 +514,7 @@ browser pricing, workflow and chart fallback on that single `daj.one`
 ABI. The earlier pure interpreter and fixed-slot Wasm compiler stay in
 place as differential test references.
 
-### Milestone 22 — Formatter, explainer, compiler tool server and verified UI state
+### Milestone 22: Formatter, explainer, compiler tool server and verified UI state
 
 `daj.py` now includes an AST-preserving canonical formatter ([fmt.py](../tools/core/fmt.py)),
 a deterministic plain-English specification explainer ([explain.py](../tools/core/explain.py)),
@@ -525,7 +534,7 @@ reserved words out of `lexicon.tsv`, while [check_docs.py](../tools/check_docs.p
 checks Markdown across `README.md`, `vision/`, `tools/stage0/` and
 `tools/core/`.
 
-### Milestone 23 — Executable examples, simulated-capability tests and spec approvals
+### Milestone 23: Executable examples, simulated-capability tests and spec approvals
 
 Pure declarations and functions can now carry inline `example` clauses,
 and `.daj` test files can declare `test "..." { ... }` blocks using
@@ -538,10 +547,10 @@ distinct from unbounded solver proofs.
 `daj.py approve` ([approval.py](../tools/core/approval.py)) records a
 content-addressed designer approval pinning the canonical interface,
 nominal type revisions, checked examples, specification review verdict
-and plain-English summary so `daj.py verify --approved` refuses silent
+and plain-English summary so `daj.py verify --approved` refuses unapproved
 contract edits before running the proof.
 
-### Milestone 24 — One Core specification review, solver rlimits and check elimination
+### Milestone 24: One Core specification review, solver rlimits and check elimination
 
 Specification review ([domain_review.py](../tools/core/domain_review.py))
 now covers One Core declarations over nominal refinements, validated
@@ -555,7 +564,7 @@ eliminates internal helper preconditions and nominal construction checks
 discharged by the function's proof (with `--keep-checks` restoring them
 for differential comparison).
 
-### Milestone 25 — Guarded data, single-use decisions and policy proofs
+### Milestone 25: Guarded data, single-use decisions and policy proofs
 
 [guarded.py](../tools/core/guarded.py) (`daj.py guard`) implements
 Phase 6 guarded data (`Guarded[T, Policy]`), non-releasable
@@ -567,7 +576,7 @@ logs, while Z3 and compiled `daj.one` Wasm enforce release-time
 revocation checks and explicit finish-after-revocation policies
 ([access.toml](../tools/core/examples/access/access.toml)).
 
-### Milestone 26 — Verified SQLite migrations and external courier recovery
+### Milestone 26: Verified SQLite migrations and external courier recovery
 
 `migrate OldCap.rows -> NewCap.rows via fn;` ([migration.py](../tools/core/migration.py),
 `daj.py migrate`) proves with Z3 that a pure upgrade function is total
@@ -582,7 +591,7 @@ reply enters a durable `outcome_unknown` state in SQLite, blocks
 automatic or duplicate resends across process restarts, and reconciles
 through a read-only query.
 
-### Milestone 27 — Atomic GPU histograms, kernel fusion, GBNF grammar and corpus
+### Milestone 27: Atomic GPU histograms, kernel fusion, GBNF grammar and corpus
 
 [histogram.py](../tools/core/histogram.py) (`daj.py histogram`) verifies
 data-parallel `atomic_add` histogram kernels ([histogram.daj](../tools/core/examples/kernels/histogram.daj))
@@ -599,7 +608,7 @@ builds a Core-hash-deduplicated verified training and Z3-repair corpus
 holding out all Stage 0 evaluation tasks and screening out weakened
 contracts.
 
-### Milestone 28 — Accessible chart interaction, courier UI and 14-tool MCP server
+### Milestone 28: Accessible chart interaction, courier UI and 14-tool MCP server
 
 Fold & Field's quotation chart now supports pointer click-and-drag
 scrubbing, keyboard stepping (`ArrowLeft`, `ArrowRight`, `ArrowUp`,
@@ -614,7 +623,7 @@ now exposes fourteen offline MCP compiler tools (`daj_test`,
 `daj_approve`, `daj_guard`, `daj_migrate`, `daj_grammar` and
 `daj_corpus` alongside the original eight).
 
-### Milestones 29 to 31 — Planes, builtins, canonical lint, interface views and structured edits
+### Milestones 29 to 31: Planes, builtins, canonical lint, interface views and structured edits
 
 [planes.py](../tools/core/planes.py) infers `@shared`, `@host` and
 `@device` execution planes and enforces explicit plane annotations.
@@ -630,7 +639,7 @@ interfaces within the quarter-token budget, and
 [ast_edit.py](../tools/core/ast_edit.py) applies atomic AST edits with
 a paired text-versus-structured edit benchmark.
 
-### Milestones 32 to 34 — Payload sum types, refinement boundaries, safe templates, arenas and lemmas
+### Milestones 32 to 34: Payload sum types, refinement boundaries, safe templates, arenas and lemmas
 
 [adt.py](../tools/core/adt.py) checks payload sum types (including
 three-state `Field[T]`), exhaustive `match_adt`, transparent `refine`
@@ -644,7 +653,7 @@ HTML, URL and handle-relative path builders,
 and [lemmas.py](../tools/core/lemmas.py) erases Z3-checked `lemma` and
 `ghost` proofs to zero runtime Wasm bytes.
 
-### Milestones 35 to 37 — SSA VIR with Perceus reuse, host grant manifests and qualified C99
+### Milestones 35 to 37: SSA VIR with Perceus reuse, host grant manifests and experimental C99
 
 [vir.py](../tools/core/vir.py) lowers verified Core to an SSA Verified
 IR carrying discharged proof facts, Koka-style Perceus reference
@@ -653,11 +662,13 @@ optimiser that falls back cleanly when a rewrite proof stays open.
 [host_grants.py](../tools/core/host_grants.py) enforces `grant`
 manifests, attenuable `once` directory handles, `Revocable` cut-offs,
 splittable resource budgets, WIT exports and reproducible `.dajpack`
-bundles. [c_emit.py](../tools/core/c_emit.py) emits deterministic,
-statically audited UB-free ISO C99 and qualifies it differentially
-against Core and Wasmtime.
+bundles. As an experimental optional CPU emitter alongside Wasm,
+[c_emit.py](../tools/core/c_emit.py) lowers VIR to deterministic ISO C99
+(avoiding signed-overflow UB, `malloc`/`free` and ambient OS headers,
+though running outside Wasm's outer linear-memory sandbox) and qualifies
+it differentially against Core and Wasmtime.
 
-### Milestones 38 to 40 — Parallel GPU combinators, workgroup race proofs, finite floats and SIMD
+### Milestones 38 to 40: Parallel GPU combinators, workgroup race proofs, finite floats and SIMD
 
 [combinators.py](../tools/core/combinators.py) gates WebGPU `reduce` and
 `scan` on Z3 associativity proofs and `scatter` on Z3 index injectivity,
@@ -671,7 +682,7 @@ freedom before dispatching `var<workgroup>` WGSL on hardware WebGPU.
 proofs, balanced-tree reductions and 128-bit `i32x4`/`u8x16` SIMD across
 Wasmtime `v128` and WebGPU `vec4<i32>`.
 
-### Milestones 41 to 43 — Task pipelines, two-store sagas, migration chains and verified UI views
+### Milestones 41 to 43: Task pipelines, two-store sagas, migration chains and verified UI views
 
 [pipeline_scope.py](../tools/core/pipeline_scope.py) verifies acyclic
 stage wait orders and closed-sender drains for bounded multi-stage
@@ -686,7 +697,7 @@ and retention-window expiry reconciliation.
 non-submission, zero-animation reduced motion and visual/accessibility
 parity.
 
-### Milestones 44 to 46 — Solver-free proof certificates, small-step Core semantics, cache and fuzzer
+### Milestones 44 to 46: Solver-free proof certificates, small-step Core semantics, cache and fuzzer
 
 [certificates.py](../tools/core/certificates.py) emits `.dajcert`
 refutation trees with exact integer Farkas multipliers, checked by the
@@ -701,7 +712,7 @@ combines Z3-guided input synthesis, deterministic counterexample
 shrinking and four-way differential fuzzing across big-step Core,
 small-step Core, Wasmtime and ISO C99.
 
-### Milestones 47 to 48 — Verified Layer-1 DAJ standard library and 7-kind training pipeline
+### Milestones 47 to 48: Verified Layer-1 DAJ standard library and 7-kind training pipeline
 
 [stdlib.toml](../tools/core/stdlib/stdlib.toml) and
 [stdlib_lib.py](../tools/core/stdlib_lib.py) provide twelve Z3-verified
@@ -715,7 +726,7 @@ train-kit`) builds all seven [training.md](training.md) task kinds,
 screens held-out Stage 0 tasks by both exact Core ID and AST-shingle
 Jaccard similarity and exports a local 24 GB QLoRA and GBNF bundle.
 
-### Milestones 49 to 52 — Self-hosted DAJ-in-DAJ Wasm bootstrap, 21-tool MCP server and Spec Studio
+### Milestones 49 to 52: Self-hosted DAJ-in-DAJ Wasm bootstrap, 21-tool MCP server and Spec Studio
 
 [bootstrap.toml](../tools/core/bootstrap/bootstrap.toml) and
 [bootstrap_host.py](../tools/core/bootstrap_host.py) (`daj bootstrap`)
@@ -729,32 +740,32 @@ Designer–LLM Spec Studio and 2D free-form order marker workbench backed
 by verified `app_update.wasm`, `app_view.wasm`, solver-free `.dajcert`
 checking and live DAJ-in-DAJ compilation.
 
-### Milestone 53 — Unified `.daj` surface-to-VIR compiler pipeline
+### Milestone 53: Unified `.daj` surface-to-VIR compiler pipeline
 
-[parser.py](../tools/core/parser.py), [fmt.py](../tools/core/fmt.py),
-[grammar.py](../tools/core/grammar.py),
-[unified_frontend.py](../tools/core/unified_frontend.py),
+The unified front end ([unified_frontend.py](../tools/core/unified_frontend.py),
+with matching updates to [parser.py](../tools/core/parser.py),
+[fmt.py](../tools/core/fmt.py), [grammar.py](../tools/core/grammar.py),
 [domain_core.py](../tools/core/domain_core.py) and
-[domain_library.py](../tools/core/domain_library.py) unify host `grant`
+[domain_library.py](../tools/core/domain_library.py)) brings host `grant`
 headers, payload sum types, three-state `Field[T]`, composed error sets,
 transparent scalar and sized-array `refine` types, module-encapsulated
 `opaque type` boundaries, typed `arena` declarations, zero-byte erased
 `lemma` / `ghost let` / `assert ... by` blocks, `check(...)` (`--draft`
-versus release `@notrap`), `val(...)` and `try ... else` into single
-multi-item `.daj` modules as well as `.toml` catalogues. Both
-[one_emit.py](../tools/core/one_emit.py) (`daj.one` WebAssembly) and
-[c_emit.py](../tools/core/c_emit.py) (UB-free ISO C99) now lower
-executable bodies through [vir.py](../tools/core/vir.py) with Perceus
+versus release `@notrap`), `val(...)` and `try ... else` together inside
+single multi-item `.daj` modules alongside `.toml` catalogues. Primary
+[one_emit.py](../tools/core/one_emit.py) (`daj.one` WebAssembly) and the
+experimental [c_emit.py](../tools/core/c_emit.py) (ISO C99) emitter both
+lower executable bodies through [vir.py](../tools/core/vir.py) with Perceus
 in-place slot reuse and proof-discharged facts.
 
-### Milestone 54 — Verified local paper-trading bot application slice
+### Milestone 54: Verified local paper-trading bot application slice
 
-[risk_gate.daj](../tools/core/trading/risk_gate.daj),
+The trading slice ([trading_desk.py](../tools/core/trading_desk.py), `daj trading`,
+built from [risk_gate.daj](../tools/core/trading/risk_gate.daj),
 [execution_ledger.daj](../tools/core/trading/execution_ledger.daj),
-[trading_storage.daj](../tools/core/trading/trading_storage.daj),
-[broker_auth.toml](../tools/core/trading/broker_auth.toml) and
-[trading_desk.py](../tools/core/trading_desk.py) (`daj trading`) build a
-vertical trading application outside *Fold & Field*: `OrderPricing` sum
+[trading_storage.daj](../tools/core/trading/trading_storage.daj) and
+[broker_auth.toml](../tools/core/trading/broker_auth.toml)) exercises a
+second vertical application outside *Fold & Field*: `OrderPricing` sum
 types, `Field[MarkCents]` patches, `refine` collar/drawdown/exposure
 bounds, zero-byte erased `lemma`s, cross-module unforgeable
 `opaque type RiskTicket`, guarded `Secret[u64]` API credentials with
@@ -762,7 +773,7 @@ revocable `once` release decisions, authorizer-locked SQLite persistence,
 durable `outcome_unknown` recovery across restarts without duplicate
 broker fills, and an accessible browser Wasm dashboard.
 
-### Milestone 55 — Expanded 7-kind corpus, offline MCP evaluation harness and 24 GB QLoRA loop
+### Milestone 55: Expanded 7-kind corpus, offline MCP evaluation harness and 24 GB QLoRA loop
 
 [training_pipeline.py](../tools/core/training_pipeline.py) and
 [corpus.py](../tools/core/corpus.py) expand the verified 7-kind dataset
@@ -776,7 +787,7 @@ trials. [qlora_runner.py](../tools/core/qlora_runner.py) (`daj train-lora`)
 provides 24 GB GPU preflight, offline-enforced 4-bit NF4 QLoRA workspace
 generation and verifier-gated expert-iteration rollout filtering.
 
-### Milestone 56 — Whole-buffer DAJ-in-DAJ block self-compiler and verified Farkas TCB kernel
+### Milestone 56: Whole-buffer DAJ-in-DAJ block self-compiler and verified Farkas TCB kernel
 
 [self_compiler.daj](../tools/core/tcb_kernel/self_compiler.daj),
 [farkas_kernel.daj](../tools/core/tcb_kernel/farkas_kernel.daj) and
@@ -785,37 +796,37 @@ move multi-statement `let` local binding, `if / else` structured Wasm
 control flow, shunting-yard precedence parsing, static `u32`/`bool`
 typechecking and complete `\0asm\1\0\0\0` WebAssembly binary section
 assembly into verified DAJ itself (proving Stage-1 Core == Stage-2 Wasm
-fixed-point byte identity and qualifying step kernels through ISO C99),
-and cross-check `.dajcert` Farkas linear-inequality refutations inside
-compiled DAJ WebAssembly.
+fixed-point byte identity and cross-checking step kernels through the
+experimental ISO C99 emitter), and verify `.dajcert` Farkas
+linear-inequality refutations inside compiled DAJ WebAssembly.
 
-### Milestone 57 — Multi-size arrays, UTF-8 `Str`/`Bytes` slices, safe `.daj` builders and full ISO C99 parity
+### Milestone 57: Multi-size arrays, UTF-8 `Str`/`Bytes` slices, safe `.daj` builders and experimental C99 parity
 
-[core_ir.py](../tools/core/core_ir.py),
+Multi-dimensional array parameters (`fn f[n, m](...)`) lift the single-size
+restriction across [core_ir.py](../tools/core/core_ir.py),
 [domain_core.py](../tools/core/domain_core.py),
 [domain_proof.py](../tools/core/domain_proof.py),
 [vir.py](../tools/core/vir.py),
 [one_emit.py](../tools/core/one_emit.py) and
-[one_loader.js](../tools/core/one_loader.js) lift the single-size array
-restriction to arbitrary independent dimensions (`fn f[n, m](...)`) with
-configurable Wasm capacity, add transparent `Bytes[n]` and RFC 3629 UTF-8
-`Str[n]` slice refinements plus compile-time-checked unforgeable
-`sql"..."`, `html"..."`, `url"..."` and `path"..."` builders inside `.daj`,
-and extend [c_emit.py](../tools/core/c_emit.py) to lower `[n, m]T` arrays
-(static bump arena with Perceus reuse and zero `malloc`) and `&Cap` /
-`@atomic` capability loans with staged rollback.
+[one_loader.js](../tools/core/one_loader.js) with configurable Wasm
+capacity, alongside transparent `Bytes[n]` and RFC 3629 UTF-8 `Str[n]`
+slice refinements and compile-time-checked `sql"..."`, `html"..."`,
+`url"..."` and `path"..."` builders inside `.daj`. The experimental
+[c_emit.py](../tools/core/c_emit.py) emitter also lowers `[n, m]T` arrays
+(using a static bump arena with Perceus reuse and no `malloc`) and `&Cap` /
+`@atomic` capability loans with staged rollback for differential parity.
 
-### Milestone 58 — Unified `@host` platform declarations (`policy`, `persist`, `migrate`, `scope`, `pipeline`) in `.daj`
+### Milestone 58: Unified `@host` platform declarations (`policy`, `persist`, `migrate`, `scope`, `pipeline`) in `.daj`
 
-[unified_platform.py](../tools/core/unified_platform.py),
-[parser.py](../tools/core/parser.py) and [fmt.py](../tools/core/fmt.py)
-fold guarded access policies (`policy Name on Cap ! Err { ... }`,
+[unified_platform.py](../tools/core/unified_platform.py) (with support in
+[parser.py](../tools/core/parser.py) and [fmt.py](../tools/core/fmt.py))
+folds guarded access policies (`policy Name on Cap ! Err { ... }`,
 `Guarded[T, P]`, `Secret[T]`, `once` `Decision[P]`, `DurableDecision[P]`),
 authorizer-locked SQLite `persist` layouts, Z3-proved `migrate` rules,
 work-bounded `scope` pools and multi-stage acyclic `pipeline` declarations
 directly into unified `.daj` modules.
 
-### Milestone 59 — Unified `@device` combinators, workgroup shaders, finite `f32` intervals and 128-bit SIMD in `.daj`
+### Milestone 59: Unified `@device` combinators, workgroup shaders, finite `f32` intervals and 128-bit SIMD in `.daj`
 
 [unified_device.py](../tools/core/unified_device.py) brings elementwise
 and `atomic_add` histogram `kernel`s, `combinator` declarations
@@ -824,9 +835,24 @@ with WGSL auto-emitted from `@shared` `.daj` bodies), `workgroup`
 shared-memory shaders (Z3 barrier-uniformity and race-freedom proofs),
 outward-rounded `float_fn` / `float_reduce` (`f32[lo..hi]`) and 128-bit
 `simd_fn` (`i32x4` and `u8x16`) into unified `.daj` modules across Core,
-Wasmtime (`v128` / `f32`), audited ISO C99 and hardware WebGPU.
+Wasmtime (`v128` / `f32`), hardware WebGPU and the experimental ISO C99
+emitter.
 
-### Milestones 64 to 69 — Ideas borrowed from Blood
+### Milestones 60 to 63: Safe `@host` recursion, composed payload errors, large arenas and multi-module builds
+
+These four milestones close the language and linking gaps needed to write
+multi-module compilers, verifiers and storage clients directly in `.daj`:
+terminating `@host` recursion decomposed by strongly connected component
+with constant-stack tail loops, `<= 512`-frame static stack bounds on
+infallible calls and erased recursive `lemma`s; composed payload error sets
+(`|`) with automatic `try` widening and payload `try ... else` mapping;
+constant-capacity `[K]T` record fields, dynamic `buf` slices, `16,384+`-node
+self-referential `arena`s and open-addressed `symmap` hash tables; and
+`use` multi-module DAG linking via `daj build` ([project_build.py](../tools/core/project_build.py))
+with disk-backed proof caching, `@tier1` safety-floor verification and
+database-agnostic Layer 0 `.spec.daj` host shims ([layer0/](../tools/core/layer0/)).
+
+### Milestones 64 to 69: Ideas borrowed from Blood
 
 [Blood](https://github.com/anomalyco/blood) is a pre-alpha systems
 language from the OpenCode team, also aimed at coding agents. It does
@@ -909,8 +935,9 @@ stays visible in its signature. None of these milestones has started.
     a line search using the standard library's linear-time regex
     matcher, a JSON query tool using derived codecs and a file finder
     using `Dir` capabilities. Compare speed, binary size and memory
-    with ripgrep, jq and fd on Windows and Linux, through Wasmtime and
-    the C99 back end. Keep a list of what the standard library ships and
+    with ripgrep, jq and fd on Windows and Linux, through Wasmtime (the
+    primary sandboxed runtime) and the experimental C99 emitter. Keep a list
+    of what the standard library ships and
     what's still missing, such as HTTP, SQL, UI and TLS. *Exit: numbers
     published with hardware and versions, slower results included.
     Every tool runs with only the capabilities in its manifest.*
@@ -921,12 +948,16 @@ Three of Blood's ideas aren't being adopted:
   [first-class references](language.md#61-mutable-value-semantics) is
   what keeps verification free of separation logic. Arenas with typed
   handles cover the cases that need links between values.
-- **A separate native back end.** The C99 emitter already produces
-  native code. Phase 3 still decides on a native target by measurement.
+- **A separate native back end.** Wasm + WGSL remain the primary targets.
+  The prototype's experimental C99 emitter already provides a direct-C
+  baseline for differential testing, benchmarking and embedding (without
+  Wasm's outer sandbox), while Phase 3 and Phase 7 still decide any
+  production native path (Wasmtime AOT, `wasm2c` or direct C) by measurement
+  and sandbox requirements.
 - **Hidden service injection.** Nothing may let a call reach a
   capability that its signature doesn't show.
 
-### Long-term goal — DAJ builds DAJ
+### Long-term goal: DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,
 verifier, library tools, optimisers and CPU and GPU emitters. Start with
@@ -984,7 +1015,7 @@ patch code is grounds to rethink the design.
    blocks with simulated capabilities. *Exit: equivalent layouts yield
    identical canonical source; ambiguous input produces a diagnostic and
    leaves the last accepted source intact; first-attempt type-check rates
-   and [edit-loop latency](#milestones-64-to-69--ideas-borrowed-from-blood)
+   and [edit-loop latency](#milestones-64-to-69-ideas-borrowed-from-blood)
    measured. Reject overlapping exclusive loans, leaked child tasks and
    cyclic waits, and accept a matching example with disjoint ownership.
    Reject a service without a wakeable shutdown path.*

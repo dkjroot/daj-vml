@@ -1,6 +1,6 @@
 # DAJ: the language
 
-Status: draft vision, December 2026. The full language remains a proposal. The Stage 0 kit and [reference subset](../tools/core/README.md) are runnable.
+Status: draft vision, December 2026. A production compiler for the full language remains a proposal; the Stage 0 kit and [prototype compiler, verifier and Wasm/WebGPU toolchain](../tools/core/README.md) run today.
 
 This document describes the DAJ language: what every DAJ program gets,
 whatever it does. For who DAJ is for, the thesis and the roadmap, see the
@@ -60,8 +60,9 @@ Where something is still open, it says so in
 ### 3.1 How DAJ relates to its targets
 
 DAJ is designed *around* the two standards it compiles to, so that its types
-and operations map cleanly and cheaply onto them. But it's not a wrapper that
-exposes everything they offer. The order of priorities is fixed:
+and operations map cleanly and cheaply onto them. It isn't a thin wrapper
+exposing everything those targets offer, though. The order of priorities is
+fixed:
 
 1. **Security and verification.** A feature is exposed only if it can be
 given defined semantics, checked by the type system or the verifier, and
@@ -177,9 +178,19 @@ browser's WebGPU.
 Wasmtime (Wasm compiled ahead of time to machine code, cached) and wgpu
 (WebGPU on top of DX12 or Vulkan). `daj build --exe` bundles the runner and
 the precompiled module into one executable; it's still sandboxed.
-* **Candidate high-performance mode:** compile Wasm through wasm2c and a C
-compiler. Qualifying this path requires establishing that its optimisations
-preserve DAJ's guarantees. Until then it remains a research option.
+* **Candidate high-performance mode (`wasm2c`):** compile Wasm through
+wasm2c and a C compiler, keeping Wasm as the emitter and preserving Wasm's
+bounds-checked linear-memory array inside C. Qualifying this path requires
+establishing that its optimisations preserve DAJ's guarantees. Until then it
+remains a research option.
+* **Experimental direct ISO C99 emitter (`daj c-emit`):** the prototype also
+includes an optional VIR-to-C99 emitter used for four-way differential
+fuzzing against Core and Wasmtime, native speed/size benchmarking and
+dependency-free `.c` embedding. Because DAJ generates the C from VIR, it
+avoids signed-overflow UB, `malloc`/`free` and ambient OS headers, so
+language-level safety still holds assuming a bug-free emitter and C compiler;
+however, unlike Wasm (or `wasm2c`), compiled C runs as unsandboxed native
+code without Wasm's outer linear-memory isolation wall.
 
 ## 4. The language at a glance
 
@@ -372,8 +383,8 @@ inside expressions, or the reader guessing where something ends.
 
 - **Every block has braces.** Function bodies, `if` and `else` branches, loop
   bodies, kernels, `scope`, `atomic`, `test` and proof blocks all use
-  `{ }`, even when they hold a single statement. So adding a second
-  statement can never silently change what's inside a branch. Each `match`
+  `{ }`, even when they hold a single statement. Adding a second statement
+  cannot inadvertently change what belongs inside a branch. Each `match`
   arm has a pattern, `=>`, one expression or braced block, and a comma.
   Multiple statements in an arm need braces.
 - **Every variable is scoped to the block that declares it.** A binding is
@@ -447,19 +458,19 @@ a range loop where it can establish equivalence. Neither is compulsory.
 
 ### 5.5 Names are chosen for token cost
 
-Models read and write in tokens, not characters. Every name DAJ itself fixes,
-keywords and core library names, is paid for in every program, every
+Models read and write in tokens rather than characters. Every name DAJ itself
+fixes, keywords and core library names, is paid for in every program, every
 interface view, every prompt and every training example. Those names are
 chosen to be cheap. Names in user code are the author's choice, limited only
 by the casing rule.
 
-**Short means few tokens, not few characters.** A name counts as short if
-it's a single token in the tokenisers models actually use, in the positions
-where it actually appears: after a space, after `(`, after `.`, at the start
-of a line. Character count is a poor guide. Tokenisers trained on code
-already encode common words like `return` or `length` as one token, while an
-invented abbreviation like `lngth` can split into three. Shortening a
-familiar word can save nothing, and a made-up short form can cost more.
+**Here, short means few tokens rather than few characters.** A name counts as
+short if it's a single token in the tokenisers models actually use, in the
+positions where it actually appears: after a space, after `(`, after `.`, at
+the start of a line. Character count is a poor guide. Tokenisers trained on
+code already encode common words like `return` or `length` as one token,
+while an invented abbreviation like `lngth` can split into three. Shortening
+a familiar word can save nothing, and a made-up short form can cost more.
 
 **The rules:**
 
@@ -472,17 +483,17 @@ familiar word can save nothing, and a made-up short form can cost more.
    keyword should be a single token in every measured tokeniser, in every
    position where it can appear. Keywords that miss it will be replaced
    with single-token choices (see the first measurements below).
-2. **Guessable beats terse.** A model that guesses a name wrong pays a repair
-   round, which costs far more than one token. Every core name is a common
-   English word or an abbreviation programmers already use (`len`, `min`,
-   `max`, `abs`, `cmp`). There are no invented abbreviations. If a common word
-   is ambiguous, a clearer one wins: `filter` doesn't say whether matches are
-   kept or removed, and `keep` does.
+2. **Guessable names work better than terse ones.** A model that guesses a name
+   wrong pays a repair round, which costs far more than one token. Every core
+   name is a common English word or an abbreviation programmers already use
+   (`len`, `min`, `max`, `abs`, `cmp`). There are no invented abbreviations. If
+   a common word is ambiguous, a clearer one is preferable: `filter` doesn't
+   say whether matches are kept or removed, whereas `keep` does.
 3. **One word per concept, across the whole library.** `len` for the size of
    every collection, `get` for every lookup that might find nothing, `has`
    for every membership test. No mix of `size`, `count` and `length`. This is
    the one-way rule applied to vocabulary.
-4. **Single words, not compounds.** Core names avoid compounds like
+4. **Prefer single words over compounds.** Core names avoid compounds like
    `to_text` or `split_lines`, where each part usually costs a token. Imports
    are explicit and nothing is overloaded, so the module already says which
    `split` is meant: the name doesn't have to.
@@ -546,9 +557,9 @@ Gemma 3 are still to come; their repositories need a licence accepted first.
   words other verification languages use (`invariant`, `ensures`,
   `modifies`, `decreases`) take two or three, while DAJ's `inv`, `post`,
   `changes` and `measure` take one. Rules 4 and 1 hold up.
-- **ASCII operators win.** Every ASCII operator tested is one token.
-  The Unicode versions cost more: `⇒` takes up to three tokens, `≤`, `≥` and
-  `≠` up to two. `..<` takes two.
+- **ASCII operators cost fewer tokens.** Every ASCII operator tested is one
+  token. The Unicode versions cost more: `⇒` takes up to three tokens, `≤`, `≥`
+  and `≠` up to two. `..<` takes two.
 - **Indent with spaces.** Most tokenisers merge a tab with the start of the
   word after it, so a tab-indented `inv` becomes `\tin` + `v` in o200k. With
   tab indentation, 11 to 12 of the line-starting words split into
@@ -599,9 +610,10 @@ Every common word is cheap after a space, but only a couple of hundred stay
 cheap right after a bracket or a dot, which is where field names and first
 arguments go.
 
-The lexicon is advice, not a rule. The compiler never rejects a name for
-its token count, because a name that says what a value is matters more
-than a token saved (rule 2). It's used where advice helps:
+This lexicon isn't a rule, and a clear name is often preferable to a cheap
+one. The compiler never rejects a name for its token count, because a name
+that says what a value is matters more than saving a token (rule 2). It's used
+where guidance helps:
 
 - the reference card carries the most common words, as a hint to models;
 - the compiler's tool server (`daj.py serve`) and lexicon table give agents
@@ -711,8 +723,8 @@ constructed**, so reference counting never leaks and there's no tracing GC.
 (Wasm's GC proposal isn't needed.)
 * Graphs, trees with parent links and other cyclic structures use
 **arenas with typed handles**: `Arena[Node]` plus `Id[Node]`. A handle is an
-index tagged with its arena's type, and handle validity is a proof
-obligation, not a runtime pointer.
+index tagged with its arena's type, and handle validity is a compile-time proof
+obligation rather than a raw runtime pointer.
 * Allocation is **always visible**: growing a list, building a string or
 constructing a recursive value allocates; arithmetic, matching and fixed-size
 arrays never do.
@@ -860,7 +872,7 @@ consume a `Pending` transaction. After either call, using the same pending
 value again is a compile error. Putting it in a record or passing it through
 a generic helper can't duplicate it. Operations that only inspect it leave it
 available. A `once` value that goes out of scope without being consumed is
-also a compile error, so it can't be silently forgotten. Capabilities
+also a compile error, so a caller cannot forget to consume it. Capabilities
 ([7.2](#72-capabilities-are-typed-and-attenuable)) and access decisions
 ([9.4](#94-guarded-data)) are use-once types. This guarantee covers one
 running program; durable recovery is a platform concern
@@ -938,8 +950,9 @@ forcing wherever absence is meaningful, and costs nothing anywhere else.
 to `false` implicitly: not `0`, `""`, `[]`, `none` or NaN. You write what you
 mean: `n == 0`, `len(s) == 0`, `x is none`. `if opt { … }` is a type error.
 
-**Special float values must be handled too.** NaN and infinity spread
-silently through arithmetic. In DAJ, `f32`, `f64` and `f16` are **finite**:
+**Special float values must be handled too.** In ordinary IEEE arithmetic, NaN
+and infinity propagate through calculations until something checks for them.
+In DAJ, `f32`, `f64` and `f16` are **finite**:
 an operation that could produce NaN or infinity (dividing by something that
 might be zero, `sqrt` of something that might be negative, overflow) is a
 proof obligation, just like integer overflow. Raw IEEE behaviour is available
@@ -1037,7 +1050,8 @@ including a private helper or a procedure with no return value, implicitly
 requires `@guaranteed`. So does a module with no fallible exports, including
 its initialisation. Writing it on a module requires it of every public
 operation and initialiser. An explicit `@guaranteed` rejects a fallible
-signature, so a later edit can't silently introduce an error set.
+signature, so a later edit cannot introduce an error set without removing the
+attribute.
 
 ```daj
 @guaranteed
@@ -1068,7 +1082,7 @@ uses runtime checks carries no verified guarantee.
 Admission is a separate, checked operation. The caller must establish
 the preconditions and provide the verified resource bound, by construction
 or by a fallible reservation before entry. An unavailable budget can
-reject admission. Once admitted, execution can't silently run out of
+reject admission. Once admitted, execution cannot run out of
 fuel or take a cancellation exit. Defer cancellation to a safe boundary
 or expose it as a checked outcome. Host failure outside the published
 model, such as loss of power, remains outside this promise. An open-ended
@@ -1141,7 +1155,7 @@ fn reload(dir: &read Dir[read]) -> Config ! ConfigError {
 }
 ```
 
-* A `Dir[read]` is a handle, not a path. Paths are resolved relative to it by
+* A `Dir[read]` is an open directory handle rather than a string path. Paths are resolved relative to it by
 the core runtime, which rejects `..` escapes and symlinks leaving the
 directory. Path traversal and TOCTOU bugs on paths are ruled out because user
 code never holds an absolute path with authority.
@@ -1236,8 +1250,9 @@ decreasing at every recursive call.
   recursive call graphs.
 - **Constant-stack self-tail recursion:** A self-recursive `@host` function
   whose recursive calls all sit in tail position lowers directly to a bounded
-  `O(1)`-stack loop in VIR, Wasm and ISO C99, so arbitrarily deep countdowns
-  and scanners consume one stack frame.
+  `O(1)`-stack loop in VIR and Wasm (as well as the experimental ISO C99
+  emitter), so arbitrarily deep countdowns and scanners consume one stack
+  frame.
 - **Static stack-depth bounds:** Non-tail and mutually recursive `@host`
   functions that claim `@guaranteed`, `@notrap` or an infallible signature must
   prove in SMT that their entry `measure` is bounded within the static safe
@@ -1245,8 +1260,8 @@ decreasing at every recursive call.
   `lemma`s erase to zero runtime bytes and consume no runtime stack frames.
 - **`@tier1` safety-floor mode:** Marking a `@host` or `@shared` function
   `@tier1` (or building with `--tier1`) still discharges 100% of Tier-1 safety
-  obligations—bounds, overflow, division by zero, domain validation rules,
-  capability frames, loop invariants, recursive termination and stack bounds—
+  obligations (bounds, overflow, division by zero, domain validation rules,
+  capability frames, loop invariants, recursive termination and stack bounds)
   while skipping functional `post` proofs and recording `"tier1_safety"` in the
   catalogue and interface view. Callers of a `@tier1` function assume only its
   return type's proved validation rule, never an unproved `post` clause.
@@ -1511,7 +1526,7 @@ roadmap phase, and timing and termination side channels stay out of scope.
 
 ### 9.5 Specs and implementations
 
-A spec is a first-class DAJ module that declares types, operations,
+A spec is a standalone DAJ module that declares types, operations,
 contracts, frames, access rules and examples **without bodies**:
 
 ```daj
@@ -2064,7 +2079,7 @@ See [section 19](#19-hard-problems-and-honest-risks).
 
 The [One Core migration](core.md#one-core) brings pure array programs and
 checked domain programs into a common interpreter and independent type
-checker. The [long-term goal](vision.md#long-term-goal--daj-builds-daj)
+checker. The [long-term goal](vision.md#long-term-goal-daj-builds-daj)
 is to build the entire toolchain in DAJ.
 
 The [first working compiler](core.md#first-wasm-compiler) lowers the verified
@@ -2084,8 +2099,9 @@ Core DAJ (small, explicitly typed, desugared)
    ▼
 VIR: verified IR (SSA, value-semantic, shapes, planes and proven facts attached)
    │  fusion, RC/reuse insertion, check elimination, plane split, kernel extraction
-   ├──► Wasm component (host plane) ──► browser | Wasmtime (native) | candidate wasm2c path
-   └──► WGSL modules (device plane) ──► browser WebGPU | wgpu (native: DX12 / Vulkan)
+   ├──► Wasm component (primary host/CPU target) ──► browser | Wasmtime (native) | candidate wasm2c path
+   ├──► WGSL modules (primary device/GPU target) ──► browser WebGPU | wgpu (native: DX12 / Vulkan)
+   └──► Experimental ISO C99 (`daj c-emit`, optional) ──► differential fuzzing | native embedding (unsandboxed)
 ```
 
 Key properties:
@@ -2104,9 +2120,11 @@ for example, requires establishing safe indices and preserving the order of
 observable effects the contract depends on. If validation fails, times out
 or is unavailable, the original code and its checks are kept. Differential
 tests help find compiler bugs but can't authorise a rewrite on their own.
-* **Two emitters, not four.** A Wasm emitter and a WGSL emitter. Both
-targets have structured control flow and simple type systems, so both
-emitters are small.
+* **Two primary production targets: Wasm and WGSL.** Both have structured
+control flow, simple type systems and an outer runtime sandbox, keeping the
+production emitters small. An experimental VIR-to-C99 emitter sits alongside
+them as an optional secondary output for differential testing, native
+benchmarking and standalone C embedding.
 * **Whole-program compilation** with aggressive dead-code elimination. No
 reflection metadata, no dynamic linking, a tiny runtime (allocator, RC,
 task scheduler, capability shims).
@@ -2126,7 +2144,8 @@ both emitters.
 |SMT solver|Yes, initially|Proof certificates + small proof checker later.|
 |Optimisation checker and emitters|Yes|Check rule preconditions or validate individual rewrites before accepting them. Validate emitted modules and compare behaviour with the interpreter.|
 |Wasm runtime (Wasmtime / Cranelift)|Yes|Mature, heavily fuzzed, with formal verification work on its instruction lowering. Wasm's isolation is the outer wall.|
-|wasm2c + C compiler|Candidate backend|Subject to the same optimisation admission rule. Its qualification remains open.|
+|wasm2c + C compiler|Candidate backend|Preserves Wasm's bounds-checked linear memory in C; subject to the same optimisation admission rule. Its qualification remains open.|
+|Experimental ISO C99 emitter + C compiler|Optional secondary backend (when used)|Avoids signed-overflow UB, `malloc`/`free` and ambient headers in generated C, and cross-checks Core and Wasmtime in differential tests, but runs without Wasm's outer linear-memory sandbox around emitter or C-compiler bugs.|
 |WGSL compiler (wgpu's Naga, Dawn's Tint, or the browser's) and GPU drivers|Yes (unavoidable)|WGSL is designed to be compiled from untrusted web content, with bounds-robust buffer access. GPU use is a capability; deny it for high-assurance runs.|
 |Runtime + capability host (Layer 0)|**Yes**|Written in a memory-safe language, small, with its interface specified in DAJ contract syntax and audited.|
 |Host capability models|**Yes**|Each model is a promise that the real host behaves as declared (including transactions and release-time rechecks). Checked by conformance test suites run against every host implementation.|
@@ -2474,8 +2493,9 @@ fragment shaders for custom rendering, or should UI rendering stay entirely
 in the host surface?
 6. **How much refinement inference.** Inference reduces annotations but
 makes errors harder to explain. Where's the line?
-7. **Arena ergonomics.** Are typed handles enough for graph-heavy code, or
-do we need generational indices built into the type system?
+7. **Working with arenas.** Are typed handles convenient enough for
+graph-heavy code, or do we need generational indices built into the type
+system?
 8. **Interval reasoning for floats.** Worth it in v1, or finiteness/range
 checks only?
 9. **High-concurrency I/O.** Is "tasks are cheap" enough for busy network
@@ -2490,9 +2510,9 @@ so, which host primitive would justify it?
 could add many proof obligations to numeric code. How much can range
 inference and validated types discharge automatically, and is `ieee32` with
 mandatory classification an acceptable fallback where proofs get hard?
-13. **Error ergonomics.** With droppable results and wildcards both banned,
-error handling could get verbose. Measure it on real code. Possible relief
-valves that keep everything explicit: grouping variants, or reusable
+13. **Verbosity of error handling.** With droppable results and wildcards both
+banned, error handling could get verbose. Measure it on real code. Possible
+relief valves that keep everything explicit: grouping variants, or reusable
 handler functions applied with `try e else f`.
 14. **Validation burden.** Every type needing a rule, even `valid true`, is a
 deliberate cost. Check on real code that it stays small, and that rules are

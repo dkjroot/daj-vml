@@ -1,48 +1,79 @@
 # DAJ Verified Meta-Language
-A programming language designed from the ground up for use by LLM and faultless execution
 
-DAJ uses Rust-style syntax. You can run [binary search](tools/core/examples/search.daj),
-try sorting an array with duplicates and see what happens if you remove
-a loop invariant. You can also [check which answers a search allows](tools/core/README.md#check-a-contract)
-before writing the search itself. With the optional solver you can
-[ask DAJ to find surprising answers](tools/core/README.md#review-a-specification)
-for you. You can now [compile binary search to WebAssembly](tools/core/README.md#build-and-run-wasm)
-and try the same file in a browser and on a server.
+A programming language designed from the ground up for LLMs and faultless execution.
 
-## What's in here
+DAJ uses Rust-style syntax. It is built for a workflow where a human decides what the software should do and an LLM writes the specifications, code, proofs and repairs, with safety and spec conformance checked mechanically before anything runs.
 
-- You can [compare the typed programs](tools/core/README.md#run-executable-core) for both versions of insertion sort and run them with an independent Core checker.
-- You can [verify binary search and two different sorts](tools/core/README.md#verify-an-implementation) for every admitted array length and value. Both sorts have to meet the same contract, including keeping every duplicate.
-- [Build a local library](tools/core/README.md#use-verified-components), ask it for a first-match search and see why ordinary binary search won't do. Try replacing the sort without rewriting the callers.
-- [Lint your code](tools/core/README.md#check-for-upgrades) to see where a library component can take over. You can run the same check in CI and ask for a verified patch or a draft review.
-- [Try an order quotation](tools/core/README.md#verify-an-order-quotation). Give it a discount of 101% or a quantity that would overflow the price. The shared library supplies `Percent`. The shop keeps its pricing rules private.
-- [Rename a document](tools/core/README.md#rename-a-document) in a simulated store. Try a helper that clears the body as well, or one that leaves the title changed after an error.
-- [Interrupt a rename](tools/core/README.md#interrupt-a-rename) just before or after commit. Reopen the SQLite store, let someone else edit the document and see what happens when the original request comes back.
-- [Close a busy shop](tools/core/README.md#close-a-busy-shop) with two workers waiting to reply and four orders queued. Try stopping it, then interrupting it, and see what happened to each order.
-- [Open the Wasm workbench](tools/core/README.md#build-and-run-wasm) to compare eight compiled examples with the interpreter. Try a search with duplicates, then switch to First match.
-- [Try the first GPU kernels](tools/core/README.md#run-a-kernel). What happens when you average two numbers that are too big to add together? Check the answer on the CPU and your graphics card, or run a verified 256-bin atomic histogram on WebGPU.
-- [Format, explain and serve DAJ tools](tools/core/README.md#format-explain-and-serve-tools): format `.daj` files canonically, render mechanical plain-English explanations of contracts and persistence rules, or talk to the twenty-one-tool offline JSON-RPC / MCP compiler server over stdio.
-- [Test examples, guard confidential data and migrate stores](tools/core/README.md#test-examples-approvals-and-one-core-reviews): run inline `example` clauses and simulated-capability `test` blocks, check guarded-data disclosure and `once` decision tokens, upgrade SQLite schemas with a Z3 proof, or export the GBNF grammar and verified training corpus.
-- [Check planes, interface views and structured edits](tools/core/README.md#planes-canonical-lint-interface-views-and-structured-edits): infer `@shared`, `@host` and `@device` execution planes, lint near-miss names, print compact body-free interfaces within a quarter of the full source tokens, or apply AST edits without breaking verified code.
-- [Check proof certificates without a solver and fuzz the backends](tools/core/README.md#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests): inspect SSA VIR with Perceus slot reuse, emit UB-free ISO C99, check `.dajcert` integer Farkas proof certificates with zero Z3 dependency, or fuzz big-step Core against small-step semantics, Wasmtime and C99.
-- [Try the verified standard library, 7-kind training kit, DAJ-in-DAJ bootstrap and Spec Studio](tools/core/README.md#self-hosted-daj-in-daj-bootstrap-and-spec-studio-workbench): run Wuffs-style byte-cursor parsers and a linear-time ReDoS-immune regex matcher written in DAJ, compile DAJ expressions to Wasm using a verified compiler written in DAJ itself, or open the local Spec Studio and 2D order marker workbench in your browser.
-- [Build a single unified `.daj` module through VIR to Wasm and ISO C99](tools/core/README.md#unified-daj-modules-and-vir-to-wasmc99-pipeline): put host grants, payload sum types, `Field[T]`, `refine`, `opaque type`, typed `arena`s, erased `lemma`s, `check(...)` and multiple functions in one `.daj` file and run it across Core, VIR-lowered Wasm and audited C99.
-- [Run the verified paper-trading bot](tools/core/README.md#run-the-verified-paper-trading-bot): stage orders through an unforgeable `opaque type RiskTicket` price-collar and exposure gate, drop a broker reply on purpose, restart the SQLite desk and reconcile `outcome_unknown` without placing a duplicate trade.
-- [Benchmark a local model and prepare a 24 GB QLoRA workspace](tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace): score a local loopback model server across paired text-patch versus `daj edit` trials, interface views and sorting repairs, or export the ChatML 7-kind dataset and offline QLoRA trainer.
-- [Compile whole `let` and `if`/`else` blocks inside DAJ and check Farkas certificates in Wasm](tools/core/README.md#whole-buffer-daj-in-daj-block-compiler-and-verified-farkas-tcb-kernel): run lexing, local symbol binding, shunting-yard parsing, typechecking and WebAssembly section assembly inside verified DAJ itself, and cross-check `.dajcert` Farkas refutations in compiled DAJ Wasm.
-- [Put multi-size slices, safe builders, host policies/pipelines and GPU/SIMD kernels in one `.daj` file](tools/core/README.md#unified-multi-size-data-host-platform-and-device-compute-in-one-daj-file): use `[n, m]` arrays, RFC 3629 UTF-8 `Str[n]` slices, `sql"..."`/`html"..."`/`url"..."`/`path"..."` builders, full array/capability ISO C99 codegen, `policy`, `persist`, `migrate`, `scope`, `pipeline`, `combinator`, `workgroup`, `float_fn` and `simd_fn` inside a single unified `.daj` module.
-- [Write recursive AST compilers, large arenas, multi-module `use` projects and pure-DAJ storage/wire clients](tools/core/README.md#safe-host-recursion-large-buffersarenassymmaps-multi-module-builds-and-layer-0-specs): write terminating `@host` recursion (with constant-stack tail loops and static stack bounds), composed payload error sets, `buf`, `16,384+`-node self-referential `arena`s and `symmap` symbol tables, link multi-file `.daj` DAGs with `daj build` and persistent proof caching, and run a pure-DAJ checksummed WAL store and binary wire client over minimal DB-agnostic `.spec.daj` host shims.
-- `vision/` is the design. Start with [vision/vision.md](vision/vision.md), which links to the rest.
-- The [Stage 0 kit](tools/stage0/README.md) has 40 tasks and blind marking by hand or by a separate model. It keeps both cards so you can [replay the original syntax comparison](tools/stage0/README.md#paired-results).
-- `tools/tokcost/` measures how many tokens DAJ's names, keywords, operators and indentation cost in the tokenisers real models use. The idea behind it is in [vision/language.md](vision/language.md#55-names-are-chosen-for-token-cost), section 5.5.
-- The [task model](tools/tasks/lifecycle.py) explores shutdown races. The [threaded tests](tools/core/test_tasks.py) exercise the scheduler with verified DAJ handlers.
-- `tools/run_checks.py` runs all the local checks.
+## Main features
 
-You need Python 3.11 or newer.
+These cover the full DAJ design across what runs today and what is planned:
 
-## Running the checks
+- **Verifiable contracts and proofs.** Functions declare preconditions, postconditions, loop invariants and state-change frames. Implementations come with machine-checked proofs, and integer proofs can be saved as standalone `.dajcert` certificates that verify without an SMT solver installed.
+- **Interfaces are enough to use a library.** A module's interface states its validated types, contracts, required capabilities and error set. Callers and agents work from compact body-free interface views (under a quarter of the full source tokens) without reading implementation code.
+- **A safety floor on every compiled program.** Programs use mutable value semantics (no stored references or hidden aliasing), validated types (`refine`, payload sum types, `opaque type`), bounded arithmetic, checked errors (`T ! E`) that cannot be ignored, and typed `sql"..."`, `html"..."`, `url"..."` and `path"..."` builders that prevent injection by construction.
+- **Explicit capabilities and access rules.** There is no global state or ambient authority. Files, databases, network endpoints and clocks must be passed in the function signature within host `grant` manifests and budgets. Confidential data (`Guarded` and `Secret`) requires policy checks and single-use `once` decision tokens before release.
+- **Proven persistence, recovery and concurrency.** Declarative storage mappings connect capability models to database tables, schema migrations carry proofs over existing rows, external calls without repeat-safety reconcile durable `outcome_unknown` states across restarts, and bounded task scopes account for every accepted job on shutdown.
+- **One language across shared logic, servers and GPUs.** `@shared`, `@host` and `@device` execution planes let browser UIs, server workflows and data-parallel GPU or SIMD kernels share types and verified logic in one `.daj` module. The primary targets are **WebAssembly** (CPU, running in the browser or sandboxed in Wasmtime) and **WebGPU / WGSL** (GPU). An experimental **ISO C99** emitter (`daj c-emit`) is also available for differential testing, benchmarking and standalone native embedding, with different sandbox guarantees described below.
+- **Tooling built for token budgets and human review.** Names and syntax are scored across real model tokenisers (`tokcost`), edits target the syntax tree (`daj edit`) rather than line diffs, `daj explain` renders contracts into plain English for a human to review, and the compiler runs offline over stdio as an MCP / JSON-RPC server.
 
-This checks the docs (links, anchors, tables, line endings) and runs the Stage 0, reference interpreter, contract and executable Core, task lifecycle and tokcost tests. You don't need a model or any downloads.
+## Why this project is useful
+
+People already build software by describing what they want in plain English and letting an LLM write the code. In languages designed for human programmers, input validation, arithmetic bounds, crash safety, permissions and error handling all depend on the model getting the implementation right, and a non-programmer commissioning the app usually has no practical way to audit the source.
+
+Even with capable models, two bottlenecks limit how far that approach scales:
+
+1. **Checking code costs much more than generating it.** A model can produce a thousand lines in a few seconds, whereas establishing that those lines are safe, handle every failure case and match what you asked for takes most of the effort. Moving most of that work onto the type checker, verifier and sandbox turns it into an automated check.
+2. **Context windows are limited.** An agent can only reason reliably about what fits in its window. If using a helper safely means reading its body and its dependencies, the context fills up fast. When verified interfaces tell the full story, a growing library reduces how much code an agent needs to load.
+
+DAJ separates those jobs. The human is the **designer**, deciding behaviour and approving plain-English contract summaries and examples. The LLM is the **programmer**, handling formal `.daj` specs, code, proof hints and repairs.
+
+## What's implemented and what's still to do
+
+DAJ is currently a Python 3.11 prototype toolchain, test suite and local model-training kit rather than a production compiler. Each link below jumps to a runnable walkthrough.
+
+### Implemented today
+
+- **Core, spec review and pure proofs.** Rust-style front end, [independent Core checker](tools/core/README.md#run-executable-core) (big-step and small-step), [contract checking](tools/core/README.md#check-a-contract) before writing code, [Z3 specification review](tools/core/README.md#review-a-specification) for vacuous rules or unintended valid answers, and [implementation proofs](tools/core/README.md#verify-an-implementation) on [binary search](tools/core/examples/search.daj) and two sorts (duplicates included).
+- **Verified libraries and domain validation.** [Offline component catalogue](tools/core/README.md#use-verified-components) (comparing ordinary binary search with first-match and swapping sorts underneath callers), [CI upgrade linting](tools/core/README.md#check-for-upgrades), and [order quotation verification](tools/core/README.md#verify-an-order-quotation) mixing a shared `Percent` type with private shop pricing rules (rejecting a 101% discount or price overflow).
+- **Unified `.daj` modules and systems data structures.** [Single-file unified modules](tools/core/README.md#unified-daj-modules-and-vir-to-wasmc99-pipeline) (`Field[T]`, payload sum types, `refine`, `opaque type`, `check(...)` and erased `lemma`s), plus [multi-size `[n, m]` arrays, RFC 3629 UTF-8 `Str[n]` slices, safe builders, `@host` policies/pipelines and `@device` compute](tools/core/README.md#unified-multi-size-data-host-platform-and-device-compute-in-one-daj-file). Larger programs can use [terminating `@host` recursion](tools/core/README.md#safe-host-recursion-large-buffersarenassymmaps-multi-module-builds-and-layer-0-specs) (constant-stack tail loops and static stack bounds), composed payload errors, dynamic `buf` buffers, `16,384+`-node `arena`s, `symmap` tables, `daj build` multi-module `use` linking with persistent proof caching, and a pure-DAJ checksummed WAL store and binary wire client over `.spec.daj` host shims.
+- **Persistence, crash recovery, policies and concurrency.** [Simulated store frame checks](tools/core/README.md#rename-a-document), [interrupted SQLite commits under concurrent edits](tools/core/README.md#interrupt-a-rename), [inline `example` clauses, simulated `test` blocks, `Guarded`/`Secret`/`once` checks and Z3-proved SQLite migrations](tools/core/README.md#test-examples-approvals-and-one-core-reviews), and [orderly versus interrupted shop shutdowns](tools/core/README.md#close-a-busy-shop) (plus the [task lifecycle model](tools/tasks/lifecycle.py) and [threaded task tests](tools/core/test_tasks.py)). The [verified paper-trading bot](tools/core/README.md#run-the-verified-paper-trading-bot) combines an unforgeable `opaque type RiskTicket` gate with `outcome_unknown` broker reconciliation across restarts.
+- **Wasm and WebGPU targets, proof certificates and initial self-hosting.** SSA Verified IR (VIR) with Perceus in-place slot reuse lowers CPU code primarily to WebAssembly for the [browser and Wasmtime workbench](tools/core/README.md#build-and-run-wasm) (eight compiled examples), paired with [solver-free `.dajcert` Farkas certificate checking and backend property fuzzing](tools/core/README.md#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests). Hardware compute lowers to WGSL for [verified WebGPU kernels](tools/core/README.md#run-a-kernel) (overflow-safe integer averaging, 256-bin atomic histograms, parallel combinators, race-proved workgroups, finite `f32` intervals and 128-bit SIMD). Self-hosted DAJ code includes a [verified standard library and Spec Studio](tools/core/README.md#self-hosted-daj-in-daj-bootstrap-and-spec-studio-workbench) (Wuffs-style byte cursors, linear-time ReDoS-immune regex matcher and 2D order-marker workbench) and a [DAJ-in-DAJ block compiler](tools/core/README.md#whole-buffer-daj-in-daj-block-compiler-and-verified-farkas-tcb-kernel) (`let` and `if`/`else` blocks to Wasm alongside a Wasm Farkas checker).
+- **Experimental ISO C99 emitter (`daj c-emit`).** As an optional CPU output alongside Wasm, VIR can also emit deterministic ISO C99 (avoiding signed-overflow UB, `malloc`/`free` and ambient OS headers). It acts as an independent fourth oracle in differential fuzzing (checking big-step Core, small-step Core, Wasmtime and C99 against each other), a native speed and binary-size baseline, and a way to embed verified DAJ rules as a dependency-free `.c` file. Unlike Wasm, compiled C runs as native machine code without Wasm's outer linear-memory sandbox, so a bug in the C emitter or host C compiler would not have Wasm's defence-in-depth containment.
+- **Agent tooling, evaluation and 24 GB QLoRA setup.** [Canonical formatting, `daj explain` and the 21-tool offline stdio MCP server](tools/core/README.md#format-explain-and-serve-tools), [plane inference, near-miss lint, `<25%`-token interface views and `daj edit`](tools/core/README.md#planes-canonical-lint-interface-views-and-structured-edits), GBNF grammar and 7-kind ChatML dataset export with [loopback model benchmarks and a 24 GB QLoRA workspace](tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace), the 40-task blind [Stage 0 kit](tools/stage0/README.md), and `tokcost`.
+
+### Still to do
+
+- **Native compiler and wider automatic proofs.** Replace the Python prototype drivers with a fast native toolchain and discharge more proof obligations automatically without helper lemmas.
+- **Fast edit loop and stateful inline checks (Milestones 64 to 68).** Split cached sub-second front-end checks from background proofs in `daj check`, add inline `property` blocks that shrink failing capability event sequences, add bounded finite-state `model` checks written in DAJ, derive verified JSON/CLI/query codecs from validated types, and test explicit capability bundles for token savings.
+- **CLI benchmarks and standard-library breadth (Milestone 69 and platform libraries).** Build everyday CLI tools in DAJ (regex search, JSON query, file finder) benchmarked against `ripgrep`, `jq` and `fd` on Windows and Linux, and fill out standard-library modules for HTTP, general SQL, UI widgets and TLS.
+- **Completed local-model training runs.** Run full QLoRA and reinforcement-learning passes on a 24 GB GPU so a local open-weight model beats the base model plus reference card on held-out verified tasks and repairs without human help.
+- **Full self-hosting ("DAJ builds DAJ").** Rewrite the full parser, type checker, verifier, optimiser and CPU/GPU backends in verified DAJ with reproducible multi-stage bootstrap checks and further mechanisation of Core.
+
+## Trying it out
+
+You need Python 3.11 or newer. The interpreter, contract checker and default test suite use only the Python standard library, with no model, extra packages or downloads.
+
+### Run a `.daj` example
+
+Windows (PowerShell):
+
+```powershell
+python tools\core\daj.py check tools\core\examples\search.daj
+python tools\core\daj.py run tools\core\examples\search.daj tools\core\examples\search.json
+python tools\core\daj.py run tools\core\examples\sort.daj tools\core\examples\sort.json
+```
+
+Linux:
+
+```bash
+python3 tools/core/daj.py check tools/core/examples/search.daj
+python3 tools/core/daj.py run tools/core/examples/search.daj tools/core/examples/search.json
+python3 tools/core/daj.py run tools/core/examples/sort.daj tools/core/examples/sort.json
+```
+
+### Run the local checks
+
+This checks the Markdown docs (links, anchors, tables and LF line endings) and runs the Stage 0, reference interpreter, contract and executable Core, task lifecycle and `tokcost` tests.
 
 Windows (PowerShell):
 
@@ -56,26 +87,22 @@ Linux:
 python3 tools/run_checks.py
 ```
 
-For the optional solver tests, [install Z3](tools/core/README.md#optional-symbolic-checking) and add `--with-proof`.
-For the compiler and browser tests, [install the Wasm dependencies](tools/core/README.md#build-and-run-wasm)
-and use `--with-wasm`. This includes the proof checks.
-For the [hardware comparisons](tools/core/README.md#run-a-kernel), use
-`--with-gpu`. This runs the Wasm checks too and needs a physical GPU.
-In a sandbox with local sockets disabled, add `--no-browser` to skip
-Playwright's loopback browser tests while still running the proof,
-Wasmtime, Node V8 loader, SQLite and native GPU checks.
+Optional flags widen the run once you install their dependencies:
 
-It prints one line per check and a summary, and exits non-zero if anything failed.
+- `--with-proof` runs the solver tests after you [install Z3](tools/core/README.md#optional-symbolic-checking).
+- `--with-wasm` adds the WebAssembly compiler, Wasmtime, VIR, experimental C99 emitter and headless Chromium tests after you [install the Wasm dependencies](tools/core/README.md#build-and-run-wasm) (includes `--with-proof`).
+- `--with-gpu` adds the [hardware WebGPU comparisons](tools/core/README.md#run-a-kernel) and browser UI workbenches (includes `--with-wasm` and needs a physical GPU).
+- `--no-browser` skips Playwright's loopback browser tests in socket-restricted sandboxes while still running the proof, Wasmtime, Node V8 loader, SQLite and native GPU checks.
 
-## Measuring token costs
+It prints one line per check group and a summary, exiting non-zero if anything failed.
 
-tokcost compares candidate names against a panel of tokenisers from the main model families (OpenAI, Llama, Qwen, Mistral, Gemma, DeepSeek). The panel is in `tools/tokcost/panel.toml` and the things being measured are in `tools/tokcost/candidates.toml`. Edit either one to try other ideas.
+### Measure token costs (`tokcost`)
 
-`fetch` is the only step that goes online. It downloads the tokeniser files into `tools/tokcost/.cache/`, which isn't committed. The five ungated ones came to about 28 MB in all, 2–9 MB each. It also writes `panel.lock.json` with the exact revision and hash of each one. That file is committed, so everyone measures against the same files. After that, `score` and `show` run offline and check the files against the lock first.
+Because an LLM reads and writes every token of source, a keyword or common name that splits into several tokens costs extra context and generation steps every time it appears. `tokcost` compares candidate names against a panel of tokenisers from OpenAI, Llama, Qwen, Mistral, Gemma and DeepSeek. The panel is in `tools/tokcost/panel.toml` and the items measured are in `tools/tokcost/candidates.toml`; edit either one to try other ideas.
 
-Some of the Hugging Face repos are gated (Llama and Gemma at least). To include those you have to accept the model's licence on its Hugging Face page and log in with `hf auth login`. Anything it can't get is skipped with a message, and the rest still works.
+`fetch` is the only step that goes online. It downloads tokeniser files into `tools/tokcost/.cache/` (not committed; the five ungated ones total about 28 MB, 2 to 9 MB each) and writes exact revisions and hashes to `panel.lock.json` (committed, so everyone measures against the same files). After that, `score` and `show` run offline and check cached files against the lock first. Gated Hugging Face repos (Llama and Gemma at least) need you to accept the model's licence on Hugging Face and run `hf auth login`; anything unavailable is skipped with a message and the rest still works.
 
-### Setup
+#### Setup
 
 Windows (PowerShell):
 
@@ -95,9 +122,9 @@ pip install -r tools/tokcost/requirements.txt
 python3 tools/tokcost/tokcost.py fetch
 ```
 
-### Using it
+#### Using it
 
-The commands are the same on both. Use `python` on Windows and `python3` on Linux, with `\` or `/` in the path to match.
+Use `python` with `\` paths on Windows and `python3` with `/` paths on Linux:
 
 ```
 python tools/tokcost/tokcost.py score                  # report as markdown tables
@@ -108,12 +135,21 @@ python tools/tokcost/tokcost.py --only qwen,o200k score
 python tools/tokcost/tokcost.py lexicon                # rebuild tools/tokcost/lexicon.tsv
 ```
 
-`show` understands `\t` and `\n` in the text, so you can check indentation too.
+`show` understands `\t` and `\n`, so you can check indentation too. A name's cost is the number of tokens overlapping it (if a leading space or bracket folds into the same token, it still counts as one). The report gives the worst case across usage positions (after `:=`, start of line, import lists and so on) and ends with two lists: candidates that aren't one token everywhere, and cheaper alternatives.
 
-A name's cost is the number of tokens that overlap it. If a tokeniser lumps the space or bracket in front into the same token, that still counts as one. The report gives the worst case for each candidate across all the places it gets used (after `:=`, at the start of a line, in an import list and so on). It ends with two lists: the candidates that aren't a single token everywhere, and any alternatives that would have been cheaper.
+#### The naming lexicon
 
-### The naming lexicon
+`tools/tokcost/lexicon.tsv` lists 642 code words that stay one token across every tokeniser on the panel: 238 `everywhere` words (one token even straight after `(`, `.` or `[`) and 404 `spaced` words (one token after a space), plus a column marking the 433 words that work capitalised as one-token type names.
 
-`tools/tokcost/lexicon.tsv` is a list of 642 code words that are one token in every tokeniser on the panel, for naming things in programs. Open it in a spreadsheet or just read it. The `everywhere` words (238) stay one token even straight after `(`, `.` or `[`. The `spaced` ones (404) are one token after a space. There's also a column saying whether the capitalised word works as a one-token type name (433 of them do).
+This isn't a rule, and a clear name is often preferable to a cheap one. Settings and the deny list of fragments and other languages' keywords live in `tools/tokcost/lexicon.toml`; edit that and run `lexicon` again rather than editing the TSV. The filter counts code identifiers in the standard library of whichever Python you run it with (skipping comments and docstrings) alongside `tools/core/examples/`, so a different Python version can shift the list slightly. The header records which version built it.
 
-It's advice, not a rule. A clear name beats a cheap one. The settings are in `tools/tokcost/lexicon.toml`, including a deny list of fragments and other languages' keywords. Edit that and run `lexicon` again rather than editing the TSV. The word filter counts actual code identifiers in the standard library of whichever Python you run it with (skipping comments and docstrings) alongside `tools/core/examples/`, so a different Python version can shift the list slightly. The header records which one was used.
+## Deeper documentation
+
+- [vision/vision.md](vision/vision.md): who DAJ is for, the three-layer confidence model (floor, conformance, intent) and the milestone roadmap.
+- [vision/language.md](vision/language.md): language design covering mutable value semantics, types, capabilities, verification, GPU compute, the trusted computing base, agent tooling and [token-cost naming](vision/language.md#55-names-are-chosen-for-token-cost) (section 5.5).
+- [vision/core.md](vision/core.md): the typed Core subset, evaluation and verification rules, and current prototype limits.
+- [vision/platform.md](vision/platform.md): building full applications, including the designer and LLM workflow, UI, persistence, crash recovery, access rules, testing and module discovery.
+- [vision/training.md](vision/training.md): training and evaluating a local LoRA adapter on one consumer GPU from compiler-verified data.
+- [tools/core/README.md](tools/core/README.md): command reference and tutorials for the interpreter, verifier, Wasm compiler (and experimental C99 emitter), WebGPU kernels, Spec Studio, order desk, paper-trading bot and QLoRA tools.
+- [tools/stage0/README.md](tools/stage0/README.md): the 40-task Stage 0 kit for blind grading of model-written DAJ by hand or by a separate model without running a compiler.
+- [tools/tasks/lifecycle.py](tools/tasks/lifecycle.py) and [tools/core/test_tasks.py](tools/core/test_tasks.py): executable model of task shutdown races and threaded scheduler tests using verified DAJ handlers.

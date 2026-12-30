@@ -1,7 +1,7 @@
 # DAJ: the application platform
 
-Status: draft vision, December 2026. The local order desk exercises part
-of the proposed application platform.
+Status: draft vision, December 2026. The local order desk, Spec Studio and
+paper-trading bot exercise parts of the proposed application platform.
 
 This document describes how whole applications are built on DAJ: the
 designer–LLM workflow, application architecture, UI, persistence, external
@@ -244,7 +244,7 @@ queue and a fixed maximum number of workers. Each request is a finite
 job. Parse and compute on owned values. Use the narrowest capability
 needed to publish the result. Keep the application's model under one
 owner. Workers send it results labelled with the request and model
-revision, so a late reply can't silently overwrite a newer edit.
+revision, so a late reply cannot overwrite a newer edit.
 
 1. **Start.** Reserve space for work, responses and cleanup. Register
    the application close event before enabling the listener. If startup
@@ -298,16 +298,16 @@ until the broker reports an outcome. Finishing the landing animation can't
 mark a price as accepted, because acceptance is a broker event in `update`,
 not something `view` can decide.
 
-### 4.2 Every way of using it is first-class
+### 4.2 Every way of using it matters equally
 
 Design each way of using the application on its own terms. A screen-reader
 user might select the order from a list, hear its current price, enter an
-exact replacement and hear the outcome. That can be a complete, first-class
-design in its own right. The test is whether the person has equally good
-control over the order and can tell what happened. The same care applies to
-keyboard navigation and reduced motion: selection, proposed price and pending
-status must remain perceptible with movement reduced. Ordinary web
-interactions such as selecting text still work.
+exact replacement and hear the outcome. That can be a complete design in its
+own right. The test is whether the person has equally good control over the
+order and can tell what happened. The same care applies to keyboard navigation
+and reduced motion: selection, proposed price and pending status must remain
+perceptible with movement reduced. Ordinary web interactions such as selecting
+text still work.
 
 Rules about what must be perceptible are contracts on `view` ("every pending
 order appears as pending in the accessibility tree"), checked for every
@@ -650,7 +650,7 @@ Keep the approved specifications fixed. Show the old and new pins,
 changed calls and any choices left open by the old contracts. A proof
 of substitution can still allow a different answer on duplicates.
 Flag blocked upgrades promptly for a designer. Never weaken a contract
-or silently change the deployed software to get a green build.
+or change deployed behaviour unannounced just to get a green build.
 
 **Look inside submissions.** When a smaller operation has a useful
 independent contract, look it up first. If missing, extract it, give it
