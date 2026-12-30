@@ -1,6 +1,6 @@
 # DAJ: training a local model
 
-Status: draft vision, December 2026. The Stage 0 kit and a limited symbolic checker are available. Training remains future work.
+Status: draft vision, December 2026. The Stage 0 kit, GBNF grammar, verified 7-kind dataset pipeline, loopback MCP evaluation harness and offline 24 GB QLoRA trainer workspace run in `tools/core/`; running full adapter fine-tuning and reinforcement learning remains ahead.
 
 This document describes how to teach DAJ to a local model: a LoRA adapter on
 an open-weight model, trained on one consumer GPU from data that the DAJ
@@ -49,7 +49,7 @@ fit on one card. Rough figures, to be measured on the real setup:
 |7–8B|QLoRA, or 16-bit LoRA|Comfortably with QLoRA; 16-bit is tight|Fast iteration, longer training contexts (8k–16k tokens). The size for notation experiments.|
 |14B|QLoRA|Yes, with gradient checkpointing|Contexts around 4k–8k. Probably the best balance of quality and speed for the main adapter.|
 |32B|QLoRA|Only just, with short contexts and small batches|Slow. Worth trying once the data pipeline is proven.|
-|70B and up|—|No|Out of scope for one card.|
+|70B and up|n/a|No|Out of scope for one card.|
 
 **The base model** is an open-weight code model in the 7–14B range, chosen
 by running the DAJ benchmark (language.md

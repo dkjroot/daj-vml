@@ -2013,8 +2013,12 @@ Linux
 ## SSA VIR, ISO C99 qualification, proof certificates and property tests
 
 `daj.py vir` lowers verified DAJ to SSA Verified IR with Perceus
-ownership and translation-validated rewrites. `daj.py c-emit` emits
-deterministic UB-free ISO C99 and checks it against Core and Wasmtime.
+ownership and translation-validated rewrites, primarily targeting
+WebAssembly (with WGSL for GPU code). As an experimental optional CPU
+emitter alongside Wasm, `daj.py c-emit` lowers VIR to deterministic ISO C99
+(avoiding signed-overflow UB, `malloc`/`free` and ambient OS headers,
+though running as native code without Wasm's outer linear-memory sandbox)
+and checks it differentially against Core and Wasmtime.
 `daj.py certify` writes a `.dajcert` proof certificate with integer
 Farkas witnesses and checks it through [cert_checker.py](cert_checker.py)
 without importing Z3. `daj.py proptest` generates precondition-valid
@@ -2099,9 +2103,9 @@ three-state `Field[T]`, composed error sets, transparent `refine`
 types, module-encapsulated `opaque type`s, typed `arena`s, erased
 `lemma`s with `ghost let` and `assert ... by { ... };`, `check(...)`
 (with `--draft` turning unproven checks into safe task traps), `val(...)`
-and `try ... else { ... }`. Both [one_emit.py](one_emit.py) (WebAssembly)
-and [c_emit.py](c_emit.py) (ISO C99) lower executable bodies through
-[vir.py](vir.py) with Perceus in-place reuse.
+and `try ... else { ... }`. Primary [one_emit.py](one_emit.py) (WebAssembly)
+and the experimental [c_emit.py](c_emit.py) (optional ISO C99) emitter both
+lower executable bodies through [vir.py](vir.py) with Perceus in-place reuse.
 
 Windows (PowerShell)
 
@@ -2216,14 +2220,14 @@ Linux
 Milestones 57–59 fold the remaining sidecar manifests and standalone checkers
 into the single `.daj` grammar (see [unified_all_planes.daj](examples/unified_all_planes.daj)):
 
-- **Core data and C99 parity ([c_emit.py](c_emit.py), [unified_frontend.py](unified_frontend.py)):**
+- **Core data and experimental C99 parity ([c_emit.py](c_emit.py), [unified_frontend.py](unified_frontend.py)):**
   functions and lemmas can declare independent array dimensions (`fn f[n, m](...)`),
   `Bytes[n]` and RFC 3629 UTF-8 `Str[n]` slices (rejecting overlong encodings,
   lone continuations and UTF-16 surrogates), single-byte `b"x"` constants and
   unforgeable opaque `sql"..."`, `html"..."`, `url"..."` and `path"..."` builders.
-  [c_emit.py](c_emit.py) now lowers `[n, m]T` arrays (via a static bump arena with
-  Perceus in-place reuse and zero `malloc`) and `&Cap` / `@atomic` store loans
-  with staged rollback on checked errors.
+  The experimental [c_emit.py](c_emit.py) emitter also lowers `[n, m]T` arrays
+  (via a static bump arena with Perceus in-place reuse and no `malloc`) and
+  `&Cap` / `@atomic` store loans with staged rollback on checked errors.
 - **Unified `@host` declarations ([unified_platform.py](unified_platform.py)):**
   `policy`, `persist`, `migrate`, `scope` and multi-stage `pipeline` blocks live
   directly inside `.daj` modules, checking taint confinement, `once` decision
@@ -2235,7 +2239,7 @@ into the single `.daj` grammar (see [unified_all_planes.daj](examples/unified_al
   shared-memory shaders (Z3 barrier-uniformity and race-freedom proofs),
   outward-rounded `float_fn` / `float_reduce` (`f32[lo..hi]`) and 128-bit
   `simd_fn` (`i32x4` and `u8x16`) compile directly from `.daj` across Core,
-  Wasmtime (`v128` / `f32`), audited C99 and WebGPU.
+  Wasmtime (`v128` / `f32`), WebGPU and the experimental C99 emitter.
 
 Windows (PowerShell)
 
@@ -2262,7 +2266,8 @@ compilers, verifiers and database clients directly in DAJ:
   `@host` functions and ghost `lemma`s can recurse directly or mutually when
   Z3 proves a `measure` decreases on every recursive call (inferred for simple
   countdowns and `hi - lo` sub-ranges). Self-tail recursion compiles to a
-  constant-stack loop in VIR, Wasm and ISO C99; non-tail `@guaranteed` and
+  constant-stack loop in VIR and Wasm (as well as the experimental ISO C99
+  emitter); non-tail `@guaranteed` and
   `@notrap` functions also prove their entry measure stays within `512` stack
   frames (`E-STACK-BOUND`). `@shared` and `@device` code stays non-recursive.
 - **Composed payload ADTs and error mapping ([test_m61_payload_adts_and_errors.py](test_m61_payload_adts_and_errors.py)):**
@@ -2277,8 +2282,9 @@ compilers, verifiers and database clients directly in DAJ:
   AST nodes, and `symmap Name[Cap] (of Val)?` gives a verified open-addressed
   `u64` hash table.
 - **Multi-module `use` linking, `ProofCache`, `@tier1` and DB-agnostic Layer 0 ([project_build.py](project_build.py), [layer0/](layer0/), [layer0_host.py](layer0_host.py)):**
-  `use <module>;` links multi-file `.daj` DAGs into a standalone `.wasm` binary
-  and/or UB-audited ISO C99 file via `daj build`, enforcing cross-module
+  `use <module>;` links multi-file `.daj` DAGs primarily into a standalone
+  `.wasm` binary via `daj build` (with optional experimental ISO C99 output for
+  differential testing and native embedding), enforcing cross-module
   `opaque type` boundaries and disk-cached modular verification (`--cache-dir`,
   `--tier1`). External OS capabilities are specified only in verified,
   database-agnostic `.spec.daj` files ([fs.spec.daj](layer0/fs.spec.daj),
@@ -2335,8 +2341,8 @@ function can reach stays visible in its signature):
   chains while rendering expanded in `daj view` (with explicit `&Cap` kept as
   the default where it uses fewer tokens). [daj_grep.daj](examples/tools/daj_grep.daj),
   [daj_jq.daj](examples/tools/daj_jq.daj) and [daj_fd.daj](examples/tools/daj_fd.daj)
-  each run strictly within `grant fs.read "."` across Core, Wasmtime and
-  audited ISO C99 (`daj bench-tools`).
+  each run strictly within `grant fs.read "."` across Core, Wasmtime (the
+  primary sandboxed runtime) and the experimental ISO C99 emitter (`daj bench-tools`).
 
 Windows (PowerShell)
 

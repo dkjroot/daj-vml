@@ -56,8 +56,8 @@ Each term carries an operation, result type, source position, optional
 payload and ordered arguments. The following rules are exhaustive for
 this slice. A numeric term has type `Z/T` for domain `T` or `Z` for
 literal-only arithmetic without a domain. Both mean exact mathematical
-integers. The tag prevents silently mixing two numeric domains. It never
-causes wraparound. Arguments and results at the boundary remain bounded.
+integers. The tag stops two numeric domains from being mixed accidentally. It
+never causes wraparound. Arguments and results at the boundary remain bounded.
 
 |Form|Typing and evaluation|
 |-|-|
@@ -192,7 +192,7 @@ exercise the two evaluators separately.
   instructions. Structural equality ignores positions throughout.
 - In code, a number is always a bounded `u8`, `u32` or `i32`. In logic,
   numeric reads have the corresponding exact `Z/T` type. Neither evaluator
-  silently changes modes. The initial environment has the size and
+  switches modes implicitly. The initial environment has the size and
   parameters as immutable values. The result name is reserved for
   postconditions. The function name is reserved too.
 - A block processes its children in order. `unit` means it can continue
@@ -588,7 +588,8 @@ Reject extra error variants. A guaranteed function can supply a checked
 result by wrapping success in `ok` if the requested postconditions allow
 it. Prove the requested inputs suffice and every permitted outcome fits.
 Refuse an unnecessary additional definition. A type with a matching
-representation and rule is highlighted for review, never silently aliased.
+representation and rule is highlighted for review rather than aliased
+implicitly.
 
 Each local type, error set and operation requires a `private` or
 `candidate` decision and a reason. Each operation also needs a `parts`
@@ -1304,16 +1305,18 @@ unified `.daj`:
    into Tarjan strongly connected components. Each recursive function proves
    termination via a nonnegative, strictly decreasing `measure` (inferred for
    counting and `hi - lo` sub-ranges, explicit for general and mutual recursion).
-   Self-tail recursion lowers to an `O(1)`-stack loop in Core, VIR, Wasm and
-   ISO C99; non-tail `@guaranteed` / `@notrap` / infallible recursion proves a
+   Self-tail recursion lowers to an `O(1)`-stack loop in Core, VIR and Wasm
+   (as well as the experimental ISO C99 emitter); non-tail `@guaranteed` /
+   `@notrap` / infallible recursion proves a
    static `<= 512`-frame stack bound (`E-STACK-BOUND`); inductive recursive
    `lemma`s erase to zero runtime bytes.
-2. **First-class payload sum types and composed payload errors:** Payload ADTs
+2. **Payload sum types and composed payload errors:** Payload ADTs
    compose with `|` (`type Err = IoErr | syntax(line: LineNo) valid true`),
    appear directly in `T ! PayloadErr` return signatures, widen automatically
    under `try`, map payload binders in `try ... else { syntax(ln) => ..., }`,
    support grouped variant patterns and `_` payload binders, and live inside
-   arrays, buffers and arenas across Core, Z3, VIR, Wasm and C99.
+   arrays, buffers and arenas across Core, Z3, VIR and Wasm (plus the
+   experimental C99 emitter).
 3. **Fixed-capacity record arrays `[K]T`, `buf`, `16,384+` `arena`s and `symmap`:**
    Records admit constant-capacity `[K]Elem` fields (`1 <= K <= 1,048,576`) with
    sparse `O(1)` Z3 witness extraction. `buf Name[Cap] of Elem` provides
@@ -1323,7 +1326,8 @@ unified `.daj`:
    hash tables.
 4. **Multi-module `use` linking, `ProofCache`, `@tier1` and DB-agnostic Layer 0:**
    Top-level `use <mod>;` resolves multi-file DAGs into a single standalone
-   `.wasm` and/or UB-audited ISO C99 build (`daj build`), enforcing cross-module
+   `.wasm` build (`daj build`, with optional experimental ISO C99 output for
+   differential testing and native embedding), enforcing cross-module
    `opaque type` encapsulation and rejecting import cycles (`E-IMPORT-CYCLE`).
    `Catalogue` integrates disk-backed content-addressed proof caching and
    `@tier1` safety-floor verification (proving all bounds, overflow, domain and
