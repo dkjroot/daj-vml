@@ -74,15 +74,25 @@ def _collect_boxed_mutables(fn_body: Expr) -> set[str]:
 
 
 def _is_eager_total_expr(e: Expr, types: dict, verified: bool, boxed_muts: set[str]) -> bool:
-    """True iff `e` can be eagerly evaluated inside a flat `select` or flat `and`/`or` without trapping or side effects."""
+    """True iff `e` can be eagerly evaluated inside a flat `select` or flat `and`/`or` without trapping or side effects.
+
+    Note: checked arithmetic (`+`, `-`, `*`, `neg`) and narrowing casts are only proved overflow-free
+    under their enclosing branch/short-circuit guard, whereas Wasm emits `$fit_*` / `$sub_u64` checks on
+    them, so they must remain inside `if_region` rather than being hoisted into eager `select`.
+    """
     if e.op in {"var", "int", "bool"}:
         return e.op != "var" or e.value not in boxed_muts
     if e.op == "cast":
-        return verified and _is_eager_total_expr(e.args[0], types, verified, boxed_muts)
+        inner = e.args[0]
+        dom = types.get(inner.kind)
+        src_k = dom.base if (dom and dom.base) else inner.kind
+        if src_k in RANGES and e.kind in RANGES:
+            s_lo, s_hi = RANGES[src_k]
+            d_lo, d_hi = RANGES[e.kind]
+            return d_lo <= s_lo and s_hi <= d_hi and _is_eager_total_expr(inner, types, verified, boxed_muts)
+        return False
     if e.op in {"not", "==", "!=", "<", "<=", ">", ">="}:
         return all(_is_eager_total_expr(a, types, verified, boxed_muts) for a in e.args)
-    if e.op in {"+", "-", "*", "neg"}:
-        return verified and all(_is_eager_total_expr(a, types, verified, boxed_muts) for a in e.args)
     if e.op == "get":
         return _is_eager_total_expr(e.args[0], types, verified, boxed_muts)
     if e.op == "builtin" and e.value in {"popcnt", "clz", "ctz", "rotl", "wrap_add", "wrap_sub", "sat_add", "sat_sub", "min", "max"}:
@@ -824,6 +834,52 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
         elif op == "select":
             c_v, y_v, n_v = env[ins.args[0]], env[ins.args[1]], env[ins.args[2]]
             env[ins.dst] = y_v if c_v else n_v
+        elif op == "if_region":
+            chosen = ins.regions[0] if env[ins.args[0]] else ins.regions[1]
+            yielded_v = None
+            for sub in chosen:
+                if sub.op == "const_int":
+                    env[sub.dst] = int(sub.imm)
+                elif sub.op == "const_bool":
+                    env[sub.dst] = sub.imm == "true"
+                elif sub.op in {"cast", "construct_nominal"}:
+                    env[sub.dst] = env[sub.args[0]]
+                elif sub.op == "unop":
+                    sv = env[sub.args[0]]
+                    env[sub.dst] = (not sv) if sub.imm == "not" else -sv
+                elif sub.op == "binop":
+                    sa, sb = env[sub.args[0]], env[sub.args[1]]
+                    if sub.imm == "+":
+                        sres = sa + sb
+                    elif sub.imm == "-":
+                        sres = sa - sb
+                    elif sub.imm == "*":
+                        sres = sa * sb
+                    elif sub.imm == "==":
+                        sres = sa == sb
+                    elif sub.imm == "!=":
+                        sres = sa != sb
+                    elif sub.imm == "<":
+                        sres = sa < sb
+                    elif sub.imm == "<=":
+                        sres = sa <= sb
+                    elif sub.imm == ">":
+                        sres = sa > sb
+                    elif sub.imm == ">=":
+                        sres = sa >= sb
+                    elif sub.imm == "and":
+                        sres = bool(sa and sb)
+                    elif sub.imm == "or":
+                        sres = bool(sa or sb)
+                    else:
+                        raise ValueError(sub.imm)
+                    env[sub.dst] = sres
+                elif sub.op == "yield_val":
+                    yielded_v = env[sub.args[0]]
+                else:
+                    raise ValueError(f"unsupported sub-instruction in eval_vir if_region: {sub.op}")
+            if ins.dst:
+                env[ins.dst] = yielded_v
         elif op == "return":
             ret_v = env[ins.args[0]]
             if _is_heap_aggregate(ins.kind, types):
@@ -845,67 +901,84 @@ def eval_vir(vir: VirFunction, inputs: dict, types: dict) -> tuple[object, dict]
 def _vir_scalar_z3(vir: VirFunction) -> tuple[dict[str, z3.ExprRef], z3.ExprRef, z3.ExprRef] | None:
     """Encode scalar VIR function to Z3 for translation validation of candidate VIR optimizations."""
     params_z3: dict[str, z3.ExprRef] = {}
-    env: dict[str, z3.ExprRef] = {}
     constraints = []
-    for ins in vir.instructions:
-        if ins.regions:
-            return None
-        if ins.op == "param":
-            if ins.kind == "bool":
-                v = z3.Bool(ins.imm)
-            elif ins.kind in RANGES:
-                v = z3.Int(ins.imm)
-                lo, hi = RANGES[ins.kind]
-                constraints.append(z3.And(lo <= v, v <= hi))
+
+    def encode_seq(seq: tuple[VirInstr, ...], env: dict[str, z3.ExprRef], *, top: bool) -> z3.ExprRef | None:
+        for ins in seq:
+            if ins.op == "if_region" and ins.dst and len(ins.regions) == 2:
+                y_z3 = encode_seq(ins.regions[0], dict(env), top=False)
+                n_z3 = encode_seq(ins.regions[1], dict(env), top=False)
+                if y_z3 is None or n_z3 is None:
+                    return None
+                env[ins.dst] = z3.If(env[ins.args[0]], y_z3, n_z3)
+                continue
+            if ins.regions:
+                return None
+            if ins.op == "param":
+                if not top:
+                    return None
+                if ins.kind == "bool":
+                    v = z3.Bool(ins.imm)
+                elif ins.kind in RANGES:
+                    v = z3.Int(ins.imm)
+                    lo, hi = RANGES[ins.kind]
+                    constraints.append(z3.And(lo <= v, v <= hi))
+                else:
+                    return None
+                params_z3[ins.imm] = v
+                env[ins.dst] = v
+            elif ins.op == "const_int":
+                env[ins.dst] = z3.IntVal(int(ins.imm))
+            elif ins.op == "const_bool":
+                env[ins.dst] = z3.BoolVal(ins.imm == "true")
+            elif ins.op in {"cast", "construct_nominal"}:
+                env[ins.dst] = env[ins.args[0]]
+            elif ins.op == "unop":
+                a = env[ins.args[0]]
+                env[ins.dst] = z3.Not(a) if ins.imm == "not" else -a
+            elif ins.op == "binop":
+                a, b = env[ins.args[0]], env[ins.args[1]]
+                bop = ins.imm
+                if bop == "+":
+                    env[ins.dst] = a + b
+                elif bop == "-":
+                    env[ins.dst] = a - b
+                elif bop == "*":
+                    env[ins.dst] = a * b
+                elif bop == "==":
+                    env[ins.dst] = a == b
+                elif bop == "!=":
+                    env[ins.dst] = a != b
+                elif bop == "<":
+                    env[ins.dst] = a < b
+                elif bop == "<=":
+                    env[ins.dst] = a <= b
+                elif bop == ">":
+                    env[ins.dst] = a > b
+                elif bop == ">=":
+                    env[ins.dst] = a >= b
+                elif bop == "and":
+                    env[ins.dst] = z3.And(a, b)
+                elif bop == "or":
+                    env[ins.dst] = z3.Or(a, b)
+                else:
+                    return None
+            elif ins.op == "select":
+                env[ins.dst] = z3.If(env[ins.args[0]], env[ins.args[1]], env[ins.args[2]])
+            elif ins.op == "yield_val" and not top:
+                return env[ins.args[0]]
+            elif ins.op == "return" and top:
+                return env[ins.args[0]]
+            elif ins.op in {"dup", "drop"}:
+                continue
             else:
                 return None
-            params_z3[ins.imm] = v
-            env[ins.dst] = v
-        elif ins.op == "const_int":
-            env[ins.dst] = z3.IntVal(int(ins.imm))
-        elif ins.op == "const_bool":
-            env[ins.dst] = z3.BoolVal(ins.imm == "true")
-        elif ins.op in {"cast", "construct_nominal"}:
-            env[ins.dst] = env[ins.args[0]]
-        elif ins.op == "unop":
-            a = env[ins.args[0]]
-            env[ins.dst] = z3.Not(a) if ins.imm == "not" else -a
-        elif ins.op == "binop":
-            a, b = env[ins.args[0]], env[ins.args[1]]
-            bop = ins.imm
-            if bop == "+":
-                env[ins.dst] = a + b
-            elif bop == "-":
-                env[ins.dst] = a - b
-            elif bop == "*":
-                env[ins.dst] = a * b
-            elif bop == "==":
-                env[ins.dst] = a == b
-            elif bop == "!=":
-                env[ins.dst] = a != b
-            elif bop == "<":
-                env[ins.dst] = a < b
-            elif bop == "<=":
-                env[ins.dst] = a <= b
-            elif bop == ">":
-                env[ins.dst] = a > b
-            elif bop == ">=":
-                env[ins.dst] = a >= b
-            elif bop == "and":
-                env[ins.dst] = z3.And(a, b)
-            elif bop == "or":
-                env[ins.dst] = z3.Or(a, b)
-            else:
-                return None
-        elif ins.op == "select":
-            env[ins.dst] = z3.If(env[ins.args[0]], env[ins.args[1]], env[ins.args[2]])
-        elif ins.op == "return":
-            return params_z3, z3.And(*constraints), env[ins.args[0]]
-        elif ins.op in {"dup", "drop"}:
-            continue
-        else:
-            return None
-    return None
+        return None
+
+    res_z3 = encode_seq(vir.instructions, {}, top=True)
+    if res_z3 is None:
+        return None
+    return params_z3, z3.And(*constraints), res_z3
 
 
 def validate_vir_rewrite(before: VirFunction, after: VirFunction) -> tuple[bool, str]:
@@ -930,64 +1003,114 @@ def validate_vir_rewrite(before: VirFunction, after: VirFunction) -> tuple[bool,
 
 def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tuple[VirFunction, dict]:
     """Constant-fold, simplify algebraic identities (`x + 0`, `x * 1`), DCE, and translation-validate!"""
-    if vir.tail_recursive or any(bool(ins.regions) for ins in vir.instructions):
+    def _count_all(seq: tuple[VirInstr, ...]) -> int:
+        return sum(1 + sum(_count_all(r) for r in i.regions) for i in seq)
+
+    before_cnt = _count_all(vir.instructions)
+    if vir.tail_recursive or any(
+        bool(ins.regions) and not (ins.op == "if_region" and ins.dst and len(ins.regions) == 2)
+        for ins in vir.instructions
+    ):
         return vir, {
             "accepted": False,
             "validation": "outside scalar translation-validation subset",
             "fallback": "kept_unoptimised_baseline",
-            "before_instrs": len(vir.instructions),
-            "after_instrs": len(vir.instructions),
+            "before_instrs": before_cnt,
+            "after_instrs": before_cnt,
         }
 
-    consts: dict[str, int | bool] = {}
-    aliases: dict[str, str] = {}
-    new_instrs: list[VirInstr] = []
+    def opt_seq(
+        seq: tuple[VirInstr, ...],
+        consts: dict[str, int | bool],
+        aliases: dict[str, str],
+    ) -> list[VirInstr]:
+        out_seq: list[VirInstr] = []
 
-    def resolve(ssa: str) -> str:
-        while ssa in aliases:
-            ssa = aliases[ssa]
-        return ssa
+        def resolve(ssa: str) -> str:
+            while ssa in aliases:
+                ssa = aliases[ssa]
+            return ssa
 
-    for ins in vir.instructions:
-        args = tuple(resolve(a) for a in ins.args)
-        ins = replace(ins, args=args)
-        if ins.op == "const_int":
-            consts[ins.dst] = int(ins.imm)
-            new_instrs.append(ins)
-        elif ins.op == "const_bool":
-            consts[ins.dst] = ins.imm == "true"
-            new_instrs.append(ins)
-        elif ins.op == "binop" and all(a in consts for a in args) and ins.imm in {"+", "-", "*"}:
-            a_v, b_v = int(consts[args[0]]), int(consts[args[1]])
-            folded = a_v + b_v if ins.imm == "+" else (a_v - b_v if ins.imm == "-" else a_v * b_v)
-            if inject_buggy_rewrite:
-                folded += 1
-            consts[ins.dst] = folded
-            new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), str(folded), ins.facts, at=ins.at))
-        elif ins.op == "binop" and ins.imm == "+" and args[1] in consts and consts[args[1]] == 0:
-            if inject_buggy_rewrite:
-                new_instrs.append(VirInstr(ins.dst, "const_int", ins.kind, (), "0", ins.facts, at=ins.at))
-            else:
+        for ins in seq:
+            args = tuple(resolve(a) for a in ins.args)
+            ins = replace(ins, args=args)
+            if ins.op == "const_int":
+                consts[ins.dst] = int(ins.imm)
+                out_seq.append(ins)
+            elif ins.op == "const_bool":
+                consts[ins.dst] = ins.imm == "true"
+                out_seq.append(ins)
+            elif ins.op == "binop" and all(a in consts for a in args) and ins.imm in {"+", "-", "*", "==", "!=", "<", "<=", ">", ">="}:
+                a_v, b_v = consts[args[0]], consts[args[1]]
+                if ins.imm in {"+", "-", "*"}:
+                    folded = int(a_v) + int(b_v) if ins.imm == "+" else (int(a_v) - int(b_v) if ins.imm == "-" else int(a_v) * int(b_v))
+                    if inject_buggy_rewrite:
+                        folded += 1
+                    consts[ins.dst] = folded
+                    out_seq.append(VirInstr(ins.dst, "const_int", ins.kind, (), str(folded), ins.facts, at=ins.at))
+                else:
+                    cmp_res = (
+                        a_v == b_v if ins.imm == "==" else
+                        a_v != b_v if ins.imm == "!=" else
+                        int(a_v) < int(b_v) if ins.imm == "<" else
+                        int(a_v) <= int(b_v) if ins.imm == "<=" else
+                        int(a_v) > int(b_v) if ins.imm == ">" else
+                        int(a_v) >= int(b_v)
+                    )
+                    consts[ins.dst] = bool(cmp_res)
+                    out_seq.append(VirInstr(ins.dst, "const_bool", "bool", (), "true" if cmp_res else "false", ins.facts, at=ins.at))
+            elif ins.op == "binop" and ins.imm == "+" and args[1] in consts and consts[args[1]] == 0:
+                if inject_buggy_rewrite:
+                    out_seq.append(VirInstr(ins.dst, "const_int", ins.kind, (), "0", ins.facts, at=ins.at))
+                else:
+                    aliases[ins.dst] = args[0]
+            elif ins.op == "binop" and ins.imm == "*" and args[1] in consts and consts[args[1]] == 1:
                 aliases[ins.dst] = args[0]
-        elif ins.op == "binop" and ins.imm == "*" and args[1] in consts and consts[args[1]] == 1:
-            aliases[ins.dst] = args[0]
-        else:
-            new_instrs.append(ins)
+            elif ins.op == "if_region" and ins.dst and len(ins.regions) == 2:
+                cond_s = args[0]
+                if cond_s in consts:
+                    taken = opt_seq(ins.regions[0 if consts[cond_s] else 1], dict(consts), aliases)
+                    for sub in taken:
+                        if sub.op == "yield_val":
+                            aliases[ins.dst] = resolve(sub.args[0])
+                        else:
+                            if sub.op == "const_int":
+                                consts[sub.dst] = int(sub.imm)
+                            elif sub.op == "const_bool":
+                                consts[sub.dst] = sub.imm == "true"
+                            out_seq.append(sub)
+                else:
+                    r0 = tuple(opt_seq(ins.regions[0], dict(consts), dict(aliases)))
+                    r1 = tuple(opt_seq(ins.regions[1], dict(consts), dict(aliases)))
+                    out_seq.append(replace(ins, regions=(r0, r1)))
+            else:
+                out_seq.append(ins)
+        return out_seq
+
+    new_instrs = opt_seq(vir.instructions, {}, {})
+
+    def _collect_region_uses(ins: VirInstr) -> set[str]:
+        used = set(ins.args)
+        for reg in ins.regions:
+            for sub in reg:
+                used.update(_collect_region_uses(sub))
+        return used
 
     live: set[str] = set()
     kept_rev: list[VirInstr] = []
     for ins in reversed(new_instrs):
         if ins.op in {"return", "dup", "drop"} or ins.dst in live:
             kept_rev.append(ins)
-            live.update(ins.args)
+            live.update(_collect_region_uses(ins))
     candidate = replace(vir, instructions=tuple(reversed(kept_rev)))
+    after_cnt = _count_all(candidate.instructions)
 
     if candidate.instructions == vir.instructions and not inject_buggy_rewrite:
         return vir, {
             "accepted": True,
             "validation": "already_canonical",
-            "before_instrs": len(vir.instructions),
-            "after_instrs": len(vir.instructions),
+            "before_instrs": before_cnt,
+            "after_instrs": after_cnt,
         }
 
     ok, reason = validate_vir_rewrite(vir, candidate)
@@ -995,15 +1118,15 @@ def optimize_vir(vir: VirFunction, *, inject_buggy_rewrite: bool = False) -> tup
         return candidate, {
             "accepted": True,
             "validation": reason,
-            "before_instrs": len(vir.instructions),
-            "after_instrs": len(candidate.instructions),
+            "before_instrs": before_cnt,
+            "after_instrs": after_cnt,
         }
     return vir, {
         "accepted": False,
         "validation": reason,
         "fallback": "kept_unoptimised_baseline",
-        "before_instrs": len(vir.instructions),
-        "after_instrs": len(vir.instructions),
+        "before_instrs": before_cnt,
+        "after_instrs": before_cnt,
     }
 
 

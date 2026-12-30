@@ -2361,3 +2361,46 @@ Linux
 .venv/bin/python tools/core/daj.py codec tools/core/examples/quotation/quotation_json.daj
 .venv/bin/python tools/core/daj.py bench-tools
 ~~~
+
+## Packed-byte Wasm ABI and self-hosted DAJ front-end in Wasmtime
+
+Milestone 70 packs byte arrays in Wasm linear memory and compiles a
+four-module verified `.daj` compiler front-end to run inside sandboxed
+Wasmtime:
+
+- **Contiguous packed-byte Wasm ABI ([vir.py](vir.py), [one_emit.py](one_emit.py), [one_wasm.py](one_wasm.py), [one_loader.js](one_loader.js)):**
+  `[K]u8`, `[n]u8`, `Bytes[n]`, `Str[n]` and `buf Name[Cap] of u8` use 1 byte
+  per element in Wasm linear memory (`i64.load8_u` / `i64.store8`,
+  `$alloc_bytes` and `memory.copy`, bulk `Uint8Array` marshaling in JS)
+  together with `$reset_arena` / `$arena_used` for reusable Wasmtime arenas.
+- **Multi-module verified `.daj` front-end ([selfhost_frontend/](selfhost_frontend/), [selfhost_frontend.py](selfhost_frontend.py)):**
+  [tokens.daj](selfhost_frontend/tokens.daj),
+  [formatter.daj](selfhost_frontend/formatter.daj),
+  [ast_ir.daj](selfhost_frontend/ast_ir.daj) and
+  [typecheck.daj](selfhost_frontend/typecheck.daj) link 61 Z3-verified DAJ
+  functions into standalone Wasm (within Phase-1 bounded capacities
+  `SrcBuf[4096]`, `TokBuf[512]`, `AstArena[512]` and `DeclBuf[32]`).
+  `daj selfhost fmt` formats source canonically and re-lexes its output to
+  verify token preservation; `daj selfhost check` runs recursive-descent
+  parsing, `symmap` name resolution, no-coercion type checking, capability
+  loan/bundle attenuation checks, plane inference and content-hashed
+  per-declaration incremental rechecks (keeping edited declarations marked
+  `open`); `daj selfhost bench` compares warm p50/p95 latencies against the
+  Python prototype and qualifies pure step kernels through the experimental
+  ISO C99 emitter.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py selfhost fmt --check tools\core\selfhost_frontend\tokens.daj
+.venv\Scripts\python.exe tools\core\daj.py selfhost check tools\core\selfhost_frontend\tokens.daj
+.venv\Scripts\python.exe tools\core\daj.py selfhost bench --trials 25
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py selfhost fmt --check tools/core/selfhost_frontend/tokens.daj
+.venv/bin/python tools/core/daj.py selfhost check tools/core/selfhost_frontend/tokens.daj
+.venv/bin/python tools/core/daj.py selfhost bench --trials 25
+~~~

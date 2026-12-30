@@ -968,20 +968,23 @@ Wasmtime):
     [daj_jq.daj](../tools/core/examples/tools/daj_jq.daj),
     [daj_fd.daj](../tools/core/examples/tools/daj_fd.daj)): each runs
     strictly within `grant fs.read "."` (`DirWrite` and `NetStream`
-    rejected with `E-UNGRANTED-CAP`). Sizes and peak Wasm linear memory:
-    `daj_grep` `14,498 B` Wasm / `57,938 B` experimental C99 / `64 KB` RAM;
-    `daj_jq` `25,881 B` Wasm / `95,765 B` C99 / `128 KB` RAM; `daj_fd`
-    `9,061 B` Wasm / `18,982 B` C99 / `128 KB` RAM. On the multi-file
-    benchmark workloads (`rg`/`jq`/`fd`/`gcc` recorded as
-    `not_installed_in_path` on this Windows host; auto-benchmarked when
-    present on `PATH`), Wasmtime p50 latencies are `26.57 ms`
-    (`daj_grep`, `4.25 ms` on the `(a+)+b` ReDoS probe), `14.24 ms`
-    (`daj_jq`) and `29.54 ms` (`daj_fd`), versus C-backed Python stdlib
-    baselines of `0.22 ms` (`re`), `0.35 ms` (`json`) and `1.44 ms`
-    (`os.walk`)—slower in Python-hosted Wasmtime due to per-byte array
-    boxing across `one_wasm.Arena`, while guaranteeing `O(n)` ReDoS
-    immunity, Z3-proved JSON domain/key validation and capability-jailed
-    path safety. `STDLIB_INVENTORY` in
+    rejected with `E-UNGRANTED-CAP`). Sizes and peak Wasm linear memory
+    (after Milestone 70's packed-byte Wasm ABI):
+    `daj_grep` `14,552 B` Wasm / `57,938 B` experimental C99 / `64 KB` RAM
+    (peak arena `6,352 B`); `daj_jq` `25,931 B` Wasm / `95,765 B` C99 /
+    `64 KB` RAM (down from `128 KB`, peak arena `40,632 B`); `daj_fd`
+    `9,115 B` Wasm / `18,982 B` C99 / `64 KB` RAM (down from `128 KB`,
+    peak arena `15,808 B`). On the multi-file benchmark workloads
+    (`rg`/`jq`/`fd` recorded as `not_installed_in_path` on this Windows
+    host; auto-benchmarked when present on `PATH`), packed-byte Wasmtime
+    p50 latencies are `18.65 ms` (`daj_grep`, down from `26.57 ms`;
+    `2.36 ms` on the `(a+)+b` ReDoS probe, down from `4.25 ms`), `6.89 ms`
+    (`daj_jq`, `2.1x` faster than the `14.24 ms` word-boxed baseline,
+    including four host disk reads) and `23.57 ms` (`daj_fd`, down from
+    `29.54 ms`), versus C-backed Python stdlib baselines of `0.21 ms`
+    (`re`), `0.27 ms` (`json`) and `1.39 ms` (`os.walk`)—while
+    guaranteeing `O(n)` ReDoS immunity, Z3-proved JSON domain/key
+    validation and capability-jailed path safety. `STDLIB_INVENTORY` in
     [real_tools_bench.py](../tools/core/real_tools_bench.py) lists the 7
     shipped stdlib areas and the 5 remaining gaps (HTTP/1.1–2, full
     relational SQL, retained-mode UI, verified TLS/crypto, and
@@ -1001,6 +1004,59 @@ Three of Blood's ideas aren't being adopted:
   and sandbox requirements.
 - **Hidden service injection.** Nothing may let a call reach a
   capability that its signature doesn't show.
+
+### Milestone 70: Packed-byte Wasm linear-memory ABI and Phase-1 self-hosted `.daj` front-end in Wasmtime
+
+1. **Contiguous packed-byte Wasm ABI and reusable arenas.**
+   `[K]u8`, `[n]u8`, `Bytes[n]`, `Str[n]` and `buf Name[Cap] of u8` now use
+   a contiguous 1-byte-per-element layout (`$alloc_bytes` rounding up to
+   8-byte arena words, `i64.load8_u` / `i64.store8` and `memory.copy` over
+   `n` bytes) across [vir.py](../tools/core/vir.py),
+   [one_emit.py](../tools/core/one_emit.py),
+   [one_wasm.py](../tools/core/one_wasm.py) and
+   [one_loader.js](../tools/core/one_loader.js) (bulk `Uint8Array`
+   marshaling in Node V8 and Chromium), paired with `$reset_arena` /
+   `$arena_used` exports so repeated Wasmtime calls reuse one linear-memory
+   instance (discarded cleanly on any trap). A `[2048]u8` slice occupies
+   `2,056 B` of Wasm arena instead of `16,392 B`, halving Wasm linear
+   memory on `daj_jq` and `daj_fd` (`128 KB` to `64 KB`) and cutting
+   `daj_jq` Wasmtime p50 latency `2.1x` (`14.24 ms` to `6.89 ms`).
+2. **Multi-module verified `.daj` formatter and incremental front-end.**
+   [selfhost_frontend/](../tools/core/selfhost_frontend/) links 61
+   Z3-verified DAJ functions across four canonically formatted `.daj`
+   modules into standalone, import-free Wasm ([selfhost_frontend.py](../tools/core/selfhost_frontend.py),
+   `daj selfhost`):
+   - [tokens.daj](../tools/core/selfhost_frontend/tokens.daj): lexer,
+     keyword/annotation classifier and line/column tracker over packed
+     `SrcBuf[4096]`.
+   - [formatter.daj](../tools/core/selfhost_frontend/formatter.daj):
+     canonical 2-space LF formatter that re-lexes its output to prove token
+     stream preservation (`SrcBuf ! FmtErr`).
+   - [ast_ir.daj](../tools/core/selfhost_frontend/ast_ir.daj):
+     recursive-descent expression, statement and declaration parser into
+     `AstArena[512]` with position-independent per-declaration interface
+     and body content hashes (`DeclBuf[32] ! ParseErr`).
+   - [typecheck.daj](../tools/core/selfhost_frontend/typecheck.daj):
+     `symmap` declaration table, strict no-coercion expression/statement
+     type checker, `let` vs `let mut` immutability, `&Cap` vs `&read Cap`
+     and `bundle` attenuation checks, `@shared`/`@host`/`@device` plane
+     inference, recursion `measure` enforcement and incremental
+     content-hashed declaration rechecking (`check_daj_incremental`,
+     keeping any edited body marked `open` with `all_verified == false`).
+   *Measured (`daj selfhost bench --trials 25`, Wasmtime 51.0.0 vs Python
+   `FastEditSession` / `fmt.py` on an 8-declaration module, plus
+   experimental C99 qualification of step kernels): compiled-DAJ Wasm meets
+   both [compiled-toolchain edit-loop targets](language.md#2-pillars-and-measurable-targets)
+   (`<= 5 ms` no-op, `<= 20 ms` single-body edit p95) without Python
+   source-digest short-circuiting—full-kernel no-op p50 `1.07 ms` / p95
+   `1.72 ms` (vs `0.025 ms` for Python's in-memory SHA-256 snapshot hit),
+   comment-only edit p50 `1.33 ms` / p95 `1.52 ms` (`1.75x` faster than
+   Python's `2.33 ms`), single-body edit p50 `1.10 ms` / p95 `1.66 ms`
+   (`3.49x` faster than Python's `3.84 ms`), interface edit p50 `1.12 ms`
+   / p95 `1.78 ms` (`4.28x` faster than Python's `4.78 ms`), rename edit
+   p50 `1.27 ms` / p95 `1.76 ms` (`4.37x` faster than Python's `5.56 ms`),
+   and canonical formatting p50 `0.39 ms` / p95 `0.66 ms` (`9.81x` faster
+   than Python's `3.83 ms`, using `49.6 KB` of Wasm arena).*
 
 ### Long-term goal: DAJ builds DAJ
 

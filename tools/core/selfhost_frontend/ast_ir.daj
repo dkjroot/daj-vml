@@ -1,0 +1,901 @@
+# Verified DAJ self-hosted front-end Module 2: Recursive-descent parser, AST arena & declaration hasher (`ast_ir.daj`).
+# AST node tags:
+# 1=INT_LIT, 2=BOOL_LIT, 3=VAR, 4=UNARY, 5=BINARY, 6=CALL, 7=FIELD_GET, 8=INDEX,
+# 9=OK_WRAP, 10=ERR_WRAP, 11=RECORD_LIT, 12=LET_STMT, 13=ASSIGN_STMT, 14=IF_EXPR,
+# 15=WHILE_STMT, 16=RETURN_STMT, 17=BLOCK, 18=OLD_CALL, 19=CAST_PRIM,
+# 20=LIST_CONS, 21=FIELD_INIT, 22=ASSERT_STMT
+use tokens;
+type ParseErr = LexErr | syntax_err(line: u32, col: u32) | nest_limit(line: u32) | ast_full(line: u32) | decl_limit(line: u32) valid true
+type AstNode = {tag: u8, op: u8, flags: u8, name_sym: u64, ty_sym: u64, num: u32, line: u32, left: u32, right: u32, extra: u32} valid left <= 512 and right <= 512 and extra <= 512
+arena AstArena[512] of AstNode as AstId
+type TypeRef = {code: u8, sym: u64, err_code: u8, err_sym: u64, next_pos: u32} valid code <= 9 and err_code <= 9
+type ExprOut = {arena: AstArena, next_pos: u32, node_id: u32} valid node_id < arena.used
+type StmtStep = {arena: AstArena, next_pos: u32, node_id: u32, is_tail: bool} valid node_id < arena.used
+type BlockOut = {arena: AstArena, next_pos: u32, block_id: u32} valid block_id < arena.used
+type DeclSummary = {kind: u8, name_sym: u64, iface_hash: u64, body_hash: u64, plane_ann: u8, ann_flags: u8, loan_mode: u8, loan_cap_sym: u64, param_count: u8, p0_sym: u64, p0_ty: u8, p0_tsym: u64, p1_sym: u64, p1_ty: u8, p1_tsym: u64, p2_sym: u64, p2_ty: u8, p2_tsym: u64, ret_ty: u8, ret_tsym: u64, err_tsym: u64, body_ast: u32, line: u32} valid param_count <= 8 and body_ast <= 512 and loan_mode <= 2 and plane_ann <= 3
+type DeclStep = {arena: AstArena, decl: DeclSummary, next_pos: u32} valid true
+buf DeclBuf[32] of DeclSummary
+type ParsedMod = {arena: AstArena, decls: DeclBuf, tok_count: u32} valid tok_count <= 512
+fn alloc_ast(a: AstArena, node: AstNode) -> r: AstArenaAlloc ! ParseErr
+  post r is ok(out) => u32(out.id) == a.used and out.arena.used == a.used + 1 and u32(out.id) < 512
+{
+  let res: AstArenaAlloc = try astarena_alloc(a, node) else { arena_full => ast_full(node.line), };
+  ok(res)
+}
+@guaranteed
+fn hash_token_range(toks: TokBuf, start_i: u32, end_i: u32) -> r: u64
+  pre start_i <= end_i and end_i <= toks.used
+  post r < 4294967291
+{
+  let mut idx: u32 = start_i;
+  let mut h: u64 = 2166136261;
+  while idx < end_i
+    inv start_i <= idx and idx <= end_i
+    inv h < 4294967291
+    measure end_i - idx
+  {
+    let t: Tok = toks.data[idx];
+    let mix1: u64 = (h * 257 + u64(t.kind) + 1) % 4294967291;
+    let mix2: u64 = (mix1 * 257 + u64(t.kw) + 1) % 4294967291;
+    let mix3: u64 = (mix2 * 257 + t.sym % 4294967291) % 4294967291;
+    h = (mix3 * 257 + u64(t.num)) % 4294967291;
+    idx = idx + 1;
+  }
+  h
+}
+@shared
+@guaranteed
+fn bin_op_info(k: u8, kw: u8) -> r: u8
+  post r <= 89
+  post k == 24 => r == 71
+{
+  if k == 32 { return 11; }
+  if k == 3 and kw == 25 { return 22; }
+  if k == 3 and kw == 24 { return 33; }
+  if k == 33 { return 51; }
+  if k == 34 { return 52; }
+  if k == 29 { return 53; }
+  if k == 35 { return 54; }
+  if k == 30 { return 55; }
+  if k == 36 { return 56; }
+  if k == 24 { return 71; }
+  if k == 25 { return 72; }
+  if k == 26 { return 81; }
+  if k == 27 { return 82; }
+  if k == 28 { return 83; }
+  0
+}
+fn parse_base_type_ref(toks: TokBuf, pos: u32, allow_loan: bool) -> r: TypeRef ! ParseErr
+  pre pos < toks.used
+  post r is ok(tr) => pos < tr.next_pos and tr.next_pos <= toks.used and 1 <= tr.code <= 9
+{
+  let t0: Tok = toks.data[pos];
+  if t0.kind == 20 {
+    if not allow_loan or pos + 1 >= toks.used {
+      return err(syntax_err(t0.line, t0.col));
+    }
+    let t1: Tok = toks.data[pos + 1];
+    if t1.kind == 3 and t1.kw == 30 {
+      if pos + 2 >= toks.used or toks.data[pos + 2].kind != 2 {
+        return err(syntax_err(t1.line, t1.col));
+      }
+      return ok({code: 9, sym: toks.data[pos + 2].sym, err_code: 0, err_sym: 0, next_pos: pos + 3});
+    }
+    if t1.kind != 2 { return err(syntax_err(t1.line, t1.col)); }
+    return ok({code: 8, sym: t1.sym, err_code: 0, err_sym: 0, next_pos: pos + 2});
+  }
+  if t0.kind == 14 {
+    if pos + 3 >= toks.used { return err(syntax_err(t0.line, t0.col)); }
+    let dim_t: Tok = toks.data[pos + 1];
+    if dim_t.kind != 4 and dim_t.kind != 1 or toks.data[pos + 2].kind != 15 {
+      return err(syntax_err(dim_t.line, dim_t.col));
+    }
+    let el_t: Tok = toks.data[pos + 3];
+    if el_t.kind == 2 {
+      return ok({code: 6, sym: el_t.sym, err_code: 0, err_sym: 0, next_pos: pos + 4});
+    }
+    if el_t.kind == 3 and 31 <= el_t.kw <= 35 {
+      return ok({code: 6, sym: u64(el_t.kw - 30), err_code: 0, err_sym: 0, next_pos: pos + 4});
+    }
+    return err(syntax_err(el_t.line, el_t.col));
+  }
+  if t0.kind == 3 and 31 <= t0.kw <= 35 {
+    return ok({code: t0.kw - 30, sym: 0, err_code: 0, err_sym: 0, next_pos: pos + 1});
+  }
+  if t0.kind == 2 {
+    return ok({code: 7, sym: t0.sym, err_code: 0, err_sym: 0, next_pos: pos + 1});
+  }
+  err(syntax_err(t0.line, t0.col))
+}
+fn parse_type_ref(toks: TokBuf, pos: u32, allow_loan: bool, allow_result: bool) -> r: TypeRef ! ParseErr
+  pre pos < toks.used
+  post r is ok(tr) => pos < tr.next_pos and tr.next_pos <= toks.used and 1 <= tr.code <= 9
+{
+  let base: TypeRef = try parse_base_type_ref(toks, pos, allow_loan);
+  if allow_result and base.next_pos < toks.used and toks.data[base.next_pos].kind == 21 {
+    let bang_pos: u32 = base.next_pos;
+    if bang_pos + 1 >= toks.used or toks.data[bang_pos + 1].kind != 2 {
+      return err(syntax_err(toks.data[bang_pos].line, toks.data[bang_pos].col));
+    }
+    return ok({base with err_code: 7, err_sym: toks.data[bang_pos + 1].sym, next_pos: bang_pos + 2});
+  }
+  ok(base)
+}
+fn parse_atom_rec(toks: TokBuf, pos: u32, a_in: AstArena, depth: u32) -> r: ExprOut ! ParseErr
+  pre pos < toks.used and depth <= 56
+  measure 56 - depth
+  post r is ok(res) => pos < res.next_pos and res.next_pos <= toks.used and a_in.used <= res.arena.used
+{
+  let tk: Tok = toks.data[pos];
+  if depth >= 56 { return err(nest_limit(tk.line)); }
+  if tk.kind == 4 {
+    let al: AstArenaAlloc = try alloc_ast(a_in, {tag: 1, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: tk.num, line: tk.line, left: 512, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 3 and (tk.kw == 27 or tk.kw == 28) {
+    let bflag: u8 = if tk.kw == 27 { 1 } else { 0 };
+    let al: AstArenaAlloc = try alloc_ast(a_in, {tag: 2, op: 0, flags: bflag, name_sym: 0, ty_sym: 0, num: 0, line: tk.line, left: 512, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 10 {
+    if pos + 1 >= toks.used { return err(syntax_err(tk.line, tk.col)); }
+    let sub: ExprOut = try parse_expr_rec(toks, pos + 1, a_in, 1, depth + 1);
+    if sub.next_pos >= toks.used or toks.data[sub.next_pos].kind != 11 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    return ok({arena: sub.arena, next_pos: sub.next_pos + 1, node_id: sub.node_id});
+  }
+  if tk.kind == 25 or tk.kind == 3 and (tk.kw == 26 or tk.kw == 21) {
+    if pos + 1 >= toks.used { return err(syntax_err(tk.line, tk.col)); }
+    let uop: u8 = if tk.kind == 25 {
+      2
+    } else {
+      if tk.kw == 26 {
+        1
+      } else {
+        3
+      }
+    };
+    let sub_p: u8 = if uop == 1 { 4 } else { 9 };
+    let sub: ExprOut = try parse_expr_rec(toks, pos + 1, a_in, sub_p, depth + 1);
+    let al: AstArenaAlloc = try alloc_ast(sub.arena, {tag: 4, op: uop, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: tk.line, left: sub.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: sub.next_pos, node_id: u32(al.id)});
+  }
+  if tk.kind == 20 {
+    if pos + 1 >= toks.used { return err(syntax_err(tk.line, tk.col)); }
+    let is_ro: bool = toks.data[pos + 1].kind == 3 and toks.data[pos + 1].kw == 30;
+    let target_pos: u32 = if is_ro { pos + 2 } else { pos + 1 };
+    if target_pos >= toks.used { return err(syntax_err(tk.line, tk.col)); }
+    let sub: ExprOut = try parse_expr_rec(toks, target_pos, a_in, 9, depth + 1);
+    let lop: u8 = if is_ro { 5 } else { 4 };
+    let al: AstArenaAlloc = try alloc_ast(sub.arena, {tag: 4, op: lop, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: tk.line, left: sub.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: sub.next_pos, node_id: u32(al.id)});
+  }
+  if tk.kind == 3 and (tk.kw == 22 or tk.kw == 36 or 31 <= tk.kw <= 34) {
+    if pos + 2 >= toks.used or toks.data[pos + 1].kind != 10 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let sub: ExprOut = try parse_expr_rec(toks, pos + 2, a_in, 1, depth + 1);
+    if sub.next_pos >= toks.used or toks.data[sub.next_pos].kind != 11 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let ntag: u8 = if tk.kw == 22 {
+      9
+    } else {
+      if tk.kw == 36 {
+        18
+      } else {
+        19
+      }
+    };
+    let nop: u8 = if 31 <= tk.kw <= 34 { tk.kw - 30 } else { 0 };
+    let al: AstArenaAlloc = try alloc_ast(sub.arena, {tag: ntag, op: nop, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: tk.line, left: sub.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: sub.next_pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 3 and tk.kw == 23 {
+    if pos + 3 >= toks.used or toks.data[pos + 1].kind != 10 or toks.data[pos + 2].kind != 1 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let v_tok: Tok = toks.data[pos + 2];
+    if toks.data[pos + 3].kind == 10 {
+      if pos + 4 >= toks.used { return err(syntax_err(v_tok.line, v_tok.col)); }
+      let p_sub: ExprOut = try parse_expr_rec(toks, pos + 4, a_in, 1, depth + 1);
+      if p_sub.next_pos + 1 >= toks.used or toks.data[p_sub.next_pos].kind != 11 or toks.data[p_sub.next_pos + 1].kind != 11 {
+        return err(syntax_err(v_tok.line, v_tok.col));
+      }
+      let al: AstArenaAlloc = try alloc_ast(p_sub.arena, {tag: 10, op: 0, flags: 0, name_sym: v_tok.sym, ty_sym: 0, num: 0, line: tk.line, left: p_sub.node_id, right: 512, extra: 512});
+      return ok({arena: al.arena, next_pos: p_sub.next_pos + 2, node_id: u32(al.id)});
+    }
+    if toks.data[pos + 3].kind != 11 { return err(syntax_err(tk.line, tk.col)); }
+    let al: AstArenaAlloc = try alloc_ast(a_in, {tag: 10, op: 0, flags: 0, name_sym: v_tok.sym, ty_sym: 0, num: 0, line: tk.line, left: 512, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: pos + 4, node_id: u32(al.id)});
+  }
+  if tk.kind == 12 {
+    let mut cur_a: AstArena = a_in;
+    let mut f_pos: u32 = pos + 1;
+    let mut f_head: u32 = 512;
+    let mut f_cnt: u32 = 0;
+    while f_pos < toks.used and toks.data[f_pos].kind != 13
+      inv pos < f_pos and f_pos <= toks.used
+      inv a_in.used <= cur_a.used and f_head <= 512
+      measure toks.used - f_pos
+    {
+      if f_pos + 2 >= toks.used or toks.data[f_pos].kind != 1 or toks.data[f_pos + 1].kind != 17 {
+        return err(syntax_err(toks.data[f_pos].line, toks.data[f_pos].col));
+      }
+      let fn_tok: Tok = toks.data[f_pos];
+      let f_val: ExprOut = try parse_expr_rec(toks, f_pos + 2, cur_a, 1, depth + 1);
+      let f_node: AstArenaAlloc = try alloc_ast(f_val.arena, {tag: 21, op: 0, flags: 0, name_sym: fn_tok.sym, ty_sym: 0, num: 0, line: fn_tok.line, left: f_val.node_id, right: f_head, extra: 512});
+      cur_a = f_node.arena;
+      f_head = u32(f_node.id);
+      if f_cnt < 1000 { f_cnt = f_cnt + 1; }
+      f_pos = f_val.next_pos;
+      if f_pos < toks.used and toks.data[f_pos].kind == 16 {
+        f_pos = f_pos + 1;
+      } else {
+        if f_pos >= toks.used or toks.data[f_pos].kind != 13 {
+          return err(syntax_err(fn_tok.line, fn_tok.col));
+        }
+      }
+    }
+    if f_pos >= toks.used or toks.data[f_pos].kind != 13 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let al: AstArenaAlloc = try alloc_ast(cur_a, {tag: 11, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: f_cnt, line: tk.line, left: f_head, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: f_pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 2 {
+    if pos + 2 >= toks.used or toks.data[pos + 1].kind != 10 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let sub: ExprOut = try parse_expr_rec(toks, pos + 2, a_in, 1, depth + 1);
+    if sub.next_pos >= toks.used or toks.data[sub.next_pos].kind != 11 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let al: AstArenaAlloc = try alloc_ast(sub.arena, {tag: 19, op: 7, flags: 0, name_sym: 0, ty_sym: tk.sym, num: 0, line: tk.line, left: sub.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: sub.next_pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 1 and pos + 1 < toks.used and toks.data[pos + 1].kind == 10 {
+    let mut cur_a: AstArena = a_in;
+    let mut a_pos: u32 = pos + 2;
+    let mut a_cnt: u32 = 0;
+    let mut a0_id: u32 = 512;
+    let mut a1_id: u32 = 512;
+    let mut a2_id: u32 = 512;
+    while a_pos < toks.used and toks.data[a_pos].kind != 11
+      inv pos < a_pos and a_pos <= toks.used
+      inv a_in.used <= cur_a.used and a0_id <= 512 and a1_id <= 512 and a2_id <= 512
+      measure toks.used - a_pos
+    {
+      let arg_out: ExprOut = try parse_expr_rec(toks, a_pos, cur_a, 1, depth + 1);
+      cur_a = arg_out.arena;
+      if a_cnt == 0 { a0_id = arg_out.node_id; }
+      if a_cnt == 1 { a1_id = arg_out.node_id; }
+      if a_cnt == 2 { a2_id = arg_out.node_id; }
+      if a_cnt < 1000 { a_cnt = a_cnt + 1; }
+      a_pos = arg_out.next_pos;
+      if a_pos < toks.used and toks.data[a_pos].kind == 16 {
+        a_pos = a_pos + 1;
+      } else {
+        if a_pos >= toks.used or toks.data[a_pos].kind != 11 {
+          return err(syntax_err(tk.line, tk.col));
+        }
+      }
+    }
+    if a_pos >= toks.used or toks.data[a_pos].kind != 11 {
+      return err(syntax_err(tk.line, tk.col));
+    }
+    let al: AstArenaAlloc = try alloc_ast(cur_a, {tag: 6, op: 0, flags: 0, name_sym: tk.sym, ty_sym: 0, num: a_cnt, line: tk.line, left: a0_id, right: a1_id, extra: a2_id});
+    return ok({arena: al.arena, next_pos: a_pos + 1, node_id: u32(al.id)});
+  }
+  if tk.kind == 1 {
+    let al: AstArenaAlloc = try alloc_ast(a_in, {tag: 3, op: 0, flags: 0, name_sym: tk.sym, ty_sym: 0, num: 0, line: tk.line, left: 512, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: pos + 1, node_id: u32(al.id)});
+  }
+  err(syntax_err(tk.line, tk.col))
+}
+fn parse_expr_rec(toks: TokBuf, pos: u32, a_in: AstArena, min_prec: u8, depth: u32) -> r: ExprOut ! ParseErr
+  pre pos < toks.used and depth <= 56
+  measure 56 - depth
+  post r is ok(res) => pos < res.next_pos and res.next_pos <= toks.used and a_in.used <= res.arena.used
+{
+  if depth >= 56 { return err(nest_limit(toks.data[pos].line)); }
+  let atom: ExprOut = try parse_atom_rec(toks, pos, a_in, depth + 1);
+  let mut cur_a: AstArena = atom.arena;
+  let mut cur_pos: u32 = atom.next_pos;
+  let mut cur_id: u32 = atom.node_id;
+  while cur_pos < toks.used and (toks.data[cur_pos].kind == 19 or toks.data[cur_pos].kind == 14)
+    inv pos < cur_pos and cur_pos <= toks.used
+    inv a_in.used <= cur_a.used and cur_id < cur_a.used
+    measure toks.used - cur_pos
+  {
+    let ptk: Tok = toks.data[cur_pos];
+    if ptk.kind == 19 {
+      if cur_pos + 1 >= toks.used or toks.data[cur_pos + 1].kind != 1 {
+        return err(syntax_err(ptk.line, ptk.col));
+      }
+      let f_tok: Tok = toks.data[cur_pos + 1];
+      let al: AstArenaAlloc = try alloc_ast(cur_a, {tag: 7, op: 0, flags: 0, name_sym: f_tok.sym, ty_sym: 0, num: 0, line: f_tok.line, left: cur_id, right: 512, extra: 512});
+      cur_a = al.arena;
+      cur_id = u32(al.id);
+      cur_pos = cur_pos + 2;
+    } else {
+      if cur_pos + 1 >= toks.used { return err(syntax_err(ptk.line, ptk.col)); }
+      let idx_out: ExprOut = try parse_expr_rec(toks, cur_pos + 1, cur_a, 1, depth + 1);
+      if idx_out.next_pos >= toks.used or toks.data[idx_out.next_pos].kind != 15 {
+        return err(syntax_err(ptk.line, ptk.col));
+      }
+      let al: AstArenaAlloc = try alloc_ast(idx_out.arena, {tag: 8, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: ptk.line, left: cur_id, right: idx_out.node_id, extra: 512});
+      cur_a = al.arena;
+      cur_id = u32(al.id);
+      cur_pos = idx_out.next_pos + 1;
+    }
+  }
+  let mut climb_flag: u32 = 1;
+  while climb_flag == 1 and cur_pos < toks.used
+    inv pos < cur_pos and cur_pos <= toks.used
+    inv climb_flag <= 1
+    inv a_in.used <= cur_a.used and cur_id < cur_a.used
+    measure toks.used - cur_pos + climb_flag
+  {
+    let otk: Tok = toks.data[cur_pos];
+    let binfo: u8 = bin_op_info(otk.kind, otk.kw);
+    let prec: u8 = binfo / 10;
+    if prec == 0 or prec < min_prec {
+      climb_flag = 0;
+    } else {
+      if cur_pos + 1 >= toks.used { return err(syntax_err(otk.line, otk.col)); }
+      let next_min: u8 = if otk.kind == 32 { prec } else { prec + 1 };
+      let rhs: ExprOut = try parse_expr_rec(toks, cur_pos + 1, cur_a, next_min, depth + 1);
+      let al: AstArenaAlloc = try alloc_ast(rhs.arena, {tag: 5, op: binfo, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: otk.line, left: cur_id, right: rhs.node_id, extra: 512});
+      cur_a = al.arena;
+      cur_id = u32(al.id);
+      cur_pos = rhs.next_pos;
+    }
+  }
+  ok({arena: cur_a, next_pos: cur_pos, node_id: cur_id})
+}
+fn parse_stmt_rec(toks: TokBuf, cur_pos: u32, a_in: AstArena, depth: u32) -> r: StmtStep ! ParseErr
+  pre cur_pos < toks.used and depth <= 48
+  measure 48 - depth
+  post r is ok(res) => cur_pos < res.next_pos and res.next_pos <= toks.used and a_in.used <= res.arena.used
+{
+  let stk: Tok = toks.data[cur_pos];
+  if depth >= 48 { return err(nest_limit(stk.line)); }
+  if stk.kind == 13 { return err(syntax_err(stk.line, stk.col)); }
+  if stk.kind == 3 and stk.kw == 10 {
+    let is_mut: bool = cur_pos + 1 < toks.used and toks.data[cur_pos + 1].kind == 3 and toks.data[cur_pos + 1].kw == 11;
+    let name_idx: u32 = if is_mut { cur_pos + 2 } else { cur_pos + 1 };
+    if name_idx + 2 >= toks.used or toks.data[name_idx].kind != 1 or toks.data[name_idx + 1].kind != 17 {
+      return err(syntax_err(stk.line, stk.col));
+    }
+    let vname: Tok = toks.data[name_idx];
+    let tref: TypeRef = try parse_type_ref(toks, name_idx + 2, false, false);
+    if tref.next_pos + 1 >= toks.used or toks.data[tref.next_pos].kind != 23 {
+      return err(syntax_err(vname.line, vname.col));
+    }
+    let init_e: ExprOut = try parse_expr_rec(toks, tref.next_pos + 1, a_in, 1, 0);
+    if init_e.next_pos >= toks.used or toks.data[init_e.next_pos].kind != 18 {
+      return err(syntax_err(vname.line, vname.col));
+    }
+    let mflag: u8 = if is_mut { 1 } else { 0 };
+    let al: AstArenaAlloc = try alloc_ast(init_e.arena, {tag: 12, op: tref.code, flags: mflag, name_sym: vname.sym, ty_sym: tref.sym, num: 0, line: stk.line, left: init_e.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: init_e.next_pos + 1, node_id: u32(al.id), is_tail: false});
+  }
+  if stk.kind == 3 and (stk.kw == 20 or stk.kw == 37) {
+    if cur_pos + 1 >= toks.used { return err(syntax_err(stk.line, stk.col)); }
+    let re: ExprOut = try parse_expr_rec(toks, cur_pos + 1, a_in, 1, 0);
+    if re.next_pos >= toks.used or toks.data[re.next_pos].kind != 18 {
+      return err(syntax_err(stk.line, stk.col));
+    }
+    let rtag: u8 = if stk.kw == 20 { 16 } else { 22 };
+    let al: AstArenaAlloc = try alloc_ast(re.arena, {tag: rtag, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: stk.line, left: re.node_id, right: 512, extra: 512});
+    return ok({arena: al.arena, next_pos: re.next_pos + 1, node_id: u32(al.id), is_tail: false});
+  }
+  if stk.kind == 3 and stk.kw == 12 {
+    if cur_pos + 1 >= toks.used { return err(syntax_err(stk.line, stk.col)); }
+    let ce: ExprOut = try parse_expr_rec(toks, cur_pos + 1, a_in, 1, 0);
+    if ce.next_pos >= toks.used or toks.data[ce.next_pos].kind != 12 {
+      return err(syntax_err(stk.line, stk.col));
+    }
+    let tb: BlockOut = try parse_block_rec(toks, ce.next_pos, ce.arena, depth + 1);
+    if tb.next_pos < toks.used and toks.data[tb.next_pos].kind == 3 and toks.data[tb.next_pos].kw == 13 {
+      let else_pos: u32 = tb.next_pos;
+      if else_pos + 1 >= toks.used or toks.data[else_pos + 1].kind != 12 {
+        return err(syntax_err(toks.data[else_pos].line, toks.data[else_pos].col));
+      }
+      let eb: BlockOut = try parse_block_rec(toks, else_pos + 1, tb.arena, depth + 1);
+      let al: AstArenaAlloc = try alloc_ast(eb.arena, {tag: 14, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: stk.line, left: ce.node_id, right: tb.block_id, extra: eb.block_id});
+      let at_close: bool = eb.next_pos < toks.used and toks.data[eb.next_pos].kind == 13;
+      return ok({arena: al.arena, next_pos: eb.next_pos, node_id: u32(al.id), is_tail: at_close});
+    }
+    let al: AstArenaAlloc = try alloc_ast(tb.arena, {tag: 14, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: stk.line, left: ce.node_id, right: tb.block_id, extra: 512});
+    return ok({arena: al.arena, next_pos: tb.next_pos, node_id: u32(al.id), is_tail: false});
+  }
+  if stk.kind == 3 and stk.kw == 14 {
+    if cur_pos + 1 >= toks.used { return err(syntax_err(stk.line, stk.col)); }
+    let ce: ExprOut = try parse_expr_rec(toks, cur_pos + 1, a_in, 1, 0);
+    let mut cur_a: AstArena = ce.arena;
+    let mut w_pos: u32 = ce.next_pos;
+    let mut has_meas: u8 = 0;
+    while w_pos < toks.used and toks.data[w_pos].kind == 3 and (toks.data[w_pos].kw == 15 or toks.data[w_pos].kw == 16)
+      inv ce.next_pos <= w_pos and w_pos <= toks.used
+      inv a_in.used <= cur_a.used
+      measure toks.used - w_pos
+    {
+      let c_kw: u8 = toks.data[w_pos].kw;
+      if c_kw == 16 { has_meas = 1; }
+      if w_pos + 1 >= toks.used {
+        return err(syntax_err(toks.data[w_pos].line, toks.data[w_pos].col));
+      }
+      let cl_e: ExprOut = try parse_expr_rec(toks, w_pos + 1, cur_a, 1, 0);
+      cur_a = cl_e.arena;
+      w_pos = cl_e.next_pos;
+    }
+    if w_pos >= toks.used or toks.data[w_pos].kind != 12 {
+      return err(syntax_err(stk.line, stk.col));
+    }
+    let wb: BlockOut = try parse_block_rec(toks, w_pos, cur_a, depth + 1);
+    let al: AstArenaAlloc = try alloc_ast(wb.arena, {tag: 15, op: 0, flags: has_meas, name_sym: 0, ty_sym: 0, num: 0, line: stk.line, left: ce.node_id, right: wb.block_id, extra: 512});
+    return ok({arena: al.arena, next_pos: wb.next_pos, node_id: u32(al.id), is_tail: false});
+  }
+  let lhs_e: ExprOut = try parse_expr_rec(toks, cur_pos, a_in, 1, 0);
+  if lhs_e.next_pos < toks.used and toks.data[lhs_e.next_pos].kind == 23 {
+    if lhs_e.next_pos + 1 >= toks.used { return err(syntax_err(stk.line, stk.col)); }
+    let rhs_e: ExprOut = try parse_expr_rec(toks, lhs_e.next_pos + 1, lhs_e.arena, 1, 0);
+    if rhs_e.next_pos >= toks.used or toks.data[rhs_e.next_pos].kind != 18 {
+      return err(syntax_err(stk.line, stk.col));
+    }
+    let al: AstArenaAlloc = try alloc_ast(rhs_e.arena, {tag: 13, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: stk.line, left: lhs_e.node_id, right: rhs_e.node_id, extra: 512});
+    return ok({arena: al.arena, next_pos: rhs_e.next_pos + 1, node_id: u32(al.id), is_tail: false});
+  }
+  if lhs_e.next_pos >= toks.used or toks.data[lhs_e.next_pos].kind != 13 {
+    return err(syntax_err(stk.line, stk.col));
+  }
+  ok({arena: lhs_e.arena, next_pos: lhs_e.next_pos, node_id: lhs_e.node_id, is_tail: true})
+}
+fn parse_block_rec(toks: TokBuf, pos: u32, a_in: AstArena, depth: u32) -> r: BlockOut ! ParseErr
+  pre pos < toks.used and depth <= 48
+  measure 48 - depth
+  post r is ok(res) => pos < res.next_pos and res.next_pos <= toks.used and a_in.used <= res.arena.used
+{
+  let open_tk: Tok = toks.data[pos];
+  if depth >= 48 { return err(nest_limit(open_tk.line)); }
+  if open_tk.kind != 12 { return err(syntax_err(open_tk.line, open_tk.col)); }
+  let mut cur_a: AstArena = a_in;
+  let mut cur_pos: u32 = pos + 1;
+  let mut stmt_ids: [64]u32 = zeros(64);
+  let mut stmt_cnt: u32 = 0;
+  let mut tail_id: u32 = 512;
+  while cur_pos < toks.used and toks.data[cur_pos].kind != 13
+    inv pos < cur_pos and cur_pos <= toks.used
+    inv a_in.used <= cur_a.used and stmt_cnt <= 64 and tail_id <= 512
+    inv all k < stmt_cnt: stmt_ids[k] <= 512
+    measure toks.used - cur_pos
+  {
+    if tail_id != 512 {
+      return err(syntax_err(toks.data[cur_pos].line, toks.data[cur_pos].col));
+    }
+    let step: StmtStep = try parse_stmt_rec(toks, cur_pos, cur_a, depth + 1);
+    cur_a = step.arena;
+    cur_pos = step.next_pos;
+    if step.is_tail {
+      tail_id = step.node_id;
+    } else {
+      if stmt_cnt >= 64 { return err(nest_limit(open_tk.line)); }
+      stmt_ids[stmt_cnt] = step.node_id;
+      stmt_cnt = stmt_cnt + 1;
+    }
+  }
+  if cur_pos >= toks.used or toks.data[cur_pos].kind != 13 {
+    return err(syntax_err(open_tk.line, open_tk.col));
+  }
+  let mut list_head: u32 = 512;
+  let mut rev_i: u32 = stmt_cnt;
+  while rev_i > 0
+    inv rev_i <= stmt_cnt and stmt_cnt <= 64 and a_in.used <= cur_a.used and list_head <= 512
+    inv all k < stmt_cnt: stmt_ids[k] <= 512
+    measure rev_i
+  {
+    let s_id: u32 = stmt_ids[rev_i - 1];
+    let c_al: AstArenaAlloc = try alloc_ast(cur_a, {tag: 20, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: 0, line: open_tk.line, left: s_id, right: list_head, extra: 512});
+    cur_a = c_al.arena;
+    list_head = u32(c_al.id);
+    rev_i = rev_i - 1;
+  }
+  let blk_al: AstArenaAlloc = try alloc_ast(cur_a, {tag: 17, op: 0, flags: 0, name_sym: 0, ty_sym: 0, num: stmt_cnt, line: open_tk.line, left: list_head, right: tail_id, extra: 512});
+  ok({arena: blk_al.arena, next_pos: cur_pos + 1, block_id: u32(blk_al.id)})
+}
+fn parse_one_decl(toks: TokBuf, start_pos: u32, a_in: AstArena) -> r: DeclStep ! ParseErr
+  pre start_pos < toks.used
+  post r is ok(ds) => start_pos < ds.next_pos and ds.next_pos <= toks.used and a_in.used <= ds.arena.used
+{
+  let empty_decl: DeclSummary = {kind: 0, name_sym: 0, iface_hash: 0, body_hash: 0, plane_ann: 0, ann_flags: 0, loan_mode: 0, loan_cap_sym: 0, param_count: 0, p0_sym: 0, p0_ty: 0, p0_tsym: 0, p1_sym: 0, p1_ty: 0, p1_tsym: 0, p2_sym: 0, p2_ty: 0, p2_tsym: 0, ret_ty: 0, ret_tsym: 0, err_tsym: 0, body_ast: 512, line: 1};
+  let mut pos: u32 = start_pos;
+  let mut plane_ann: u8 = 0;
+  let mut ann_flags: u8 = 0;
+  while pos < toks.used and toks.data[pos].kind == 6
+    inv start_pos <= pos and pos <= toks.used
+    inv plane_ann <= 3
+    measure toks.used - pos
+  {
+    let akw: u8 = toks.data[pos].kw;
+    if 1 <= akw <= 3 {
+      if plane_ann != 0 and plane_ann != akw {
+        return err(syntax_err(toks.data[pos].line, toks.data[pos].col));
+      }
+      plane_ann = akw;
+    }
+    if akw == 4 { ann_flags = 1; }
+    if akw == 6 { ann_flags = 2; }
+    pos = pos + 1;
+    if akw == 9 and pos < toks.used and toks.data[pos].kind == 10 {
+      let mut d_pos: u32 = pos + 1;
+      while d_pos < toks.used and toks.data[d_pos].kind != 11
+        inv pos < d_pos and d_pos <= toks.used
+        measure toks.used - d_pos
+      {
+        d_pos = d_pos + 1;
+      }
+      if d_pos >= toks.used { return err(syntax_err(toks.data[start_pos].line, 1)); }
+      pos = d_pos + 1;
+    }
+  }
+  if pos >= toks.used {
+    return err(syntax_err(toks.data[start_pos].line, toks.data[start_pos].col));
+  }
+  let hd: Tok = toks.data[pos];
+  if hd.kind == 3 and hd.kw == 6 {
+    let mut g_pos: u32 = pos + 1;
+    if g_pos >= toks.used or toks.data[g_pos].kind != 1 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let g_sym: u64 = toks.data[g_pos].sym;
+    g_pos = g_pos + 1;
+    while g_pos + 1 < toks.used and toks.data[g_pos].kind == 19 and toks.data[g_pos + 1].kind == 1
+      inv pos < g_pos and g_pos <= toks.used
+      measure toks.used - g_pos
+    {
+      g_pos = g_pos + 2;
+    }
+    if g_pos < toks.used and toks.data[g_pos].kind == 5 { g_pos = g_pos + 1; }
+    let ih: u64 = hash_token_range(toks, start_pos, g_pos);
+    return ok({arena: a_in, decl: {empty_decl with kind: 1, name_sym: g_sym, iface_hash: ih, line: hd.line}, next_pos: g_pos});
+  }
+  if hd.kind == 3 and hd.kw == 7 {
+    let mut u_pos: u32 = pos + 1;
+    if u_pos >= toks.used or toks.data[u_pos].kind != 1 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let mut last_sym: u64 = toks.data[u_pos].sym;
+    u_pos = u_pos + 1;
+    while u_pos + 1 < toks.used and toks.data[u_pos].kind == 38 and toks.data[u_pos + 1].kind == 1
+      inv pos < u_pos and u_pos <= toks.used
+      measure toks.used - u_pos
+    {
+      last_sym = toks.data[u_pos + 1].sym;
+      u_pos = u_pos + 2;
+    }
+    if u_pos >= toks.used or toks.data[u_pos].kind != 18 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let end_u: u32 = u_pos + 1;
+    let ih: u64 = hash_token_range(toks, start_pos, end_u);
+    return ok({arena: a_in, decl: {empty_decl with kind: 2, name_sym: last_sym, iface_hash: ih, line: hd.line}, next_pos: end_u});
+  }
+  if hd.kind == 3 and hd.kw == 3 {
+    if pos + 3 >= toks.used or toks.data[pos + 1].kind != 2 or toks.data[pos + 2].kind != 23 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let tname: Tok = toks.data[pos + 1];
+    let rhs0: Tok = toks.data[pos + 3];
+    if rhs0.kind == 12 {
+      let mut r_pos: u32 = pos + 4;
+      let mut f0_s: u64 = 0;
+      let mut f0_t: u8 = 0;
+      let mut f0_ts: u64 = 0;
+      let mut f1_s: u64 = 0;
+      let mut f1_t: u8 = 0;
+      let mut f1_ts: u64 = 0;
+      let mut f2_s: u64 = 0;
+      let mut f2_t: u8 = 0;
+      let mut f2_ts: u64 = 0;
+      let mut f_count: u8 = 0;
+      while r_pos < toks.used and toks.data[r_pos].kind != 13
+        inv pos < r_pos and r_pos <= toks.used
+        inv f_count <= 8 and f0_t <= 9 and f1_t <= 9 and f2_t <= 9
+        measure toks.used - r_pos
+      {
+        if r_pos + 2 >= toks.used or toks.data[r_pos].kind != 1 or toks.data[r_pos + 1].kind != 17 {
+          return err(syntax_err(toks.data[r_pos].line, toks.data[r_pos].col));
+        }
+        let f_nm: Tok = toks.data[r_pos];
+        let f_tr: TypeRef = try parse_type_ref(toks, r_pos + 2, false, false);
+        if f_count == 0 {
+          f0_s = f_nm.sym;
+          f0_t = f_tr.code;
+          f0_ts = f_tr.sym;
+        }
+        if f_count == 1 {
+          f1_s = f_nm.sym;
+          f1_t = f_tr.code;
+          f1_ts = f_tr.sym;
+        }
+        if f_count == 2 {
+          f2_s = f_nm.sym;
+          f2_t = f_tr.code;
+          f2_ts = f_tr.sym;
+        }
+        if f_count < 8 { f_count = f_count + 1; }
+        r_pos = f_tr.next_pos;
+        if r_pos < toks.used and toks.data[r_pos].kind == 16 { r_pos = r_pos + 1; }
+      }
+      if r_pos + 2 >= toks.used or toks.data[r_pos].kind != 13 or toks.data[r_pos + 1].kind != 3 or toks.data[r_pos + 1].kw != 8 {
+        return err(syntax_err(tname.line, tname.col));
+      }
+      let v_out: ExprOut = try parse_expr_rec(toks, r_pos + 2, a_in, 1, 0);
+      let ih: u64 = hash_token_range(toks, start_pos, v_out.next_pos);
+      return ok({arena: v_out.arena, decl: {empty_decl with kind: 4, name_sym: tname.sym, iface_hash: ih, param_count: f_count, p0_sym: f0_s, p0_ty: f0_t, p0_tsym: f0_ts, p1_sym: f1_s, p1_ty: f1_t, p1_tsym: f1_ts, p2_sym: f2_s, p2_ty: f2_t, p2_tsym: f2_ts, line: hd.line}, next_pos: v_out.next_pos});
+    }
+    let is_err_enum: bool = (rhs0.kind == 1 or rhs0.kind == 2) and (rhs0.kind == 1 or pos + 4 < toks.used and toks.data[pos + 4].kind == 39 or not (pos + 4 < toks.used and toks.data[pos + 4].kind == 3 and toks.data[pos + 4].kw == 8));
+    if is_err_enum {
+      let mut cur_a: AstArena = a_in;
+      let mut e_pos: u32 = pos + 4;
+      if e_pos < toks.used and toks.data[e_pos].kind == 10 {
+        while e_pos < toks.used and toks.data[e_pos].kind != 11
+          inv pos < e_pos and e_pos <= toks.used
+          measure toks.used - e_pos
+        {
+          e_pos = e_pos + 1;
+        }
+        if e_pos >= toks.used { return err(syntax_err(tname.line, tname.col)); }
+        e_pos = e_pos + 1;
+      }
+      while e_pos < toks.used and toks.data[e_pos].kind == 39
+        inv pos < e_pos and e_pos <= toks.used
+        measure toks.used - e_pos
+      {
+        if e_pos + 1 >= toks.used or toks.data[e_pos + 1].kind != 1 and toks.data[e_pos + 1].kind != 2 {
+          return err(syntax_err(toks.data[e_pos].line, toks.data[e_pos].col));
+        }
+        let v_after: u32 = e_pos + 2;
+        if v_after < toks.used and toks.data[v_after].kind == 10 {
+          let mut ep_pos: u32 = v_after + 1;
+          while ep_pos < toks.used and toks.data[ep_pos].kind != 11
+            inv v_after < ep_pos and ep_pos <= toks.used
+            measure toks.used - ep_pos
+          {
+            ep_pos = ep_pos + 1;
+          }
+          if ep_pos >= toks.used { return err(syntax_err(tname.line, tname.col)); }
+          e_pos = ep_pos + 1;
+        } else {
+          e_pos = v_after;
+        }
+      }
+      if e_pos < toks.used and toks.data[e_pos].kind == 3 and toks.data[e_pos].kw == 8 {
+        if e_pos + 1 >= toks.used { return err(syntax_err(tname.line, tname.col)); }
+        let vo: ExprOut = try parse_expr_rec(toks, e_pos + 1, cur_a, 1, 0);
+        cur_a = vo.arena;
+        e_pos = vo.next_pos;
+      }
+      let ih: u64 = hash_token_range(toks, start_pos, e_pos);
+      return ok({arena: cur_a, decl: {empty_decl with kind: 5, name_sym: tname.sym, iface_hash: ih, line: hd.line}, next_pos: e_pos});
+    }
+    let base_tr: TypeRef = try parse_type_ref(toks, pos + 3, false, false);
+    if base_tr.next_pos + 1 >= toks.used or toks.data[base_tr.next_pos].kind != 3 or toks.data[base_tr.next_pos].kw != 8 {
+      return err(syntax_err(tname.line, tname.col));
+    }
+    let vo: ExprOut = try parse_expr_rec(toks, base_tr.next_pos + 1, a_in, 1, 0);
+    let ih: u64 = hash_token_range(toks, start_pos, vo.next_pos);
+    return ok({arena: vo.arena, decl: {empty_decl with kind: 3, name_sym: tname.sym, iface_hash: ih, ret_ty: base_tr.code, ret_tsym: base_tr.sym, line: hd.line}, next_pos: vo.next_pos});
+  }
+  if hd.kind == 3 and hd.kw == 4 {
+    if pos + 5 >= toks.used or toks.data[pos + 1].kind != 2 or toks.data[pos + 2].kind != 3 or toks.data[pos + 2].kw != 9 or toks.data[pos + 3].kind != 1 or toks.data[pos + 4].kind != 17 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let cname: Tok = toks.data[pos + 1];
+    let tbl_tok: Tok = toks.data[pos + 3];
+    let mtr: TypeRef = try parse_type_ref(toks, pos + 5, false, false);
+    let ih: u64 = hash_token_range(toks, start_pos, mtr.next_pos);
+    return ok({arena: a_in, decl: {empty_decl with kind: 6, name_sym: cname.sym, iface_hash: ih, p0_sym: tbl_tok.sym, ret_tsym: mtr.sym, line: hd.line}, next_pos: mtr.next_pos});
+  }
+  if hd.kind == 3 and hd.kw == 5 {
+    if pos + 3 >= toks.used or toks.data[pos + 1].kind != 2 or toks.data[pos + 2].kind != 12 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let bname: Tok = toks.data[pos + 1];
+    let mut b_pos: u32 = pos + 3;
+    let mut bf_cnt: u8 = 0;
+    let mut bf0_s: u64 = 0;
+    let mut bf0_m: u8 = 0;
+    let mut bf0_c: u64 = 0;
+    let mut bf1_s: u64 = 0;
+    let mut bf1_m: u8 = 0;
+    let mut bf1_c: u64 = 0;
+    let mut bf2_s: u64 = 0;
+    let mut bf2_m: u8 = 0;
+    let mut bf2_c: u64 = 0;
+    while b_pos < toks.used and toks.data[b_pos].kind != 13
+      inv pos < b_pos and b_pos <= toks.used
+      inv bf_cnt <= 8 and bf0_m <= 9 and bf1_m <= 9 and bf2_m <= 9
+      measure toks.used - b_pos
+    {
+      if b_pos + 2 >= toks.used or toks.data[b_pos].kind != 1 or toks.data[b_pos + 1].kind != 17 {
+        return err(syntax_err(toks.data[b_pos].line, toks.data[b_pos].col));
+      }
+      let fnm: Tok = toks.data[b_pos];
+      let ltr: TypeRef = try parse_type_ref(toks, b_pos + 2, true, false);
+      if ltr.code != 8 and ltr.code != 9 { return err(syntax_err(fnm.line, fnm.col)); }
+      if bf_cnt == 0 {
+        bf0_s = fnm.sym;
+        bf0_m = ltr.code;
+        bf0_c = ltr.sym;
+      }
+      if bf_cnt == 1 {
+        bf1_s = fnm.sym;
+        bf1_m = ltr.code;
+        bf1_c = ltr.sym;
+      }
+      if bf_cnt == 2 {
+        bf2_s = fnm.sym;
+        bf2_m = ltr.code;
+        bf2_c = ltr.sym;
+      }
+      if bf_cnt < 8 { bf_cnt = bf_cnt + 1; }
+      b_pos = ltr.next_pos;
+      if b_pos < toks.used and toks.data[b_pos].kind == 16 { b_pos = b_pos + 1; }
+    }
+    if b_pos >= toks.used or toks.data[b_pos].kind != 13 or bf_cnt == 0 {
+      return err(syntax_err(bname.line, bname.col));
+    }
+    let end_b: u32 = b_pos + 1;
+    let ih: u64 = hash_token_range(toks, start_pos, end_b);
+    return ok({arena: a_in, decl: {empty_decl with kind: 7, name_sym: bname.sym, iface_hash: ih, param_count: bf_cnt, p0_sym: bf0_s, p0_ty: bf0_m, p0_tsym: bf0_c, p1_sym: bf1_s, p1_ty: bf1_m, p1_tsym: bf1_c, p2_sym: bf2_s, p2_ty: bf2_m, p2_tsym: bf2_c, line: hd.line}, next_pos: end_b});
+  }
+  if hd.kind == 3 and (hd.kw == 1 or hd.kw == 2) {
+    let d_kind: u8 = if hd.kw == 1 { 8 } else { 9 };
+    if pos + 2 >= toks.used or toks.data[pos + 1].kind != 1 {
+      return err(syntax_err(hd.line, hd.col));
+    }
+    let fname: Tok = toks.data[pos + 1];
+    let mut f_pos: u32 = pos + 2;
+    if f_pos < toks.used and toks.data[f_pos].kind == 14 {
+      f_pos = f_pos + 1;
+      while f_pos < toks.used and toks.data[f_pos].kind != 15
+        inv pos < f_pos and f_pos <= toks.used
+        measure toks.used - f_pos
+      {
+        f_pos = f_pos + 1;
+      }
+      if f_pos >= toks.used { return err(syntax_err(fname.line, fname.col)); }
+      f_pos = f_pos + 1;
+    }
+    if f_pos >= toks.used or toks.data[f_pos].kind != 10 {
+      return err(syntax_err(fname.line, fname.col));
+    }
+    f_pos = f_pos + 1;
+    let mut loan_mode: u8 = 0;
+    let mut loan_cap: u64 = 0;
+    let mut p_cnt: u8 = 0;
+    let mut p0_s: u64 = 0;
+    let mut p0_t: u8 = 0;
+    let mut p0_ts: u64 = 0;
+    let mut p1_s: u64 = 0;
+    let mut p1_t: u8 = 0;
+    let mut p1_ts: u64 = 0;
+    let mut p2_s: u64 = 0;
+    let mut p2_t: u8 = 0;
+    let mut p2_ts: u64 = 0;
+    let mut param_idx: u32 = 0;
+    while f_pos < toks.used and toks.data[f_pos].kind != 11
+      inv pos < f_pos and f_pos <= toks.used
+      inv loan_mode <= 2 and p_cnt <= 8 and p0_t <= 9 and p1_t <= 9 and p2_t <= 9
+      measure toks.used - f_pos
+    {
+      if f_pos + 2 >= toks.used or toks.data[f_pos].kind != 1 or toks.data[f_pos + 1].kind != 17 {
+        return err(syntax_err(toks.data[f_pos].line, toks.data[f_pos].col));
+      }
+      let pnm: Tok = toks.data[f_pos];
+      let ptr: TypeRef = try parse_type_ref(toks, f_pos + 2, true, false);
+      if ptr.code == 8 or ptr.code == 9 {
+        if param_idx != 0 or loan_mode != 0 {
+          return err(syntax_err(pnm.line, pnm.col));
+        }
+        loan_mode = if ptr.code == 8 { 1 } else { 2 };
+        loan_cap = ptr.sym;
+        p0_s = pnm.sym;
+        p0_t = ptr.code;
+        p0_ts = ptr.sym;
+      } else {
+        if p_cnt == 0 and loan_mode == 0 {
+          p0_s = pnm.sym;
+          p0_t = ptr.code;
+          p0_ts = ptr.sym;
+        }
+        if p_cnt == 1 and loan_mode == 0 or p_cnt == 0 and loan_mode > 0 {
+          p1_s = pnm.sym;
+          p1_t = ptr.code;
+          p1_ts = ptr.sym;
+        }
+        if p_cnt == 2 and loan_mode == 0 or p_cnt == 1 and loan_mode > 0 {
+          p2_s = pnm.sym;
+          p2_t = ptr.code;
+          p2_ts = ptr.sym;
+        }
+        if p_cnt < 8 { p_cnt = p_cnt + 1; }
+      }
+      if param_idx < 100 { param_idx = param_idx + 1; }
+      f_pos = ptr.next_pos;
+      if f_pos < toks.used and toks.data[f_pos].kind == 16 { f_pos = f_pos + 1; }
+    }
+    if f_pos + 4 >= toks.used or toks.data[f_pos].kind != 11 or toks.data[f_pos + 1].kind != 31 or toks.data[f_pos + 2].kind != 1 or toks.data[f_pos + 3].kind != 17 {
+      return err(syntax_err(fname.line, fname.col));
+    }
+    let rtr: TypeRef = try parse_type_ref(toks, f_pos + 4, false, true);
+    let mut cur_a: AstArena = a_in;
+    let mut c_pos: u32 = rtr.next_pos;
+    let mut c_flags: u8 = ann_flags;
+    while c_pos < toks.used and toks.data[c_pos].kind != 12
+      inv rtr.next_pos <= c_pos and c_pos <= toks.used
+      inv a_in.used <= cur_a.used
+      measure toks.used - c_pos
+    {
+      let ctk: Tok = toks.data[c_pos];
+      if ctk.kind == 3 and (ctk.kw == 16 or ctk.kw == 17 or ctk.kw == 18 or ctk.kw == 19) {
+        if ctk.kw == 16 and c_flags < 100 { c_flags = c_flags + 4; }
+        if ctk.kw == 17 and c_flags < 100 { c_flags = c_flags + 8; }
+        if c_pos + 1 >= toks.used { return err(syntax_err(ctk.line, ctk.col)); }
+        let ce_out: ExprOut = try parse_expr_rec(toks, c_pos + 1, cur_a, 1, 0);
+        let mut ch_a: AstArena = ce_out.arena;
+        let mut ch_pos: u32 = ce_out.next_pos;
+        while ctk.kw == 17 and ch_pos < toks.used and toks.data[ch_pos].kind == 16
+          inv ce_out.next_pos <= ch_pos and ch_pos <= toks.used
+          inv a_in.used <= ch_a.used
+          measure toks.used - ch_pos
+        {
+          if ch_pos + 1 >= toks.used { return err(syntax_err(ctk.line, ctk.col)); }
+          let more_c: ExprOut = try parse_expr_rec(toks, ch_pos + 1, ch_a, 1, 0);
+          ch_a = more_c.arena;
+          ch_pos = more_c.next_pos;
+        }
+        cur_a = ch_a;
+        c_pos = ch_pos;
+      } else {
+        return err(syntax_err(ctk.line, ctk.col));
+      }
+    }
+    if c_pos >= toks.used or toks.data[c_pos].kind != 12 {
+      return err(syntax_err(fname.line, fname.col));
+    }
+    let iface_h: u64 = hash_token_range(toks, start_pos, c_pos);
+    let blk_out: BlockOut = try parse_block_rec(toks, c_pos, cur_a, 0);
+    let body_h: u64 = hash_token_range(toks, c_pos, blk_out.next_pos);
+    let total_params: u8 = if loan_mode > 0 and p_cnt < 8 { p_cnt + 1 } else { p_cnt };
+    return ok({arena: blk_out.arena, decl: {kind: d_kind, name_sym: fname.sym, iface_hash: iface_h, body_hash: body_h, plane_ann: plane_ann, ann_flags: c_flags, loan_mode: loan_mode, loan_cap_sym: loan_cap, param_count: total_params, p0_sym: p0_s, p0_ty: p0_t, p0_tsym: p0_ts, p1_sym: p1_s, p1_ty: p1_t, p1_tsym: p1_ts, p2_sym: p2_s, p2_ty: p2_t, p2_tsym: p2_ts, ret_ty: rtr.code, ret_tsym: rtr.sym, err_tsym: rtr.err_sym, body_ast: blk_out.block_id, line: hd.line}, next_pos: blk_out.next_pos});
+  }
+  err(syntax_err(hd.line, hd.col))
+}
+fn parse_daj_module(src: SrcBuf) -> r: ParsedMod ! ParseErr
+  post r is ok(pm) => pm.decls.used <= 32 and pm.tok_count <= 512
+{
+  let toks: TokBuf = try lex_daj_source(src);
+  let mut cur_a: AstArena = astarena_empty();
+  let empty_decl: DeclSummary = {kind: 0, name_sym: 0, iface_hash: 0, body_hash: 0, plane_ann: 0, ann_flags: 0, loan_mode: 0, loan_cap_sym: 0, param_count: 0, p0_sym: 0, p0_ty: 0, p0_tsym: 0, p1_sym: 0, p1_ty: 0, p1_tsym: 0, p2_sym: 0, p2_ty: 0, p2_tsym: 0, ret_ty: 0, ret_tsym: 0, err_tsym: 0, body_ast: 512, line: 1};
+  let mut decl_arr: [32]DeclSummary = gen[32](\i -> empty_decl);
+  let mut d_cnt: u32 = 0;
+  let mut pos: u32 = 0;
+  while pos < toks.used
+    inv pos <= toks.used
+    inv d_cnt <= 32
+    measure toks.used - pos
+  {
+    if d_cnt >= 32 { return err(decl_limit(toks.data[pos].line)); }
+    let step: DeclStep = try parse_one_decl(toks, pos, cur_a);
+    cur_a = step.arena;
+    decl_arr[d_cnt] = step.decl;
+    d_cnt = d_cnt + 1;
+    pos = step.next_pos;
+  }
+  ok({arena: cur_a, decls: {used: d_cnt, data: decl_arr}, tok_count: toks.used})
+}

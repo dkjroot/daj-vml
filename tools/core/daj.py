@@ -196,6 +196,17 @@ def main(argv=None):
     tcb_cmd.add_argument("--certify", type=Path, help="DAJ function file to certify and verify through the DAJ Wasm Farkas kernel")
     tcb_cmd.add_argument("--against", type=Path, help="optional standalone spec file for --certify")
     tcb_cmd.add_argument("--types", type=Path, help="optional nominal types file for --certify")
+    sh_cmd = sub.add_parser("selfhost", help="run the verified multi-module .daj formatter & incremental front-end in Wasmtime")
+    sh_cmd.add_argument("mode", choices=("check", "fmt", "bench"), help="self-hosted front-end action")
+    sh_cmd.add_argument("path", nargs="?", type=Path, help="DAJ source file for check or fmt")
+    sh_fmt_grp = sh_cmd.add_mutually_exclusive_group()
+    sh_fmt_grp.add_argument("--check", action="store_true", help="exit 1 if file is not in canonical self-hosted format")
+    sh_fmt_grp.add_argument("--write", action="store_true", help="rewrite file in canonical self-hosted format")
+    sh_cmd.add_argument("--no-incremental", action="store_true", help="force full module front-end check without declaration cache")
+    sh_cmd.add_argument("--trials", type=int, default=25, help="benchmark trials per edit workload")
+    sh_cmd.add_argument("--cache-dir", type=Path, help="optional ProofCache directory")
+    sh_cmd.add_argument("--out", type=Path, help="fresh JSON output path for selfhost bench report")
+    sh_cmd.add_argument("--json", action="store_true")
     studio_cmd = sub.add_parser("studio", help="launch the local Designer-LLM Spec Studio & 2D Order Marker Workbench")
     studio_cmd.add_argument("--port", type=int, default=8765)
     trading_cmd = sub.add_parser("trading", help="launch the verified local DAJ paper-trading bot & browser Wasm desk")
@@ -446,6 +457,9 @@ def main(argv=None):
             return command(args)
         if args.command == "tcb-check":
             from self_hosted_tcb import command
+            return command(args)
+        if args.command == "selfhost":
+            from selfhost_frontend import command
             return command(args)
         if args.command == "studio":
             from studio import command

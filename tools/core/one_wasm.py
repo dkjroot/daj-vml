@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import struct
+import threading
 
 import wasmtime
 
@@ -41,7 +42,21 @@ class Image:
         self.engine = wasmtime.Engine(config)
         self.module = wasmtime.Module(self.engine, self.binary)
         require(self.fn, not self.module.imports, "unexpected host import", "WASM")
-        self._cached_arena: Arena | None = None
+        self._pool_lock = threading.Lock()
+        self._arena_pool: list[Arena] = []
+
+    @property
+    def _cached_arena(self) -> "Arena | None":
+        with self._pool_lock:
+            return self._arena_pool[-1] if self._arena_pool else None
+
+    @_cached_arena.setter
+    def _cached_arena(self, value: "Arena | None") -> None:
+        with self._pool_lock:
+            if value is None:
+                self._arena_pool.clear()
+            else:
+                self._arena_pool[:] = [value]
 
     def report(self):
         return dict(
@@ -67,11 +82,12 @@ class Image:
         guard.enter(fn, inputs)
         memory = None
         try:
-            if self._cached_arena is None:
-                self._cached_arena = Arena(self)
+            with self._pool_lock:
+                memory = self._arena_pool.pop() if self._arena_pool else None
+            if memory is None:
+                memory = Arena(self)
             else:
-                self._cached_arena.reset()
-            memory = self._cached_arena
+                memory.reset()
             args = [memory.put(t, inputs[k]) for k, t in fn.params]
             if fn.sizes:
                 memory.length = guard.length
@@ -90,17 +106,17 @@ class Image:
                     result = {"ok": result}
             if fn.loan and not tag:
                 guard.state = memory.get(fn.loan[1], args[0])
+            with self._pool_lock:
+                self._arena_pool.append(memory)
             # On checked failure discard the complete staged copy, including
             # valid writes made before a later failing try.
             guard.finish(fn, inputs, result)
             return result, guard.state
         except wasmtime.Trap as exc:
-            self._cached_arena = None
             trap = memory.exports["trap"].value(memory.store) if memory is not None else 0
             code = TRAPS[trap] if 0 < trap < len(TRAPS) else "WASM"
             raise Diagnostic(code, fn.at, f"Wasm execution trapped ({code}). No result published.") from exc
         except (wasmtime.WasmtimeError, IndexError, struct.error) as exc:
-            self._cached_arena = None
             raise Diagnostic("WASM", fn.at, "Wasm execution or arena failed. No result published.") from exc
 
     def run(self, inputs):

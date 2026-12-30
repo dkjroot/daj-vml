@@ -1,0 +1,261 @@
+# Verified DAJ self-hosted front-end Module 4: Canonical formatter (`formatter.daj`).
+# Formats DAJ source into canonical 2-space-indented LF layout and verifies token-stream preservation.
+use tokens;
+type FmtErr = LexErr | out_buf_full | token_drift(index: u32) valid true
+@shared
+@guaranteed
+fn token_header_role(k: u8, kw: u8) -> r: u8
+  post r <= 2
+  post k == 6 => r == 1
+  post k == 0 => r == 0
+{
+  if k == 6 or k == 3 and (kw == 1 or kw == 2 or kw == 3 or kw == 4 or kw == 5 or kw == 6 or kw == 7 or kw == 9) {
+    return 1;
+  }
+  if k == 3 and (kw == 16 or kw == 17 or kw == 18 or kw == 19) { return 2; }
+  0
+}
+@shared
+@guaranteed
+fn is_unary_prefix_context(prev_k: u8, prev_kw: u8) -> r: bool
+  post prev_k == 0 => r
+  post prev_k == 6 => not r
+{
+  prev_k == 0 or prev_k == 10 or prev_k == 12 or prev_k == 14 or prev_k == 16 or prev_k == 17 or prev_k == 18 or prev_k == 21 or prev_k == 23 or 24 <= prev_k <= 39 or prev_k == 3 and (prev_kw == 8 or prev_kw == 12 or prev_kw == 14 or prev_kw == 15 or prev_kw == 16 or prev_kw == 18 or prev_kw == 19 or prev_kw == 20 or prev_kw == 21 or prev_kw == 24 or prev_kw == 25 or prev_kw == 26)
+}
+@shared
+@guaranteed
+fn needs_space_between(prev_k: u8, prev_kw: u8, prev_was_unary_minus: bool, cur_k: u8, cur_kw: u8) -> r: bool
+  post true
+{
+  if prev_k == 0 { return false; }
+  if prev_was_unary_minus { return false; }
+  if prev_k == 10 or prev_k == 14 or prev_k == 19 or prev_k == 37 or prev_k == 38 {
+    return false;
+  }
+  if prev_k == 12 { return false; }
+  if cur_k == 11 or cur_k == 13 or cur_k == 15 or cur_k == 16 or cur_k == 17 or cur_k == 18 or cur_k == 19 or cur_k == 37 or cur_k == 38 {
+    return false;
+  }
+  if prev_k == 20 { return false; }
+  if prev_k == 22 { return false; }
+  if cur_k == 10 {
+    if prev_k == 1 or prev_k == 2 or prev_k == 6 { return false; }
+    if prev_k == 3 and (prev_kw == 22 or prev_kw == 23 or prev_kw == 31 or prev_kw == 32 or prev_kw == 33 or prev_kw == 34 or prev_kw == 35 or prev_kw == 36) {
+      return false;
+    }
+    return true;
+  }
+  if cur_k == 14 {
+    if prev_k == 1 or prev_k == 2 or prev_k == 11 or prev_k == 15 { return false; }
+    return true;
+  }
+  true
+}
+fn emit_raw_format(src: SrcBuf, toks: TokBuf) -> r: SrcBuf ! FmtErr
+  post r is ok(out) => out.used <= 4096
+{
+  let mut out: [4096]u8 = zeros(4096);
+  let mut out_pos: u32 = 0;
+  let mut stmt_depth: u32 = 0;
+  let mut inline_brace_depth: u32 = 0;
+  let mut paren_depth: u32 = 0;
+  let mut in_fn_header: bool = false;
+  let mut saw_header_clause: bool = false;
+  let mut expect_stmt_brace: bool = false;
+  let mut at_line_start: bool = true;
+  let mut prev_k: u8 = 0;
+  let mut prev_kw: u8 = 0;
+  let mut prev_unary_minus: bool = false;
+  let mut i: u32 = 0;
+  while i < toks.used
+    inv i <= toks.used
+    inv out_pos <= 4096
+    inv stmt_depth <= 512 and inline_brace_depth <= 512 and paren_depth <= 512
+    measure toks.used - i
+  {
+    let t: Tok = toks.data[i];
+    if t.start + t.tlen > src.used { return err(out_buf_full); }
+    # Newlines before top-level declarations or header clauses
+    let t_role: u8 = token_header_role(t.kind, t.kw);
+    if stmt_depth == 0 and inline_brace_depth == 0 and paren_depth == 0 {
+      if in_fn_header and t_role == 2 {
+        if not at_line_start {
+          if out_pos >= 4096 { return err(out_buf_full); }
+          out[out_pos] = 10;
+          out_pos = out_pos + 1;
+          at_line_start = true;
+        }
+        saw_header_clause = true;
+      } else {
+        if not in_fn_header and t_role == 1 and not at_line_start {
+          if out_pos >= 4096 { return err(out_buf_full); }
+          out[out_pos] = 10;
+          out_pos = out_pos + 1;
+          at_line_start = true;
+        }
+      }
+    }
+    # Closing statement block `}` decreases indent before emitting indentation
+    let is_stmt_close: bool = t.kind == 13 and inline_brace_depth == 0 and stmt_depth > 0;
+    if is_stmt_close {
+      stmt_depth = stmt_depth - 1;
+      if not at_line_start {
+        if out_pos >= 4096 { return err(out_buf_full); }
+        out[out_pos] = 10;
+        out_pos = out_pos + 1;
+        at_line_start = true;
+      }
+    } else {
+      if t.kind == 13 and inline_brace_depth > 0 {
+        inline_brace_depth = inline_brace_depth - 1;
+      }
+    }
+    # Function body `{` after multi-line clauses goes on its own line
+    let is_fn_body_open: bool = t.kind == 12 and in_fn_header and paren_depth == 0 and inline_brace_depth == 0;
+    if is_fn_body_open and saw_header_clause and not at_line_start {
+      if out_pos >= 4096 { return err(out_buf_full); }
+      out[out_pos] = 10;
+      out_pos = out_pos + 1;
+      at_line_start = true;
+    }
+    # Indentation or inter-token space
+    if at_line_start {
+      let ind_levels: u32 = if stmt_depth == 0 and in_fn_header and t_role == 2 {
+        1
+      } else {
+        stmt_depth
+      };
+      let n_spaces: u32 = if ind_levels <= 64 { ind_levels * 2 } else { 128 };
+      if out_pos + n_spaces > 4096 { return err(out_buf_full); }
+      let mut sp_i: u32 = 0;
+      while sp_i < n_spaces
+        inv sp_i <= n_spaces and out_pos + (n_spaces - sp_i) <= 4096
+        measure n_spaces - sp_i
+      {
+        out[out_pos] = 32;
+        out_pos = out_pos + 1;
+        sp_i = sp_i + 1;
+      }
+      at_line_start = false;
+      prev_k = 0;
+      prev_kw = 0;
+      prev_unary_minus = false;
+    } else {
+      if needs_space_between(prev_k, prev_kw, prev_unary_minus, t.kind, t.kw) {
+        if out_pos >= 4096 { return err(out_buf_full); }
+        out[out_pos] = 32;
+        out_pos = out_pos + 1;
+      }
+    }
+    # Copy token bytes from `src`
+    if out_pos + t.tlen > 4096 { return err(out_buf_full); }
+    let mut b_i: u32 = 0;
+    while b_i < t.tlen
+      inv b_i <= t.tlen and t.start + t.tlen <= src.used and out_pos + (t.tlen - b_i) <= 4096
+      measure t.tlen - b_i
+    {
+      out[out_pos] = src.data[t.start + b_i];
+      out_pos = out_pos + 1;
+      b_i = b_i + 1;
+    }
+    let cur_is_unary_minus: bool = t.kind == 25 and is_unary_prefix_context(prev_k, prev_kw);
+    # Update nesting & emit structural newlines
+    if t.kind == 10 or t.kind == 14 {
+      if paren_depth < 512 { paren_depth = paren_depth + 1; }
+    } else {
+      if (t.kind == 11 or t.kind == 15) and paren_depth > 0 {
+        paren_depth = paren_depth - 1;
+      }
+    }
+    if t.kind == 3 and (t.kw == 1 or t.kw == 2) and stmt_depth == 0 and paren_depth == 0 {
+      in_fn_header = true;
+      saw_header_clause = false;
+      expect_stmt_brace = true;
+    } else {
+      if t.kind == 3 and (t.kw == 12 or t.kw == 13 or t.kw == 14) and paren_depth == 0 and inline_brace_depth == 0 {
+        expect_stmt_brace = true;
+      }
+    }
+    if t.kind == 12 {
+      if (is_fn_body_open or expect_stmt_brace) and paren_depth == 0 and inline_brace_depth == 0 {
+        if stmt_depth < 512 { stmt_depth = stmt_depth + 1; }
+        in_fn_header = false;
+        saw_header_clause = false;
+        expect_stmt_brace = false;
+        if out_pos >= 4096 { return err(out_buf_full); }
+        out[out_pos] = 10;
+        out_pos = out_pos + 1;
+        at_line_start = true;
+      } else {
+        if inline_brace_depth < 512 { inline_brace_depth = inline_brace_depth + 1; }
+      }
+    } else {
+      if is_stmt_close {
+        let next_is_else: bool = if i + 1 < toks.used {
+          toks.data[i + 1].kind == 3 and toks.data[i + 1].kw == 13
+        } else {
+          false
+        };
+        if not next_is_else {
+          if out_pos >= 4096 { return err(out_buf_full); }
+          out[out_pos] = 10;
+          out_pos = out_pos + 1;
+          at_line_start = true;
+        }
+      } else {
+        if t.kind == 18 and inline_brace_depth == 0 and paren_depth == 0 {
+          if out_pos >= 4096 { return err(out_buf_full); }
+          out[out_pos] = 10;
+          out_pos = out_pos + 1;
+          at_line_start = true;
+        } else {
+          if t.kind == 6 and stmt_depth == 0 and paren_depth == 0 {
+            let next_is_paren: bool = if i + 1 < toks.used {
+              toks.data[i + 1].kind == 10
+            } else {
+              false
+            };
+            if not next_is_paren {
+              if out_pos >= 4096 { return err(out_buf_full); }
+              out[out_pos] = 10;
+              out_pos = out_pos + 1;
+              at_line_start = true;
+            }
+          }
+        }
+      }
+    }
+    prev_k = t.kind;
+    prev_kw = t.kw;
+    prev_unary_minus = cur_is_unary_minus;
+    i = i + 1;
+  }
+  if not at_line_start and out_pos > 0 {
+    if out_pos >= 4096 { return err(out_buf_full); }
+    out[out_pos] = 10;
+    out_pos = out_pos + 1;
+  }
+  ok({used: out_pos, data: out})
+}
+fn format_daj_source(src: SrcBuf) -> r: SrcBuf ! FmtErr
+  post r is ok(out) => out.used <= 4096
+{
+  let toks1: TokBuf = try lex_daj_source(src);
+  let formatted: SrcBuf = try emit_raw_format(src, toks1);
+  let toks2: TokBuf = try lex_daj_source(formatted);
+  if toks2.used != toks1.used { return err(token_drift(toks2.used)); }
+  let mut k: u32 = 0;
+  while k < toks1.used
+    inv k <= toks1.used and toks1.used == toks2.used
+    measure toks1.used - k
+  {
+    let a: Tok = toks1.data[k];
+    let b: Tok = toks2.data[k];
+    if a.kind != b.kind or a.kw != b.kw or a.sym != b.sym or a.num != b.num {
+      return err(token_drift(k));
+    }
+    k = k + 1;
+  }
+  ok(formatted)
+}

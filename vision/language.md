@@ -53,7 +53,7 @@ Where something is still open, it says so in
 |Verifiable|**≥ 95%** of safety obligations (bounds, overflow, division, unwrap, validation) in typical code discharged automatically without annotations.|
 |Fast (stretch)|Compute-heavy benchmarks within **1.25×** of idiomatic C on CPU; data-parallel kernels within **1.25×** of hand-written GPU compute. Deliberately ambitious: set the bar high and see how close the compiler and the agents writing DAJ can get. Never pursued at the expense of safety or verification.|
 |Lean|A "hello world" Wasm module under **10 KB**; no runtime reflection metadata, no GC.|
-|Interactive edit loop|Incremental front-end feedback (`daj check --fast`: parsing, names, types, planes, ownership and capabilities) rechecks only changed declarations and direct users of changed interfaces without blocking on solver proofs, reporting running or unproved obligations as `open` and never marking an edited body verified early. Targets on a warm per-declaration cache (reported separately by toolchain): **≤ 25 ms** p95 no-op and **≤ 150 ms** p95 single-body edit for the Python reference prototype; **≤ 5 ms** p95 no-op and **≤ 20 ms** p95 single-body edit for the compiled DAJ toolchain.|
+|Interactive edit loop|Incremental front-end feedback (`daj check --fast` and `daj selfhost check`: parsing, names, types, planes, ownership and capabilities) rechecks only changed declarations and direct users of changed interfaces without blocking on solver proofs, reporting running or unproved obligations as `open` and never marking an edited body verified early. Targets on a warm per-declaration cache (reported separately by toolchain): **≤ 25 ms** p95 no-op and **≤ 150 ms** p95 single-body edit for the Python reference prototype; **≤ 5 ms** p95 no-op and **≤ 20 ms** p95 single-body edit for the compiled DAJ toolchain.|
 |Deterministic|Given the same inputs and sequence of observations from granted capabilities (including UI events and service replies), the same source produces bit-identical output on a given plane unless nondeterminism was explicitly requested. Cross-plane rules in [10.4](#104-floating-point-across-planes). Builds are reproducible.|
 
 ## 3. Foundations: built on Wasm and WGSL
@@ -122,7 +122,7 @@ inference into a requirement, and the compiler explains any violation.
 |`f32x4`, `i32x4`, `u8x16`, …|`v128` SIMD|`vec4<f32>`, … (or packed forms)|
 |`f32x2`, `f32x3`|`v128`, padded|`vec2<f32>`, `vec3<f32>`|
 |`f32x4x4` and other matrices|sequences of `v128`|`mat4x4<f32>`, …|
-|`[n]T` (sized array)|contiguous linear memory|`array<T, n>` / storage buffer|
+|`[n]T` (sized array)|contiguous linear memory (1 byte/elem for `[n]u8`, `Bytes[n]`, `Str[n]`)|`array<T, n>` / storage buffer|
 |`[]T` (growable list)|reference-counted buffer|read-only runtime-sized array input|
 |records, enums|laid-out linear memory|structs (enums only when fixed-size)|
 

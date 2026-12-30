@@ -121,6 +121,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_m68_capability_bundles"], TOOLS / "core"))
         checks.append(("real verified DAJ CLI tools (grep, jq, fd) and stdlib inventory",
                        [sys.executable, "-m", "unittest", "-q", "test_m69_real_tools"], TOOLS / "core"))
+        checks.append(("packed-byte Wasm ABI and self-hosted DAJ front-end in Wasmtime",
+                       [sys.executable, "-m", "unittest", "-q", "test_m70_packed_wasm_selfhost"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

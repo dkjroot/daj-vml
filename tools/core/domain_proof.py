@@ -587,26 +587,39 @@ class Proof:
     def branch(self, e, env, guard, mutable):
         cond_expr, yes_block, no_block = e.args
         cond = self.expr(cond_expr, env, guard)
+        after_cond_path = self.path
         before_state = self.state
         yes_env = env.copy()
         yes_val = self.block(yes_block, yes_env, z3.And(guard, cond), mutable)
         yes_state = self.state
+        yes_path = self.path
 
+        self.path = after_cond_path
         self.state = before_state
         no_env = env.copy()
         no_val = self.block(no_block, no_env, z3.And(guard, z3.Not(cond)), mutable)
         no_state = self.state
+        no_path = self.path
 
         if yes_block.kind == "never" and no_block.kind == "never":
+            self.path = z3.And(after_cond_path, z3.Not(guard))
             return None
         if yes_block.kind == "never":
+            self.path = z3.And(no_path, z3.Implies(guard, z3.Not(cond)))
             env.update(no_env)
             self.state = no_state
             return no_val
         if no_block.kind == "never":
+            self.path = z3.And(yes_path, z3.Implies(guard, cond))
             env.update(yes_env)
             self.state = yes_state
             return yes_val
+        if yes_path is after_cond_path:
+            self.path = no_path
+        elif no_path is after_cond_path:
+            self.path = yes_path
+        else:
+            self.path = z3.And(yes_path, no_path)
         for k in env:
             if yes_env[k] is not no_env[k]:
                 env[k] = choose(cond, yes_env[k], no_env[k])
@@ -616,13 +629,17 @@ class Proof:
 
     def selection(self, e, env, guard, mutable):
         a = self.expr(e.args[0], env, guard)
+        base_path = self.path
         before_state = self.state
         base_env = env.copy()
         merged_val = merged_env = merged_state = None
+        surviving_paths = []
+        never_guards = []
         for arm in e.args[1:]:
             success = arm.op == "ok"
             tag_cond = a.tag == (0 if success else self.tags[arm.value])
             arm_guard = z3.And(guard, tag_cond)
+            self.path = base_path
             self.state = before_state
             arm_env = {**base_env, arm.value: a.payload} if success else base_env.copy()
             branch = arm.args[0]
@@ -631,7 +648,10 @@ class Proof:
             else:
                 val = self.expr(branch, arm_env, arm_guard)
             if arm.kind == "never":
+                never_guards.append(z3.Implies(guard, z3.Not(tag_cond)))
                 continue
+            if self.path is not base_path:
+                surviving_paths.append(self.path)
             if merged_env is None:
                 merged_val = val
                 merged_env = {k: arm_env[k] for k in base_env}
@@ -644,8 +664,11 @@ class Proof:
                 if before_state is not None:
                     merged_state = choose(tag_cond, self.state, merged_state)
         if merged_env is not None:
+            self.path = z3.And(*(surviving_paths or [base_path]), *never_guards)
             env.update(merged_env)
             self.state = merged_state
+        else:
+            self.path = z3.And(base_path, z3.Not(guard))
         return merged_val
 
     def block(self, block, env, guard, mutable=None):

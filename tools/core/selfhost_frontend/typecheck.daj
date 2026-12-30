@@ -1,0 +1,767 @@
+# Verified DAJ self-hosted front-end Module 3: Typechecker, capability/plane verifier & incremental recheck engine (`typecheck.daj`).
+use ast_ir;
+type CheckErr = ParseErr | duplicate_decl(line: u32) | unknown_type(line: u32) | unknown_name(line: u32) | type_mismatch(line: u32, expected: u8, got: u8) | readonly_mutation(line: u32) | plane_violation(line: u32) | immutable_assign(line: u32) | missing_measure(line: u32) | scope_full(line: u32) valid true
+symmap DeclMap[64]
+type DeclHit = {found: bool, idx: u32} valid idx <= 32
+type LocalEnv = {count: u32, syms: [16]u64, tys: [16]u8, tsyms: [16]u64, muts: [16]u8} valid count <= 16
+type LocalHit = {found: bool, ty: u8, tsym: u64, is_mut: u8} valid ty <= 10 and is_mut <= 1
+type TypeVal = {ty: u8, tsym: u64, err_sym: u64, is_lit: bool, lit_val: u32, called_self: bool, called_host: bool} valid ty <= 10
+type StmtVal = {env: LocalEnv, has_ret: bool, called_self: bool, called_host: bool} valid true
+type BlockVal = {ty: u8, tsym: u64, err_sym: u64, has_ret: bool, called_self: bool, called_host: bool} valid ty <= 10
+type FrontCheckOut = {decls: DeclBuf, total_decls: u32, fn_count: u32, host_fns: u32, shared_fns: u32, tok_count: u32} valid fn_count <= total_decls and host_fns + shared_fns <= fn_count and total_decls <= 32
+type IncrCheckOut = {decls: DeclBuf, total_decls: u32, fn_count: u32, rechecked_count: u32, reused_count: u32, open_proof_count: u32, host_fns: u32, shared_fns: u32, all_verified: bool} valid rechecked_count + reused_count == fn_count and open_proof_count <= fn_count and total_decls <= 32
+@guaranteed
+fn lookup_decl(m: DeclMap, key: u64) -> r: DeclHit
+  post not r.found => r.idx == 0
+{
+  let mut slot: u32 = u32(key % 64);
+  let mut step: u32 = 0;
+  while step < 64
+    inv step <= 64 and slot < 64
+    measure 64 - step
+  {
+    let st: u8 = m.states[slot];
+    if st == 0 { return {found: false, idx: 0}; }
+    if m.keys[slot] == key {
+      let raw_v: u32 = m.vals[slot];
+      let safe_v: u32 = if raw_v <= 32 { raw_v } else { 0 };
+      return {found: true, idx: safe_v};
+    }
+    slot = if slot + 1 == 64 { 0 } else { slot + 1 };
+    step = step + 1;
+  }
+  {found: false, idx: 0}
+}
+@guaranteed
+fn empty_local_env() -> r: LocalEnv
+  post r.count == 0
+{
+  {count: 0, syms: zeros(16), tys: zeros(16), tsyms: zeros(16), muts: zeros(16)}
+}
+@guaranteed
+fn lookup_local(env: LocalEnv, sym: u64) -> r: LocalHit
+  post not r.found => r.ty == 0
+{
+  let mut idx: u32 = 0;
+  while idx < env.count
+    inv idx <= env.count
+    measure env.count - idx
+  {
+    if env.syms[idx] == sym {
+      let t_raw: u8 = env.tys[idx];
+      let t_safe: u8 = if t_raw <= 10 { t_raw } else { 0 };
+      let m_raw: u8 = env.muts[idx];
+      let m_safe: u8 = if m_raw <= 1 { m_raw } else { 0 };
+      return {found: true, ty: t_safe, tsym: env.tsyms[idx], is_mut: m_safe};
+    }
+    idx = idx + 1;
+  }
+  {found: false, ty: 0, tsym: 0, is_mut: 0}
+}
+fn bind_local(env: LocalEnv, sym: u64, ty: u8, tsym: u64, is_mut: u8, line: u32) -> r: LocalEnv ! CheckErr
+  pre ty <= 10 and is_mut <= 1
+  post r is ok(ne) => (ne.count == env.count + 1)
+{
+  let hit: LocalHit = lookup_local(env, sym);
+  if hit.found { return err(duplicate_decl(line)); }
+  if env.count >= 16 { return err(scope_full(line)); }
+  let slot: u32 = env.count;
+  let mut syms: [16]u64 = env.syms;
+  let mut tys: [16]u8 = env.tys;
+  let mut tsyms: [16]u64 = env.tsyms;
+  let mut muts: [16]u8 = env.muts;
+  syms[slot] = sym;
+  tys[slot] = ty;
+  tsyms[slot] = tsym;
+  muts[slot] = is_mut;
+  ok({count: slot + 1, syms: syms, tys: tys, tsyms: tsyms, muts: muts})
+}
+fn expect_type_match(got: TypeVal, exp_ty: u8, exp_tsym: u64, exp_err: u64, line: u32) -> r: TypeVal ! CheckErr
+  pre exp_ty <= 10
+  post r is ok(tv) => tv.ty == exp_ty and tv.tsym == exp_tsym
+{
+  if got.err_sym != exp_err { return err(type_mismatch(line, exp_ty, got.ty)); }
+  if got.is_lit and exp_tsym == 0 and 1 <= exp_ty <= 4 {
+    if exp_ty == 1 and got.lit_val > 255 { return err(type_mismatch(line, 1, 2)); }
+    if exp_ty == 3 and got.lit_val > 2147483647 {
+      return err(type_mismatch(line, 3, 2));
+    }
+    return ok({got with ty: exp_ty, tsym: 0, is_lit: false});
+  }
+  if got.ty != exp_ty or got.tsym != exp_tsym {
+    return err(type_mismatch(line, exp_ty, got.ty));
+  }
+  ok(got)
+}
+fn validate_type_ref(decls: DeclBuf, dmap: DeclMap, ty: u8, tsym: u64, allow_cap: bool, line: u32) -> r: u8 ! CheckErr
+  post r is ok(k) => k <= 9
+{
+  if 1 <= ty <= 5 { return ok(ty); }
+  if ty == 6 {
+    if 1 <= tsym <= 5 { return ok(6); }
+    let hit: DeclHit = lookup_decl(dmap, tsym);
+    if not hit.found or hit.idx >= decls.used { return err(unknown_type(line)); }
+    let d: DeclSummary = decls.data[hit.idx];
+    if d.kind != 3 and d.kind != 4 { return err(unknown_type(line)); }
+    return ok(6);
+  }
+  if ty == 7 {
+    let hit: DeclHit = lookup_decl(dmap, tsym);
+    if not hit.found or hit.idx >= decls.used { return err(unknown_type(line)); }
+    let d: DeclSummary = decls.data[hit.idx];
+    if d.kind != 3 and d.kind != 4 { return err(unknown_type(line)); }
+    return ok(7);
+  }
+  if allow_cap and (ty == 8 or ty == 9) {
+    let hit: DeclHit = lookup_decl(dmap, tsym);
+    if not hit.found or hit.idx >= decls.used { return err(unknown_type(line)); }
+    let d: DeclSummary = decls.data[hit.idx];
+    if d.kind != 6 and d.kind != 7 { return err(unknown_type(line)); }
+    return ok(ty);
+  }
+  err(unknown_type(line))
+}
+fn build_decl_map(decls: DeclBuf) -> r: DeclMap ! CheckErr
+  post true
+{
+  let mut m: DeclMap = declmap_empty();
+  let mut i: u32 = 0;
+  while i < decls.used
+    inv i <= decls.used
+    measure decls.used - i
+  {
+    let d: DeclSummary = decls.data[i];
+    if d.kind >= 3 {
+      let prev: DeclHit = lookup_decl(m, d.name_sym);
+      if prev.found { return err(duplicate_decl(d.line)); }
+      m = try declmap_put(m, d.name_sym, i) else { map_full => scope_full(d.line), };
+    }
+    i = i + 1;
+  }
+  ok(m)
+}
+fn check_lhs_root_mutable(arena: AstArena, decls: DeclBuf, dmap: DeclMap, env: LocalEnv, lhs_id: u32, line: u32) -> r: u8 ! CheckErr
+  pre lhs_id < arena.used
+  post r is ok(v) => v <= 2
+{
+  let mut cur: u32 = lhs_id;
+  let mut steps: u32 = 0;
+  let mut saw_ro_bundle_field: bool = false;
+  while steps < 16 and cur < arena.used and (arena.nodes[cur].tag == 7 or arena.nodes[cur].tag == 8)
+    inv steps <= 16 and cur <= 512
+    measure 16 - steps
+  {
+    let nd: AstNode = arena.nodes[cur];
+    if nd.tag == 7 and nd.left < arena.used and arena.nodes[nd.left].tag == 3 {
+      let root_var: AstNode = arena.nodes[nd.left];
+      let lhit: LocalHit = lookup_local(env, root_var.name_sym);
+      if lhit.found and (lhit.ty == 8 or lhit.ty == 9) {
+        if lhit.ty == 9 { return err(readonly_mutation(line)); }
+        let dhit: DeclHit = lookup_decl(dmap, lhit.tsym);
+        if dhit.found and dhit.idx < decls.used and decls.data[dhit.idx].kind == 7 {
+          let bd: DeclSummary = decls.data[dhit.idx];
+          if bd.p0_sym == nd.name_sym and bd.p0_ty == 9 { saw_ro_bundle_field = true; }
+          if bd.p1_sym == nd.name_sym and bd.p1_ty == 9 { saw_ro_bundle_field = true; }
+          if bd.p2_sym == nd.name_sym and bd.p2_ty == 9 { saw_ro_bundle_field = true; }
+        }
+      }
+    }
+    cur = nd.left;
+    steps = steps + 1;
+  }
+  if saw_ro_bundle_field { return err(readonly_mutation(line)); }
+  if cur >= arena.used or arena.nodes[cur].tag != 3 {
+    return err(immutable_assign(line));
+  }
+  let base_nd: AstNode = arena.nodes[cur];
+  let hit: LocalHit = lookup_local(env, base_nd.name_sym);
+  if not hit.found { return err(unknown_name(line)); }
+  if hit.ty == 9 { return err(readonly_mutation(line)); }
+  if hit.ty == 8 { return ok(2); }
+  if hit.is_mut == 0 { return err(immutable_assign(line)); }
+  ok(1)
+}
+fn check_expr_rec(arena: AstArena, decls: DeclBuf, dmap: DeclMap, fn_decl: DeclSummary, env: LocalEnv, node_id: u32, depth: u32) -> r: TypeVal ! CheckErr
+  pre node_id < arena.used and depth <= 56
+  measure 56 - depth
+  post r is ok(tv) => tv.ty <= 10
+{
+  let nd: AstNode = arena.nodes[node_id];
+  if depth >= 56 { return err(nest_limit(nd.line)); }
+  if nd.tag == 1 {
+    return ok({ty: 2, tsym: 0, err_sym: 0, is_lit: true, lit_val: nd.num, called_self: false, called_host: false});
+  }
+  if nd.tag == 2 {
+    return ok({ty: 5, tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: false, called_host: false});
+  }
+  if nd.tag == 3 {
+    let hit: LocalHit = lookup_local(env, nd.name_sym);
+    if not hit.found { return err(unknown_name(nd.line)); }
+    return ok({ty: hit.ty, tsym: hit.tsym, err_sym: 0, is_lit: false, lit_val: 0, called_self: false, called_host: false});
+  }
+  if nd.tag == 4 {
+    if nd.left >= arena.used { return err(syntax_err(nd.line, 1)); }
+    let sub: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    if nd.op == 1 {
+      let checked: TypeVal = try expect_type_match(sub, 5, 0, 0, nd.line);
+      return ok({checked with ty: 5, is_lit: false});
+    }
+    if nd.op == 2 {
+      let checked: TypeVal = try expect_type_match(sub, 3, 0, 0, nd.line);
+      return ok({checked with ty: 3, is_lit: false});
+    }
+    if nd.op == 3 {
+      if sub.err_sym == 0 or fn_decl.err_tsym == 0 {
+        return err(type_mismatch(nd.line, fn_decl.ret_ty, sub.ty));
+      }
+      return ok({sub with err_sym: 0, is_lit: false, called_host: true});
+    }
+    if nd.op == 4 {
+      if sub.ty == 9 { return err(readonly_mutation(nd.line)); }
+      if sub.ty != 8 or sub.err_sym != 0 {
+        return err(type_mismatch(nd.line, 8, sub.ty));
+      }
+      return ok({sub with ty: 8, is_lit: false, called_host: true});
+    }
+    if nd.op == 5 {
+      if sub.ty != 8 and sub.ty != 9 or sub.err_sym != 0 {
+        return err(type_mismatch(nd.line, 9, sub.ty));
+      }
+      return ok({sub with ty: 9, is_lit: false, called_host: true});
+    }
+    return err(syntax_err(nd.line, 1));
+  }
+  if nd.tag == 5 {
+    if nd.left >= arena.used or nd.right >= arena.used {
+      return err(syntax_err(nd.line, 1));
+    }
+    let lhs0: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    let rhs0: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.right, depth + 1);
+    if lhs0.err_sym != 0 or rhs0.err_sym != 0 {
+      return err(type_mismatch(nd.line, lhs0.ty, rhs0.ty));
+    }
+    if nd.op == 11 or nd.op == 22 or nd.op == 33 {
+      let ml: TypeVal = try expect_type_match(lhs0, 5, 0, 0, nd.line);
+      let mr: TypeVal = try expect_type_match(rhs0, 5, 0, 0, nd.line);
+      return ok({ty: 5, tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: ml.called_self or mr.called_self, called_host: ml.called_host or mr.called_host});
+    }
+    let target_ty: u8 = if lhs0.is_lit and not rhs0.is_lit { rhs0.ty } else { lhs0.ty };
+    if nd.op == 51 or nd.op == 52 {
+      if target_ty == 5 {
+        let ml2: TypeVal = try expect_type_match(lhs0, 5, 0, 0, nd.line);
+        let mr2: TypeVal = try expect_type_match(rhs0, 5, 0, 0, nd.line);
+        return ok({ty: 5, tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: ml2.called_self or mr2.called_self, called_host: ml2.called_host or mr2.called_host});
+      }
+      if target_ty < 1 or target_ty > 4 {
+        return err(type_mismatch(nd.line, 2, target_ty));
+      }
+      let ml3: TypeVal = try expect_type_match(lhs0, target_ty, 0, 0, nd.line);
+      let mr3: TypeVal = try expect_type_match(rhs0, target_ty, 0, 0, nd.line);
+      return ok({ty: 5, tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: ml3.called_self or mr3.called_self, called_host: ml3.called_host or mr3.called_host});
+    }
+    if target_ty < 1 or target_ty > 4 {
+      return err(type_mismatch(nd.line, 2, target_ty));
+    }
+    let ml4: TypeVal = try expect_type_match(lhs0, target_ty, 0, 0, nd.line);
+    let mr4: TypeVal = try expect_type_match(rhs0, target_ty, 0, 0, nd.line);
+    let out_ty: u8 = if 53 <= nd.op <= 56 { 5 } else { target_ty };
+    let host_u64: bool = ml4.called_host or mr4.called_host or target_ty == 4;
+    return ok({ty: out_ty, tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: ml4.called_self or mr4.called_self, called_host: host_u64});
+  }
+  if nd.tag == 6 {
+    let hit: DeclHit = lookup_decl(dmap, nd.name_sym);
+    if not hit.found or hit.idx >= decls.used { return err(unknown_name(nd.line)); }
+    let callee: DeclSummary = decls.data[hit.idx];
+    if callee.kind != 8 and callee.kind != 9 { return err(unknown_name(nd.line)); }
+    if nd.num != u32(callee.param_count) {
+      let got_cnt: u8 = u8(nd.num % 128);
+      return err(type_mismatch(nd.line, callee.param_count, got_cnt));
+    }
+    let mut cs: bool = nd.name_sym == fn_decl.name_sym;
+    let mut ch: bool = callee.plane_ann == 2 or callee.loan_mode > 0 or callee.err_tsym != 0 or callee.ret_ty == 4;
+    if callee.param_count >= 1 {
+      if nd.left >= arena.used { return err(syntax_err(nd.line, 1)); }
+      let a0: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+      if callee.p0_ty == 8 and a0.ty == 9 and callee.p0_tsym == a0.tsym {
+        return err(readonly_mutation(nd.line));
+      }
+      let p0_safe: u8 = if callee.p0_ty <= 10 { callee.p0_ty } else { 0 };
+      let ma0: TypeVal = try expect_type_match(a0, p0_safe, callee.p0_tsym, 0, nd.line);
+      cs = cs or ma0.called_self;
+      ch = ch or ma0.called_host;
+    }
+    if callee.param_count >= 2 {
+      if nd.right >= arena.used { return err(syntax_err(nd.line, 1)); }
+      let a1: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.right, depth + 1);
+      let p1_safe: u8 = if callee.p1_ty <= 10 { callee.p1_ty } else { 0 };
+      let ma1: TypeVal = try expect_type_match(a1, p1_safe, callee.p1_tsym, 0, nd.line);
+      cs = cs or ma1.called_self;
+      ch = ch or ma1.called_host;
+    }
+    if callee.param_count >= 3 {
+      if nd.extra >= arena.used { return err(syntax_err(nd.line, 1)); }
+      let a2: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.extra, depth + 1);
+      let p2_safe: u8 = if callee.p2_ty <= 10 { callee.p2_ty } else { 0 };
+      let ma2: TypeVal = try expect_type_match(a2, p2_safe, callee.p2_tsym, 0, nd.line);
+      cs = cs or ma2.called_self;
+      ch = ch or ma2.called_host;
+    }
+    let r_safe: u8 = if callee.ret_ty <= 10 { callee.ret_ty } else { 0 };
+    return ok({ty: r_safe, tsym: callee.ret_tsym, err_sym: callee.err_tsym, is_lit: false, lit_val: 0, called_self: cs, called_host: ch});
+  }
+  if nd.tag == 7 {
+    if nd.left >= arena.used { return err(syntax_err(nd.line, 1)); }
+    let base: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    if base.err_sym != 0 { return err(type_mismatch(nd.line, 7, base.ty)); }
+    let hit: DeclHit = lookup_decl(dmap, base.tsym);
+    if not hit.found or hit.idx >= decls.used { return err(unknown_type(nd.line)); }
+    let td: DeclSummary = decls.data[hit.idx];
+    if base.ty == 7 and td.kind == 4 {
+      if td.param_count >= 1 and td.p0_sym == nd.name_sym and td.p0_ty <= 10 {
+        return ok({base with ty: td.p0_ty, tsym: td.p0_tsym, is_lit: false});
+      }
+      if td.param_count >= 2 and td.p1_sym == nd.name_sym and td.p1_ty <= 10 {
+        return ok({base with ty: td.p1_ty, tsym: td.p1_tsym, is_lit: false});
+      }
+      if td.param_count >= 3 and td.p2_sym == nd.name_sym and td.p2_ty <= 10 {
+        return ok({base with ty: td.p2_ty, tsym: td.p2_tsym, is_lit: false});
+      }
+      return err(unknown_name(nd.line));
+    }
+    if (base.ty == 8 or base.ty == 9) and td.kind == 6 {
+      if td.p0_sym != nd.name_sym { return err(unknown_name(nd.line)); }
+      return ok({base with ty: 6, tsym: td.ret_tsym, is_lit: false, called_host: true});
+    }
+    if (base.ty == 8 or base.ty == 9) and td.kind == 7 {
+      if td.param_count >= 1 and td.p0_sym == nd.name_sym {
+        let m0: u8 = if base.ty == 9 or td.p0_ty == 9 { 9 } else { 8 };
+        return ok({base with ty: m0, tsym: td.p0_tsym, is_lit: false, called_host: true});
+      }
+      if td.param_count >= 2 and td.p1_sym == nd.name_sym {
+        let m1: u8 = if base.ty == 9 or td.p1_ty == 9 { 9 } else { 8 };
+        return ok({base with ty: m1, tsym: td.p1_tsym, is_lit: false, called_host: true});
+      }
+      if td.param_count >= 3 and td.p2_sym == nd.name_sym {
+        let m2: u8 = if base.ty == 9 or td.p2_ty == 9 { 9 } else { 8 };
+        return ok({base with ty: m2, tsym: td.p2_tsym, is_lit: false, called_host: true});
+      }
+      return err(unknown_name(nd.line));
+    }
+    return err(type_mismatch(nd.line, 7, base.ty));
+  }
+  if nd.tag == 8 {
+    if nd.left >= arena.used or nd.right >= arena.used {
+      return err(syntax_err(nd.line, 1));
+    }
+    let base: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    let idx_v: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.right, depth + 1);
+    if base.ty != 6 or base.err_sym != 0 {
+      return err(type_mismatch(nd.line, 6, base.ty));
+    }
+    let im: TypeVal = try expect_type_match(idx_v, 2, 0, 0, nd.line);
+    let cs: bool = base.called_self or im.called_self;
+    let ch: bool = base.called_host or im.called_host;
+    if 1 <= base.tsym <= 5 {
+      return ok({ty: u8(base.tsym), tsym: 0, err_sym: 0, is_lit: false, lit_val: 0, called_self: cs, called_host: ch});
+    }
+    return ok({ty: 7, tsym: base.tsym, err_sym: 0, is_lit: false, lit_val: 0, called_self: cs, called_host: ch});
+  }
+  if nd.tag == 9 {
+    if fn_decl.err_tsym == 0 or nd.left >= arena.used or fn_decl.ret_ty > 10 {
+      return err(type_mismatch(nd.line, fn_decl.ret_ty, 9));
+    }
+    let inner: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    let matched: TypeVal = try expect_type_match(inner, fn_decl.ret_ty, fn_decl.ret_tsym, 0, nd.line);
+    return ok({matched with err_sym: fn_decl.err_tsym, is_lit: false, called_host: true});
+  }
+  if nd.tag == 10 {
+    if fn_decl.err_tsym == 0 or fn_decl.ret_ty > 10 {
+      return err(type_mismatch(nd.line, fn_decl.ret_ty, 10));
+    }
+    let mut cs: bool = false;
+    if nd.left < arena.used {
+      let pay: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+      cs = pay.called_self;
+    }
+    return ok({ty: fn_decl.ret_ty, tsym: fn_decl.ret_tsym, err_sym: fn_decl.err_tsym, is_lit: false, lit_val: 0, called_self: cs, called_host: true});
+  }
+  if nd.tag == 11 {
+    let mut cur_f: u32 = nd.left;
+    let mut steps: u32 = 0;
+    let mut cs: bool = false;
+    let mut ch: bool = false;
+    while steps < 16 and cur_f < arena.used
+      inv steps <= 16
+      measure 16 - steps
+    {
+      let f_nd: AstNode = arena.nodes[cur_f];
+      if f_nd.left < arena.used {
+        let fv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, f_nd.left, depth + 1);
+        cs = cs or fv.called_self;
+        ch = ch or fv.called_host;
+      }
+      cur_f = f_nd.right;
+      steps = steps + 1;
+    }
+    return ok({ty: 7, tsym: fn_decl.ret_tsym, err_sym: 0, is_lit: false, lit_val: 0, called_self: cs, called_host: ch});
+  }
+  if nd.tag == 19 {
+    if nd.left >= arena.used { return err(syntax_err(nd.line, 1)); }
+    let inner: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, nd.left, depth + 1);
+    if inner.err_sym != 0 { return err(type_mismatch(nd.line, nd.op, inner.ty)); }
+    if 1 <= nd.op <= 4 {
+      let host_c: bool = inner.called_host or nd.op == 4;
+      return ok({inner with ty: nd.op, tsym: 0, is_lit: false, called_host: host_c});
+    }
+    if nd.op == 7 {
+      let hit: DeclHit = lookup_decl(dmap, nd.ty_sym);
+      if not hit.found or hit.idx >= decls.used { return err(unknown_type(nd.line)); }
+      let td: DeclSummary = decls.data[hit.idx];
+      if td.kind != 3 or td.ret_ty > 10 { return err(unknown_type(nd.line)); }
+      let cm: TypeVal = try expect_type_match(inner, td.ret_ty, td.ret_tsym, 0, nd.line);
+      return ok({cm with ty: 7, tsym: nd.ty_sym, is_lit: false});
+    }
+  }
+  err(syntax_err(nd.line, 1))
+}
+fn check_stmt_rec(arena: AstArena, decls: DeclBuf, dmap: DeclMap, fn_decl: DeclSummary, env: LocalEnv, stmt_id: u32, depth: u32) -> r: StmtVal ! CheckErr
+  pre stmt_id < arena.used and depth <= 48
+  measure 48 - depth
+  post true
+{
+  let st: AstNode = arena.nodes[stmt_id];
+  if depth >= 48 { return err(nest_limit(st.line)); }
+  if st.tag == 12 {
+    if st.op > 10 or st.flags > 1 or st.left >= arena.used {
+      return err(syntax_err(st.line, 1));
+    }
+    if try validate_type_ref(decls, dmap, st.op, st.ty_sym, false, st.line) > 9 {
+      return err(unknown_type(st.line));
+    }
+    let init_v: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    if st.op == 7 and init_v.ty == 7 and arena.nodes[st.left].tag == 11 {
+      let next_env0: LocalEnv = try bind_local(env, st.name_sym, st.op, st.ty_sym, st.flags, st.line);
+      return ok({env: next_env0, has_ret: false, called_self: init_v.called_self, called_host: init_v.called_host});
+    }
+    let mv: TypeVal = try expect_type_match(init_v, st.op, st.ty_sym, 0, st.line);
+    let next_env: LocalEnv = try bind_local(env, st.name_sym, st.op, st.ty_sym, st.flags, st.line);
+    let ch: bool = mv.called_host or st.op == 4;
+    return ok({env: next_env, has_ret: false, called_self: mv.called_self, called_host: ch});
+  }
+  if st.tag == 13 {
+    if st.left >= arena.used or st.right >= arena.used {
+      return err(syntax_err(st.line, 1));
+    }
+    let root_k: u8 = try check_lhs_root_mutable(arena, decls, dmap, env, st.left, st.line);
+    let lhs_v: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    let rhs_v: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.right, 0);
+    let ma: TypeVal = try expect_type_match(rhs_v, lhs_v.ty, lhs_v.tsym, 0, st.line);
+    let ch: bool = lhs_v.called_host or ma.called_host or root_k == 2;
+    return ok({env: env, has_ret: false, called_self: lhs_v.called_self or ma.called_self, called_host: ch});
+  }
+  if st.tag == 16 {
+    if st.left >= arena.used or fn_decl.ret_ty > 10 {
+      return err(syntax_err(st.line, 1));
+    }
+    let rv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    let mr: TypeVal = try expect_type_match(rv, fn_decl.ret_ty, fn_decl.ret_tsym, fn_decl.err_tsym, st.line);
+    return ok({env: env, has_ret: true, called_self: mr.called_self, called_host: mr.called_host});
+  }
+  if st.tag == 22 {
+    if st.left >= arena.used { return err(syntax_err(st.line, 1)); }
+    let av: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    let ma2: TypeVal = try expect_type_match(av, 5, 0, 0, st.line);
+    return ok({env: env, has_ret: false, called_self: ma2.called_self, called_host: ma2.called_host});
+  }
+  if st.tag == 14 {
+    if st.left >= arena.used or st.right >= arena.used {
+      return err(syntax_err(st.line, 1));
+    }
+    let cv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    let mc: TypeVal = try expect_type_match(cv, 5, 0, 0, st.line);
+    let tb: BlockVal = try check_block_rec(arena, decls, dmap, fn_decl, env, st.right, depth + 1);
+    if st.extra < arena.used {
+      let eb: BlockVal = try check_block_rec(arena, decls, dmap, fn_decl, env, st.extra, depth + 1);
+      let both_ret: bool = tb.has_ret and eb.has_ret;
+      return ok({env: env, has_ret: both_ret, called_self: mc.called_self or tb.called_self or eb.called_self, called_host: mc.called_host or tb.called_host or eb.called_host});
+    }
+    return ok({env: env, has_ret: false, called_self: mc.called_self or tb.called_self, called_host: mc.called_host or tb.called_host});
+  }
+  if st.tag == 15 {
+    if st.left >= arena.used or st.right >= arena.used {
+      return err(syntax_err(st.line, 1));
+    }
+    let cv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, env, st.left, 0);
+    let mc2: TypeVal = try expect_type_match(cv, 5, 0, 0, st.line);
+    let wb: BlockVal = try check_block_rec(arena, decls, dmap, fn_decl, env, st.right, depth + 1);
+    return ok({env: env, has_ret: false, called_self: mc2.called_self or wb.called_self, called_host: mc2.called_host or wb.called_host});
+  }
+  err(syntax_err(st.line, 1))
+}
+fn check_block_rec(arena: AstArena, decls: DeclBuf, dmap: DeclMap, fn_decl: DeclSummary, env_in: LocalEnv, blk_id: u32, depth: u32) -> r: BlockVal ! CheckErr
+  pre blk_id < arena.used and depth <= 48
+  measure 48 - depth
+  post r is ok(bv) => bv.ty <= 10
+{
+  let blk: AstNode = arena.nodes[blk_id];
+  if depth >= 48 { return err(nest_limit(blk.line)); }
+  if blk.tag != 17 { return err(syntax_err(blk.line, 1)); }
+  let mut cur_env: LocalEnv = env_in;
+  let mut cur_cons: u32 = blk.left;
+  let mut steps: u32 = 0;
+  let mut saw_ret: bool = false;
+  let mut cs: bool = false;
+  let mut ch: bool = false;
+  while steps < 64 and cur_cons < arena.used
+    inv steps <= 64
+    measure 64 - steps
+  {
+    let cons_nd: AstNode = arena.nodes[cur_cons];
+    if cons_nd.tag != 20 or cons_nd.left >= arena.used {
+      return err(syntax_err(blk.line, 1));
+    }
+    let sv: StmtVal = try check_stmt_rec(arena, decls, dmap, fn_decl, cur_env, cons_nd.left, depth + 1);
+    cur_env = sv.env;
+    saw_ret = saw_ret or sv.has_ret;
+    cs = cs or sv.called_self;
+    ch = ch or sv.called_host;
+    cur_cons = cons_nd.right;
+    steps = steps + 1;
+  }
+  if blk.right < arena.used {
+    let tail_nd: AstNode = arena.nodes[blk.right];
+    if tail_nd.tag == 14 {
+      if tail_nd.left >= arena.used or tail_nd.right >= arena.used or tail_nd.extra >= arena.used {
+        return err(syntax_err(tail_nd.line, 1));
+      }
+      let cv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, cur_env, tail_nd.left, 0);
+      let mc: TypeVal = try expect_type_match(cv, 5, 0, 0, tail_nd.line);
+      let tb: BlockVal = try check_block_rec(arena, decls, dmap, fn_decl, cur_env, tail_nd.right, depth + 1);
+      let eb: BlockVal = try check_block_rec(arena, decls, dmap, fn_decl, cur_env, tail_nd.extra, depth + 1);
+      if not tb.has_ret and not eb.has_ret and (tb.ty != eb.ty or tb.tsym != eb.tsym or tb.err_sym != eb.err_sym) {
+        return err(type_mismatch(tail_nd.line, tb.ty, eb.ty));
+      }
+      let out_ty: u8 = if tb.has_ret { eb.ty } else { tb.ty };
+      let out_tsym: u64 = if tb.has_ret { eb.tsym } else { tb.tsym };
+      let out_err: u64 = if tb.has_ret { eb.err_sym } else { tb.err_sym };
+      return ok({ty: out_ty, tsym: out_tsym, err_sym: out_err, has_ret: saw_ret or tb.has_ret and eb.has_ret, called_self: cs or mc.called_self or tb.called_self or eb.called_self, called_host: ch or mc.called_host or tb.called_host or eb.called_host});
+    }
+    let tv: TypeVal = try check_expr_rec(arena, decls, dmap, fn_decl, cur_env, blk.right, 0);
+    return ok({ty: tv.ty, tsym: tv.tsym, err_sym: tv.err_sym, has_ret: saw_ret, called_self: cs or tv.called_self, called_host: ch or tv.called_host});
+  }
+  ok({ty: 10, tsym: 0, err_sym: 0, has_ret: saw_ret, called_self: cs, called_host: ch})
+}
+fn check_one_fn_decl(arena: AstArena, decls: DeclBuf, dmap: DeclMap, d: DeclSummary) -> r: u8 ! CheckErr
+  post r is ok(plane) => 1 <= plane <= 3
+{
+  if d.ret_ty == 0 or d.ret_ty > 9 { return err(unknown_type(d.line)); }
+  if try validate_type_ref(decls, dmap, d.ret_ty, d.ret_tsym, false, d.line) > 9 {
+    return err(unknown_type(d.line));
+  }
+  if d.err_tsym != 0 {
+    let ehit: DeclHit = lookup_decl(dmap, d.err_tsym);
+    if not ehit.found or ehit.idx >= decls.used or decls.data[ehit.idx].kind != 5 {
+      return err(unknown_type(d.line));
+    }
+  }
+  let mut env: LocalEnv = empty_local_env();
+  let mut param_has_u64: bool = false;
+  if d.param_count >= 1 {
+    if d.p0_ty > 9 or try validate_type_ref(decls, dmap, d.p0_ty, d.p0_tsym, true, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.p0_ty == 4 { param_has_u64 = true; }
+    env = try bind_local(env, d.p0_sym, d.p0_ty, d.p0_tsym, 0, d.line);
+  }
+  if d.param_count >= 2 {
+    if d.p1_ty > 9 or try validate_type_ref(decls, dmap, d.p1_ty, d.p1_tsym, false, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.p1_ty == 4 { param_has_u64 = true; }
+    env = try bind_local(env, d.p1_sym, d.p1_ty, d.p1_tsym, 0, d.line);
+  }
+  if d.param_count >= 3 {
+    if d.p2_ty > 9 or try validate_type_ref(decls, dmap, d.p2_ty, d.p2_tsym, false, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.p2_ty == 4 { param_has_u64 = true; }
+    env = try bind_local(env, d.p2_sym, d.p2_ty, d.p2_tsym, 0, d.line);
+  }
+  if d.body_ast >= arena.used { return err(syntax_err(d.line, 1)); }
+  let bv: BlockVal = try check_block_rec(arena, decls, dmap, d, env, d.body_ast, 0);
+  if not bv.has_ret or bv.ty != 10 {
+    let tail_tv: TypeVal = {ty: bv.ty, tsym: bv.tsym, err_sym: bv.err_sym, is_lit: false, lit_val: 0, called_self: bv.called_self, called_host: bv.called_host};
+    if (try expect_type_match(tail_tv, d.ret_ty, d.ret_tsym, d.err_tsym, d.line)).ty > 10 {
+      return err(type_mismatch(d.line, d.ret_ty, bv.ty));
+    }
+  }
+  if bv.called_self {
+    let has_measure: bool = d.ann_flags / 4 % 2 == 1;
+    if not has_measure { return err(missing_measure(d.line)); }
+  }
+  let needs_host: bool = d.loan_mode > 0 or d.err_tsym != 0 or d.ret_ty == 4 or param_has_u64 or bv.called_self or bv.called_host;
+  if d.plane_ann == 1 or d.plane_ann == 3 or d.kind == 9 {
+    if needs_host { return err(plane_violation(d.line)); }
+  }
+  if d.plane_ann == 3 or d.kind == 9 { return ok(3); }
+  if d.plane_ann == 2 or needs_host { return ok(2); }
+  ok(1)
+}
+@guaranteed
+fn sym_iface_unchanged(cur_decls: DeclBuf, cur_map: DeclMap, prev_decls: DeclBuf, prev_map: DeclMap, sym: u64) -> r: bool
+  post sym == 0 => r
+{
+  if sym <= 10 { return true; }
+  let chit: DeclHit = lookup_decl(cur_map, sym);
+  let phit: DeclHit = lookup_decl(prev_map, sym);
+  if not chit.found or not phit.found { return false; }
+  if chit.idx >= cur_decls.used or phit.idx >= prev_decls.used { return false; }
+  let cd: DeclSummary = cur_decls.data[chit.idx];
+  let pd: DeclSummary = prev_decls.data[phit.idx];
+  cd.kind == pd.kind and cd.iface_hash == pd.iface_hash
+}
+@guaranteed
+fn ast_deps_unchanged_rec(arena: AstArena, cur_decls: DeclBuf, cur_map: DeclMap, prev_decls: DeclBuf, prev_map: DeclMap, node_id: u32, depth: u32) -> r: bool
+  pre depth <= 56
+  measure 56 - depth
+  post node_id >= arena.used => r
+{
+  if node_id >= arena.used { return true; }
+  if depth >= 56 { return false; }
+  let nd: AstNode = arena.nodes[node_id];
+  if nd.tag == 6 and not sym_iface_unchanged(cur_decls, cur_map, prev_decls, prev_map, nd.name_sym) {
+    return false;
+  }
+  if (nd.tag == 12 or nd.tag == 19) and nd.ty_sym > 10 and not sym_iface_unchanged(cur_decls, cur_map, prev_decls, prev_map, nd.ty_sym) {
+    return false;
+  }
+  let ok_l: bool = ast_deps_unchanged_rec(arena, cur_decls, cur_map, prev_decls, prev_map, nd.left, depth + 1);
+  if not ok_l { return false; }
+  let ok_r: bool = ast_deps_unchanged_rec(arena, cur_decls, cur_map, prev_decls, prev_map, nd.right, depth + 1);
+  if not ok_r { return false; }
+  ast_deps_unchanged_rec(arena, cur_decls, cur_map, prev_decls, prev_map, nd.extra, depth + 1)
+}
+fn check_non_fn_decl(decls: DeclBuf, dmap: DeclMap, d: DeclSummary) -> r: u8 ! CheckErr
+  post r is ok(v) => v <= 9
+{
+  if d.kind == 3 {
+    return validate_type_ref(decls, dmap, d.ret_ty, d.ret_tsym, false, d.line);
+  }
+  if d.kind == 4 {
+    if d.param_count >= 1 and try validate_type_ref(decls, dmap, d.p0_ty, d.p0_tsym, false, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.param_count >= 2 and try validate_type_ref(decls, dmap, d.p1_ty, d.p1_tsym, false, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.param_count >= 3 and try validate_type_ref(decls, dmap, d.p2_ty, d.p2_tsym, false, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    return ok(4);
+  }
+  if d.kind == 6 {
+    return validate_type_ref(decls, dmap, 7, d.ret_tsym, false, d.line);
+  }
+  if d.kind == 7 {
+    if d.param_count >= 1 and try validate_type_ref(decls, dmap, d.p0_ty, d.p0_tsym, true, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.param_count >= 2 and try validate_type_ref(decls, dmap, d.p1_ty, d.p1_tsym, true, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    if d.param_count >= 3 and try validate_type_ref(decls, dmap, d.p2_ty, d.p2_tsym, true, d.line) > 9 {
+      return err(unknown_type(d.line));
+    }
+    return ok(7);
+  }
+  ok(0)
+}
+fn check_daj_module(src: SrcBuf) -> r: FrontCheckOut ! CheckErr
+  post r is ok(out) => out.fn_count <= out.total_decls and out.total_decls <= 32
+{
+  let pm: ParsedMod = try parse_daj_module(src);
+  let dmap: DeclMap = try build_decl_map(pm.decls);
+  let mut fn_cnt: u32 = 0;
+  let mut host_cnt: u32 = 0;
+  let mut shared_cnt: u32 = 0;
+  let mut i: u32 = 0;
+  while i < pm.decls.used
+    inv i <= pm.decls.used
+    inv fn_cnt <= i and host_cnt + shared_cnt <= fn_cnt
+    measure pm.decls.used - i
+  {
+    let d: DeclSummary = pm.decls.data[i];
+    if d.kind == 8 or d.kind == 9 {
+      let plane: u8 = try check_one_fn_decl(pm.arena, pm.decls, dmap, d);
+      fn_cnt = fn_cnt + 1;
+      if plane == 2 { host_cnt = host_cnt + 1; }
+      if plane == 1 { shared_cnt = shared_cnt + 1; }
+    } else {
+      if try check_non_fn_decl(pm.decls, dmap, d) > 9 {
+        return err(unknown_type(d.line));
+      }
+    }
+    i = i + 1;
+  }
+  ok({decls: pm.decls, total_decls: pm.decls.used, fn_count: fn_cnt, host_fns: host_cnt, shared_fns: shared_cnt, tok_count: pm.tok_count})
+}
+fn check_daj_incremental(src: SrcBuf, prev_decls: DeclBuf, prev_verified: bool) -> r: IncrCheckOut ! CheckErr
+  post r is ok(out) => out.rechecked_count + out.reused_count == out.fn_count and (out.open_proof_count > 0 => not out.all_verified)
+{
+  let pm: ParsedMod = try parse_daj_module(src);
+  let cur_map: DeclMap = try build_decl_map(pm.decls);
+  let prev_map: DeclMap = try build_decl_map(prev_decls);
+  let mut fn_cnt: u32 = 0;
+  let mut rechecked: u32 = 0;
+  let mut reused: u32 = 0;
+  let mut open_proofs: u32 = 0;
+  let mut host_cnt: u32 = 0;
+  let mut shared_cnt: u32 = 0;
+  let mut i: u32 = 0;
+  while i < pm.decls.used
+    inv i <= pm.decls.used
+    inv fn_cnt <= i and rechecked + reused == fn_cnt and open_proofs <= fn_cnt and host_cnt + shared_cnt <= fn_cnt
+    measure pm.decls.used - i
+  {
+    let d: DeclSummary = pm.decls.data[i];
+    if d.kind == 8 or d.kind == 9 {
+      let mut can_reuse: bool = false;
+      let phit: DeclHit = lookup_decl(prev_map, d.name_sym);
+      if phit.found and phit.idx < prev_decls.used {
+        let pd: DeclSummary = prev_decls.data[phit.idx];
+        if pd.kind == d.kind and pd.iface_hash == d.iface_hash and pd.body_hash == d.body_hash {
+          let sig_deps_ok: bool = sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.loan_cap_sym) and sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.p0_tsym) and sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.p1_tsym) and sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.p2_tsym) and sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.ret_tsym) and sym_iface_unchanged(pm.decls, cur_map, prev_decls, prev_map, d.err_tsym);
+          if sig_deps_ok and ast_deps_unchanged_rec(pm.arena, pm.decls, cur_map, prev_decls, prev_map, d.body_ast, 0) {
+            can_reuse = true;
+          }
+        }
+      }
+      fn_cnt = fn_cnt + 1;
+      if can_reuse {
+        reused = reused + 1;
+        let was_host: bool = d.plane_ann == 2 or d.loan_mode > 0 or d.err_tsym != 0 or d.ret_ty == 4 or d.p0_ty == 4 or d.p1_ty == 4 or d.p2_ty == 4;
+        if d.plane_ann != 3 and d.kind != 9 {
+          if was_host {
+            host_cnt = host_cnt + 1;
+          } else {
+            shared_cnt = shared_cnt + 1;
+          }
+        }
+        if not prev_verified { open_proofs = open_proofs + 1; }
+      } else {
+        let plane: u8 = try check_one_fn_decl(pm.arena, pm.decls, cur_map, d);
+        rechecked = rechecked + 1;
+        open_proofs = open_proofs + 1;
+        if plane == 2 { host_cnt = host_cnt + 1; }
+        if plane == 1 { shared_cnt = shared_cnt + 1; }
+      }
+    } else {
+      if try check_non_fn_decl(pm.decls, cur_map, d) > 9 {
+        return err(unknown_type(d.line));
+      }
+    }
+    i = i + 1;
+  }
+  let verified_now: bool = prev_verified and open_proofs == 0;
+  ok({decls: pm.decls, total_decls: pm.decls.used, fn_count: fn_cnt, rechecked_count: rechecked, reused_count: reused, open_proof_count: open_proofs, host_fns: host_cnt, shared_fns: shared_cnt, all_verified: verified_now})
+}
