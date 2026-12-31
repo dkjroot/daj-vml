@@ -53,8 +53,8 @@ inline void write_new(const fs::path& path, const string& bytes, bool program = 
     }
 }
 
-// Executable trailer: Wasm bytes, scalar type codes, two little-endian
-// lengths and magic. The application needs only Wasmtime alongside it.
+// Executable trailer: Wasm bytes, scalar type codes with an optional NUL
+// and entry predicate Wasm, two little-endian lengths and magic.
 inline const string magic = "DAJAPP01";
 inline string pack(string launcher, const string& wasm, const string& abi) {
     Word sizes[] = {wasm.size(), abi.size()};

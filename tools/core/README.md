@@ -2416,7 +2416,7 @@ The self-hosted front-end is part of a verified
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 86 verified functions):**
+- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 88 verified functions):**
   [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
@@ -2503,6 +2503,7 @@ $daj = ".\outputs\native\daj.exe"
 & $daj bootstrap tools\core\selfhost_compiler\sh_vc_smt.daj --out outputs\native\next.wasm
 & $daj fmt tools\core\examples\is_even.daj
 & $daj check tools\core\examples\step.daj
+& $daj run tools\core\examples\advance.daj --entry advance 98
 & $daj compile tools\core\examples\step.daj --entry step --out outputs\native\step.wasm
 & $daj build tools\core\examples\is_even.daj --entry is_even --exe outputs\native\even.exe
 .\outputs\native\even.exe 42
@@ -2515,12 +2516,20 @@ daj=./outputs/native/daj
 "$daj" bootstrap tools/core/selfhost_compiler/sh_vc_smt.daj --out outputs/native/next.wasm
 "$daj" fmt tools/core/examples/is_even.daj
 "$daj" check tools/core/examples/step.daj
+"$daj" run tools/core/examples/advance.daj --entry advance 98
 "$daj" compile tools/core/examples/step.daj --entry step --out outputs/native/step.wasm
 "$daj" build tools/core/examples/is_even.daj --entry is_even --exe outputs/native/even
 ./outputs/native/even 42
 ~~~
 
-The answer should be `true`. Try 43. To run it elsewhere, copy the
+The `run` command prints `100`. [advance.daj](examples/advance.daj) calls
+[step.daj](examples/step.daj) twice if there's room for both steps.
+Try 99 and you get 99 back. Change the condition to `x <= 99` and the
+proof fails at the second call. The message includes the filename, line
+and `CALL_PRE` because the second call would get 100 and needs less.
+
+The last command runs the even-number example. The answer should be
+`true`. Try 43. To run it elsewhere, copy the
 executable and the Wasmtime shared library beside it (`_wasmtime.dll` on
 Windows or the Wasmtime `.so` and any matching symlink on Linux). The
 launcher contains the compiled Wasm and argument types. It doesn't need
@@ -2531,8 +2540,8 @@ To repeat the Linux isolation check, install Bubblewrap and run
 repository root. This needs unprivileged user namespaces. The script
 gives DAJ a minimal filesystem without Python or network access, rebuilds
 the compiler, compares it with the seed and uses the new compiler to
-build the example. It runs the program twice in a separate filesystem
-without the compiler, source files or Z3.
+build all three examples. It checks both accepted and rejected inputs
+in a separate filesystem without the compiler, source files or Z3.
 
 - `fmt` writes formatted source to standard output. `bootstrap` checks that
   the newly compiled compiler reproduces itself. It doesn't prove the
@@ -2544,14 +2553,18 @@ without the compiler, source files or Z3.
   The reference driver also checks enlarged compilers with Z3 and has a
   separate linker for projects that won't fit in Wasm32 memory.
 - `smt` prints the [Stage 2 proof queries](#stage-2-proofs-and-wasm-packages).
-  `check` asks Z3 to answer them. `build --exe` requires every answer to
-  be `unsat`. These commands currently cover straight-line integer and
-  boolean code. Unsupported proofs stop the build.
+  `check` asks Z3 to answer them. `run` and `build --exe` require every
+  answer to be `unsat`. Unsupported proofs stop the build. Use `run` to
+  try a function without writing a file.
 - The launcher accepts decimal `u8`, `u32`, `i32`, `u64` and `true` or
-  `false`. An entry must accept all values of its argument types.
-  [step.daj](examples/step.daj) has a precondition so you can check it
-  but can't use it as a command-line entry. Use the reference tools for
-  general proofs, file capabilities, packages and GPU programs.
+  `false`. For an entry with preconditions, DAJ generates a boolean
+  function to check the inputs and verifies that it can run safely for
+  every value of those types. Its Wasm ships inside the executable.
+  For example, `step` accepts 99 and refuses 100. A precondition that
+  needs arithmetic beyond the executable type's range can pass `check`
+  but fail `build` when DAJ verifies the input check.
+- Use the reference tools for general proofs, file capabilities, packages
+  and GPU programs.
 
 ## Stage 2 proofs and Wasm packages
 
@@ -2562,11 +2575,19 @@ one, meaning it couldn't find a counterexample. Change the addition to
 `x + 2` and the second answer becomes `sat`. Exporting the questions alone
 doesn't prove anything.
 
-For now this exporter handles straight-line code with booleans, a single
-integer width per function, immutable locals, arithmetic, assertions and
-contracts. It checks arithmetic in both operands of boolean expressions,
-so it can ask for more than a short-circuit evaluation needs. Calls, loops
-and branches are outside this subset. Keep using the full verifier for those.
+Stage 2 handles booleans, mixed integer widths, checked conversions,
+immutable locals, arithmetic, assertions and contracts. It follows the
+conditions on `if` expressions, short-circuit booleans and chained
+comparisons. Each arm must produce a single expression. For example,
+`if x == 0 { 0 } else { 100 / x }` only needs a division check when
+`x` is nonzero.
+
+You can call other scalar functions in a body, including functions from
+imported modules. The verifier checks the preconditions at each call and
+uses the declared postconditions to reason about the result. It checks
+every function, even unused ones, and rejects cycles. Use the full
+verifier for recursive calls, calls in contracts, loops, mutable locals,
+early returns inside branches and composite data.
 
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.

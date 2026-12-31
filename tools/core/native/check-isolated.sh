@@ -23,18 +23,30 @@ rm -- "$work/next/stage2.wasm"
     --bind "$work/next" /next /kit/daj bootstrap /src/sh_vc_smt.daj --out /next/stage2.wasm
 cmp "$kit/stage2.wasm" "$work/next/stage2.wasm"
 
-sample="$core/examples/is_even.daj"
-"${sandbox[@]}" --ro-bind "$work/next" /kit --ro-bind "$sample" /even.daj \
-    --bind "$work/app" /app /kit/daj build /even.daj --entry is_even --exe /app/even
+# Rebuild a single function, an entry with a precondition and an importing caller.
+mkdir "$work/examples"
+for name in is_even step advance; do
+    cp "$core/examples/$name.daj" "$work/examples/"
+    "${sandbox[@]}" --ro-bind "$work/next" /kit --ro-bind "$work/examples" /src \
+        --bind "$work/app" /app /kit/daj build "/src/$name.daj" --entry "$name" --exe "/app/$name"
+done
 
-# The last two processes see only the app, Wasmtime and system libraries.
+# Only the apps, Wasmtime and system libraries are available at runtime.
 cp -a "$kit/"*wasmtime*.so* "$work/app/"
-for pair in "42 true" "43 false"; do
-    read -r arg expected <<< "$pair"
-    actual=$("${sandbox[@]}" --ro-bind "$work/app" /app /app/even "$arg")
+run_app() {
+    "${sandbox[@]}" --ro-bind "$work/app" /app "/app/$1" "$2"
+}
+for sample in "is_even 42 true" "is_even 43 false" "step 99 100" "advance 98 100" "advance 130 130"; do
+    read -r name arg expected <<< "$sample"
+    actual=$(run_app "$name" "$arg")
     if [[ "$actual" != "$expected" ]]; then
-        echo "even $arg returned $actual, expected $expected" >&2
+        echo "$name $arg returned $actual, expected $expected" >&2
         exit 1
     fi
 done
-echo "OK: isolated compiler rebuild, executable build and two application runs"
+if run_app step 100 2>"$work/error" || ! grep -q 'entry precondition failed' "$work/error"; then
+    echo "expected step 100 to fail its precondition" >&2
+    cat "$work/error" >&2
+    exit 1
+fi
+echo "OK: isolated compiler rebuild, three executable builds and six application runs"

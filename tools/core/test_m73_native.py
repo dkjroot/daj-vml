@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from bootstrap_native import build, COMMAND, WINDOWS
-from canonical_wasm import CanonicalWasmCompiler
+from canonical_wasm import CanonicalWasmCompiler, compile_canonical_wasm_from_file
+from domain_library import Catalogue
 from selfhost_bootstrap import SELFHOST_COMPILER_DIR
 
 EXAMPLES = Path(__file__).with_name("examples")
@@ -77,6 +78,16 @@ class NativeTests(unittest.TestCase):
         for lib in self.kit.glob(pattern):
             shutil.copy2(lib, self.cwd)
 
+    def test_run_without_writing_a_program(self):
+        self.source((EXAMPLES / "step.daj").read_text())
+        args = ("run", self.src, "--entry", "step")
+        self.assertEqual(self.execute(self.cli, *args, "12").stdout, "13\n")
+        self.execute(self.cli, *args, "100", error="entry precondition failed")
+        self.execute(self.cli, *args, error="expected 1 arguments")
+        self.source(self.src.read_text().replace("= x + 1;", "= x + 2;"))
+        self.execute(self.cli, *args, "12", error="POST proof query")
+        self.assertEqual(list(self.cwd.iterdir()), [self.src])
+
     def test_scalar_boundaries(self):
         self.copy_runtime()
         for ty, arg, bad in [("u8", "255", "256"), ("u64", str(2**64-1), "-1"),
@@ -94,18 +105,80 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.execute(self.cli, "fmt", self.src).stdout, step)
         self.assertEqual(self.execute(self.cli, "smt", self.src).stdout.count("(check-sat)"), 2)
         self.execute(self.cli, "check", self.src)
-        self.program("step", error="unsupported_vc")  # cannot enforce a precondition at entry
+        self.copy_runtime()
+        self.program("step")
+        self.assertEqual(self.execute(self.app, "99").stdout, "100\n")
+        self.execute(self.app, "100", error="entry precondition failed")
+        self.execute(self.app, "4294967295", error="entry precondition failed")
+        self.app.unlink()
         self.source(step.replace("= x + 1;", "= x + 2;"))
         self.execute(self.cli, "check", self.src, error="proof query")
         self.program("step", error="proof query")
         self.source(step.replace("  pre x < 100\n", ""))
         self.program("step", error="proof query")
-        self.source(step.replace("  y\n", "  if x == 1 { y } else { y }\n"))
+        self.source(step.replace("let y:", "let mut y:"))
         self.program("step", error="unsupported_vc")
         self.source(step.replace("  y\n", "  absent\n"))
         self.compile("step", error="unknown_ident")
         self.assertFalse(self.app.exists())
         self.assertFalse(self.wasm.exists())
+
+    def test_proved_multi_module_program_and_source_diagnostics(self):
+        self.copy_runtime()
+        step = (EXAMPLES / "step.daj").read_text()
+        advance = (EXAMPLES / "advance.daj").read_text()
+        helper = self.cwd / "step.daj"
+        helper.write_text(step, newline="\n")
+        self.source(advance)
+        # Run the same example through the independent reference verifier and emitter.
+        cat = Catalogue.load(self.src)
+        expected = compile_canonical_wasm_from_file(self.src, "advance", catalogue=cat)
+        self.compile("advance")
+        self.assertEqual(self.wasm.read_bytes(), expected.binary)
+        self.program("advance")
+        for x in [0, 1, 98, 99, 100, 101, 2**32-1]:
+            self.assertEqual(self.execute(self.app, str(x)).stdout.strip(), str(x + 2 if x < 99 else x))
+        self.app.unlink()
+        self.source(advance.replace("if x < 99", "if x <= 99"))
+        self.program("advance", error="main.daj:7: CALL_PRE")
+        self.source(advance)
+        helper.write_text(step.replace("= x + 1;", "= x + 2;"), newline="\n")
+        self.program("advance", error="step.daj:3: POST")
+        self.assertFalse(self.app.exists())
+
+    def test_entry_predicate_is_proved_for_all_inputs(self):
+        self.copy_runtime()
+        source = ("fn ratio(x: u32, y: u32) -> r: u32\n"
+                  "  pre y > 0  # division guard\n  pre x / y < 10\n"
+                  "  post r == x / y\n{\n  x / y\n}\n")
+        self.source(source)
+        self.program("ratio")
+        self.assertEqual(self.execute(self.app, "18", "2").stdout, "9\n")
+        self.execute(self.app, "18", "0", error="entry precondition failed")
+        self.execute(self.app, "20", "2", error="entry precondition failed")
+        self.app.unlink()
+        # This contract is mathematical, but its executable test would overflow.
+        self.source("fn ident(x: u32) -> r: u32\n  pre x + 1 > x\n  post r == x\n{\n  x\n}\n")
+        self.execute(self.cli, "check", self.src)
+        self.program("ident", error="generated entry predicate")
+        self.assertFalse(self.app.exists())
+
+    def test_checked_integer_conversions_and_mixed_widths(self):
+        self.copy_runtime()
+        source = ("fn mixed(x: u32, y: u8) -> r: u32\n  pre x < 100\n"
+                  "  post r == x + u32(y)\n{\n  x + u32(y)\n}\n")
+        self.source(source)
+        self.program("mixed")
+        self.assertEqual(self.execute(self.app, "99", "255").stdout, "354\n")
+        self.execute(self.app, "100", "1", error="entry precondition")
+        self.app.unlink()
+        self.source("fn narrow(x: u32) -> r: u8\n  post true\n{\n  u8(x)\n}\n")
+        self.program("narrow", error="OVERFLOW")
+        self.assertFalse(self.app.exists())
+        # A narrow intermediate must be checked at its own width.
+        self.source("fn wide(y: u8) -> r: u32\n  post true\n{\n  u32(y + 1)\n}\n")
+        self.program("wide", error="OVERFLOW")
+        self.assertFalse(self.app.exists())
 
     def test_imports_and_binary_parity(self):
         dep = "fn ident(x: u32) -> r: u32\n  post r == x\n{\n  x\n}\n"

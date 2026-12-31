@@ -64,8 +64,50 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(answers(STEP.replace("x + 1;", "x / x;"))[0], "sat")
         self.assertEqual(answers(STEP + STEP.replace("step", "again")), ["unsat"] * 4)
         self.assertEqual(answers("fn invert(x: bool) -> r: bool\n  post r != x\n{\n  not x\n}\n"), ["unsat"])
+        self.assertEqual(answers(STEP.replace("  y\n", "  if x == 0 { y } else { y }\n")), ["unsat"] * 2)
         with self.assertRaisesRegex(Diagnostic, "unsupported_vc"):
-            emit_smt(STEP.replace("  y\n", "  if x == 0 { y } else { y }\n"))
+            emit_smt(STEP.replace("let y:", "let mut y:"))
+
+    def test_guarded_calls_and_short_circuit_proofs(self):
+        def answers(source):
+            ctx = z3.Context()
+            return z3.z3core.Z3_eval_smtlib2_string(ctx.ref(), emit_smt(source)).split()
+
+        wrapper = (EXAMPLES / "advance.daj").read_text().replace("use step;\n", "")
+        for source in (STEP + wrapper, wrapper + STEP):
+            self.assertEqual(answers(source), ["unsat"] * 6)
+            self.assertIn("sat", answers(source.replace("if x < 99", "if x <= 99")))
+            self.assertIn("sat", answers(source.replace("= x + 1;", "= x + 2;")))
+        # Two calls must get distinct results, even with the same callee.
+        pair = ("fn pair(x: u32) -> r: u32\n  pre x < 99\n  post r == x + 2\n"
+                "{\n  step(step(x))\n}\n")
+        self.assertEqual(answers(STEP + pair), ["unsat"] * 5)
+        self.assertIn("sat", answers(STEP + pair.replace("x < 99", "x < 100")))
+        # A caller may only rely on the declared contract, never the implementation.
+        self.assertIn("sat", answers(STEP.replace("post r == x + 1", "post true") + pair))
+        div = ("fn safe(x: u32) -> r: bool\n  post r\n"
+               "{\n  x == 0 or (x > 0 and x / x == 1)\n}\n")
+        self.assertEqual(answers(div), ["unsat"] * 3)
+        self.assertIn("sat", answers(div.replace("x > 0 and ", "").replace("x == 0 or ", "")))
+        nested = ("fn distance(x: u32) -> r: u32\n  post true\n"
+                  "{\n  if x > 0 { if x > 1 { x - 2 } else { x - 1 } } else { 0 }\n}\n")
+        self.assertEqual(answers(nested), ["unsat"] * 3)
+        self.assertIn("sat", answers(nested.replace("x - 1", "x - 2")))
+        chain = "fn bounded(x: u32) -> r: bool\n  post true\n{\n  0 < x <= 100 / x\n}\n"
+        self.assertEqual(answers(chain), ["unsat"] * 3)
+        self.assertIn("sat", answers(chain.replace("0 < x", "0 <= x")))
+        # Cyclic contracts cannot be used to discharge one another.
+        cycle = ("fn alpha(x: u32) -> r: u32\n  post r == x\n{\n  beta(x)\n}\n"
+                 "fn beta(x: u32) -> r: u32\n  post r == x\n{\n  alpha(x)\n}\n")
+        with self.assertRaisesRegex(Diagnostic, "unsupported_vc|missing_measure"):
+            emit_smt(cycle)
+
+    def test_guard_abi_compatibility(self):
+        self.assertEqual(self.run_tool(STEP, "step", 5)["error"]["variant"], "unsupported_vc")
+        abi, guard = self.run_tool(STEP, "step", 6)["wasm_bytes"].split(b"\0", 1)
+        self.assertEqual(abi, bytes([2, 2]))
+        self.assertIn(b"true and (x < 100)", guard)
+        self.assertTrue(self.run_tool(guard, "step")["ok"])
 
     def test_binary_witness_and_tampering(self):
         rows = [(2, LinExpr.of_var("x")), (1, LinExpr.of_var("x", -2) + 5)]

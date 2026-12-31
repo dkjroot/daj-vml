@@ -1149,8 +1149,12 @@ Python interpreter should be needed after that.
 
 The [native driver](../tools/core/README.md#try-the-native-daj-driver) is
 the first part of this milestone. DAJ generates Wasm signatures for wide
-functions, describes scalar entry points, generates proof queries and
-rebuilds the compiler. The C++ host handles local files, Wasmtime and Z3.
+functions, describes scalar entry points and rebuilds the compiler.
+It verifies scalar calls across modules using the callee's contract,
+checks branch and short-circuit conditions, and generates a separately
+checked input predicate for entries with preconditions. The native
+`run` command and built programs use the same launcher logic. The C++
+host handles local files, Wasmtime and Z3.
 The full verifier, separate linker, capability packages and GPU toolchain
 still need the reference tools.
 

@@ -45,7 +45,22 @@ public:
     }
 };
 
-inline string project(const fs::path& entry) {
+struct SourceLines {
+    std::vector<std::pair<size_t, fs::path>> modules;
+    size_t next = 1;
+    void add(const fs::path& path, const string& source) {
+        modules.emplace_back(next, path);
+        next += 1 + std::count(source.begin(), source.end(), '\n');
+    }
+    string location(size_t line) const {
+        for (auto it = modules.rbegin(); it != modules.rend(); ++it)
+            if (it->first <= line)
+                return it->second.u8string() + ":" + std::to_string(1 + line - it->first);
+        return "generated entry predicate:" + std::to_string(line);
+    }
+};
+
+inline string project(const fs::path& entry, SourceLines& lines) {
     auto root = fs::canonical(entry).parent_path();
     struct Frame { fs::path path; string text; bool leaving; };
     std::vector<Frame> stack{{fs::canonical(entry), {}, false}};
@@ -59,6 +74,7 @@ inline string project(const fs::path& entry) {
             active.erase(path);
             done.insert(path);
             if (!result.empty()) result += '\n';
+            if (!frame.text.empty() || !result.empty()) lines.add(path, frame.text);
             result += frame.text;
             continue;
         }
