@@ -1129,9 +1129,16 @@ cover straight-line SMT-LIB generation, replay of Farkas witnesses and a
 Python Wasmtime host for trusted local packages. General proof generation,
 the outer driver and the separate linker still run in Python.
 
-File size is a tooling concern. Programs should grow with available
-resources. Keep budgets explicit where a host needs them and report a
-resource failure separately from a language or proof error.
+Program size should depend on the resources available to build it. A
+compiler's initial buffer size, a convenient test case or a proof budget
+must never become a language rule. Use growable storage or split the work.
+Keep limits only where the semantics, target or an explicit resource
+budget require them. Report resource exhaustion separately from an invalid
+program or a failed proof.
+
+The [self-hosted compiler](../tools/core/README.md#how-large-can-a-program-be)
+can now rebuild itself with more scratch space for a single large function.
+The driver verifies the larger compiler and checks binary parity before use.
 
 ### Long-term goal: DAJ builds DAJ
 

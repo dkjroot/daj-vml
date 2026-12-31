@@ -110,12 +110,22 @@ class ParserTests(unittest.TestCase):
             parse("fn f() -> r: u32 {\n  $\n}")
         self.assertEqual((caught.exception.code, caught.exception.at.line, caught.exception.at.column),
                          ("TOKEN", 2, 3))
-        for source in ("9" * 129,
-                       "fn f() -> r: u32 { " + "1+" * 100 + "1 }",
-                       "fn f() -> r: u32 { " + "(" * 1000 + "1" + ")" * 1000 + " }"):
-            with self.assertRaises(Diagnostic) as caught:
-                parse(source)
-            self.assertEqual(caught.exception.code, "LIMIT")
+        from checker import check
+        digits = "9" * 5000
+        check(parse("fn f() -> r: u32\n post r < " + digits + "\n{ 0 }"))
+        with self.assertRaises(Diagnostic) as caught:
+            check(parse("fn f() -> r: u32 { " + digits + " }"))
+        self.assertEqual(caught.exception.code, "LITERAL")
+
+    def test_large_expression_and_redundant_grouping(self):
+        from tree import walk
+        tree = parse("fn f() -> r: u32 { " + "1+" * 5000 + "1 }")
+        self.assertEqual(sum(n.tag == "binary" for n in walk(tree)), 5000)
+        padded = "(" * 5000 + "0" * 5000 + "1" + ")" * 5000
+        self.assertEqual(parse("fn f() -> r: u32 { " + padded + " }"),
+                         parse("fn f() -> r: u32 { 1 }"))
+        self.assertEqual(parse("fn f() -> r: u32 { ((1 + 2) * 3) }"),
+                         parse("fn f() -> r: u32 { (1 + 2) * 3 }"))
 
 
 if __name__ == "__main__":

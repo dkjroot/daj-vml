@@ -118,7 +118,8 @@ def is_self_tail_recursive(fn: Function, *, scc_size: int = 1) -> bool:
     return tail_cnt > 0 and non_tail_cnt == 0
 
 
-MAX_CONST_ARRAY_CAP = 1_048_576
+# Array lengths, indices and the used field of generated buffers are u32.
+MAX_CONST_ARRAY_CAP = RANGES["u32"][1]
 
 
 def array_dim(kind):

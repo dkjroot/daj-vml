@@ -27,9 +27,11 @@ class Node:
 
 
 def walk(node: Node):
-    yield node
-    for child in node.children:
-        yield from walk(child)
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        yield current
+        pending.extend(reversed(current.children))
 
 
 # Child order. The part after / is value. Types are compact strings such

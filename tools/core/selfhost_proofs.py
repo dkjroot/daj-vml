@@ -7,13 +7,13 @@ import sys
 
 from cert_checker import CertError, check_certificate
 from library_io import distinct, read
-from selfhost_bootstrap import load_selfhost_compiler_bundle, run_compiler_arena
+from selfhost_bootstrap import CompilerWorkspace, load_selfhost_compiler_bundle
 from tree import At, Diagnostic
 
 
 def _tool(mode: int, data: str | bytes, cache_dir: Path | None) -> bytes:
     bundle = load_selfhost_compiler_bundle(cache_dir=cache_dir)
-    rep = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, data, "", mode=mode)
+    rep = CompilerWorkspace(bundle, cache_dir).run(data, mode=mode)
     if not rep["ok"]:
         err = rep["error"]
         fields = err.get("fields", {})
@@ -32,8 +32,8 @@ def emit_smt(source: str, *, cache_dir: Path | None = None) -> str:
 def encode_witness(rows) -> bytes:
     """DAJC v1 uses a weight, signed constant and signed coefficients per inequality."""
     names = sorted({name for _, lin in rows for name, _ in lin.coeffs})
-    if not 1 <= len(rows) <= 64 or len(names) > 32:
-        raise CertError("E-CERT-LIMIT", "witness exceeds DAJ replay capacity, use the exact checker")
+    if not 1 <= len(rows) <= 255 or len(names) > 255:
+        raise CertError("E-CERT-LIMIT", "witness dimensions do not fit the DAJC v1 byte fields, use the exact checker")
     payload = bytearray(b"DAJC\x01")
     payload.extend((len(rows), len(names)))
     try:

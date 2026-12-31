@@ -257,10 +257,11 @@ class Checker:
 
     def number(self, node: Node, expected: str | None, logic: bool, *, sign=1) -> str:
         type_ = self.numeric(node, expected, logic)
-        value = sign * int(node.value)
         if not logic:
             lo, hi = BOUNDS[type_]
-            if not lo <= value <= hi:
+            bound = str(hi if sign > 0 else -lo)
+            if (len(node.value), node.value) > (len(bound), bound):
+                value = ("-" if sign < 0 else "") + node.value
                 self.fail(node, f"literal {value} does not fit {type_}", "LITERAL")
         return self.note(node, type_)
 

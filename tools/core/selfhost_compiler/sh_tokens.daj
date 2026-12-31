@@ -313,11 +313,10 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                 let mut val64: u64 = u64(ch - 48);
                 while end_p < src.used and 48 <= src.data[end_p] <= 57
                   inv pos < end_p and end_p <= src.used
-                  inv val64 <= 9223372036854775807
                   measure src.used - end_p
                 {
                   let d: u64 = u64(src.data[end_p] - 48);
-                  if val64 > 922337203685477580 or val64 == 922337203685477580 and d > 7 {
+                  if val64 > 1844674407370955161 or val64 == 1844674407370955161 and d > 5 {
                     return err(num_overflow(t_line, t_col));
                   }
                   val64 = val64 * 10 + d;

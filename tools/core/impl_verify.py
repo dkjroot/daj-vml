@@ -275,8 +275,6 @@ class Verifier:
             for current, _ in paths:
                 self.budget.remaining()
                 following.extend(self.step(current, c, mutable))
-                if len(following) > 1024:
-                    raise Inconclusive("too many branch paths")
             paths = following
         for final, value in paths:
             yield replace(final, env={k: final.env[k] for k in state.env}), value

@@ -149,7 +149,7 @@ class Arena:
         self.lengths = {}
 
     def arena_used_bytes(self) -> int:
-        return int(self.exports["arena_used"](self.store))
+        return int(self.exports["arena_used"](self.store)) & 0xFFFFFFFF
 
     def words(self, values):
         pointer = self.exports["alloc"](self.store, len(values))

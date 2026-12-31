@@ -665,20 +665,31 @@ def command(args) -> int:
     src_text = read_utf8(args.path)
     large = len(src_text.encode("utf-8")) > SRC_BUF_CAP
 
+    # The incremental compiler is a small fast path. Its scratch space
+    # and u32-only scanner must not constrain the full compiler.
+    if not large and mode in {"fmt", "check"}:
+        if mode == "check" and any(line.lstrip().startswith(("use ", "buf ", "opaque type ", "refine "))
+                                   for line in src_text.splitlines()):
+            large = True
+        else:
+            sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
+            res = (sess.format_source_wasm(src_text) if mode == "fmt" else
+                   sess.check_source_wasm(src_text, incremental=not getattr(args, "no_incremental", False)))
+            large = not res["ok"] and res["error"]["variant"] in {
+                "num_overflow", "token_limit", "nest_limit", "ast_full", "decl_limit", "scope_full", "out_buf_full",
+            }
+
     if mode == "fmt":
         if large:
-            from selfhost_bootstrap import load_selfhost_compiler_bundle, run_compiler_arena
+            from selfhost_bootstrap import CompilerWorkspace, load_selfhost_compiler_bundle
             bundle = load_selfhost_compiler_bundle(cache_dir=args.cache_dir)
-            res = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, src_text, "", mode=1)
+            res = CompilerWorkspace(bundle, args.cache_dir).run(src_text, mode=1)
             if res["ok"]:
                 formatted = res.pop("wasm_bytes").decode("utf-8")
                 from parser import parse
                 if parse(formatted, domain=True) != parse(src_text, domain=True):
                     raise Diagnostic("FORMAT", At(1, 1), "Stage 2 formatting changed the syntax tree")
                 res = {"ok": True, "formatted": formatted, "elapsed_ms": res["elapsed_ms"]}
-        else:
-            sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
-            res = sess.format_source_wasm(src_text)
         if not res["ok"]:
             if args.json:
                 print(json.dumps(res, indent=2))
@@ -709,7 +720,7 @@ def command(args) -> int:
         return 0
 
     if mode == "check":
-        if large or any(line.lstrip().startswith(("buf ", "opaque type ", "refine ")) for line in src_text.splitlines()):
+        if large:
             from canonical_wasm import CanonicalWasmCompiler, resolve_module_dag_sources
             from selfhost_bootstrap import compile_project_with_stage2
             dag = resolve_module_dag_sources(args.path)
@@ -722,12 +733,6 @@ def command(args) -> int:
                 res.update(mode="full", status="frontend_ok_proofs_open", verified=False,
                            total_decls=len(compiler.declarations), fn_count=count,
                            rechecked_count=count, reused_count=0, open_proof_count=count)
-        else:
-            sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
-            res = sess.check_source_wasm(
-                src_text,
-                incremental=not getattr(args, "no_incremental", False),
-            )
         if args.json:
             print(json.dumps(res, indent=2))
         elif res["ok"]:

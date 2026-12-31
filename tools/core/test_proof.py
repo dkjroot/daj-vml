@@ -16,6 +16,12 @@ class Symbolic(unittest.TestCase):
         self.assertEqual(err.exception.code, code)
         return err.exception
 
+    def test_proof_size_is_selected_by_caller(self):
+        src = parse("fn size[n](xs: [n]u8) -> r: u32\n post r == n\n{ n }")
+        self.assertGreater(prove(src, length=64, timeout_ms=180000), 0)
+        with self.assertRaises(ValueError):
+            prove(src, length=2**32)
+
     def test_scalar_safety_and_logic(self):
         header = """fn mid(a: u32, b: u32) -> r: u32
  pre a <= b

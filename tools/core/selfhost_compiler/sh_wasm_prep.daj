@@ -1,6 +1,6 @@
 # Self-hosted DAJ compiler Module 6a: LEB128 encoders, pre-order call-graph linker & AST type annotator (`sh_wasm_prep.daj`).
 use sh_verify;
-type ShCompileErr = ShCheckErr | entry_not_found(line: u32) | code_buf_full(line: u32) | unsupported_vc(line: u32) valid true
+type ShCompileErr = ShCheckErr | entry_not_found(line: u32) | code_buf_full(line: u32) | unsupported_codegen(line: u32) | unsupported_vc(line: u32) valid true
 type LebBytes = {nbytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8, b8: u8, b9: u8} valid 1 <= nbytes <= 10
 type DirectCallees = {cnt: u32, ids: [128]u32} valid cnt <= 128
 type LinkPlan = {cnt: u32, decl_ids: [128]u32, wasm_idxs: [256]u32} valid cnt <= 128
@@ -8,7 +8,7 @@ type AstTypes = {ty_c: [12288]u8, ty_s: [12288]u64, ty_k: [12288]u32, err_s: [12
 @guaranteed
 fn encode_leb128(val: u64, mode: u8) -> r: LebBytes
   pre mode <= 2
-  pre mode >= 1 => val <= 9223372036854775807
+  pre mode >= 1 => val <= 9223372036854775807 + 1
   pre mode == 2 => 1 <= val
   post 1 <= r.nbytes <= 10
 {
@@ -27,7 +27,7 @@ fn encode_leb128(val: u64, mode: u8) -> r: LebBytes
   let mut b9: u8 = 0;
   while more == 1 and cnt < 10
     inv cnt <= 10 and more <= 1
-    inv mode >= 1 => cur <= 9223372036854775807
+    inv mode >= 1 => cur <= 9223372036854775807 + 1
     inv mode == 2 => 1 <= cur
     inv more == 0 => 1 <= cnt
     measure 10 - cnt + more
@@ -350,7 +350,7 @@ fn collect_linked_fns(toks: TokStream, mt: ModTable, entry_sym: u64) -> r: LinkP
         } else {
           let f_ast: FnAst = try parse_token_slice_ast(toks, b_s, b_e, true);
           let dc: DirectCallees = scan_fn_direct_callees(mt, f_ast);
-          if dfs_sp + dc.cnt > 2048 {
+          if dc.cnt == 128 or dfs_sp + dc.cnt > 2048 {
             err_k = 1;
             err_ln = mt.d_lines[fd];
           } else {
@@ -371,6 +371,7 @@ fn collect_linked_fns(toks: TokStream, mt: ModTable, entry_sym: u64) -> r: LinkP
       }
     }
   }
+  if dfs_sp > 0 and err_k == 0 { return err(table_full(err_ln)); }
   if err_k > 0 or cnt == 0 {
     let e_out: ShCompileErr = if err_k == 1 {
       table_full(err_ln)
@@ -397,12 +398,12 @@ fn annotate_fn_ast_types(mt: ModTable, fn_idx: u32, ast: FnAst) -> r: AstTypes !
   let mut err_kind: u8 = 0;
   let p_first: u32 = mt.d_first_item[fn_idx];
   let p_cnt: u32 = mt.d_item_cnt[fn_idx];
-  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 64 {
+  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 256 {
     err_kind = 1;
   } else {
     let mut pi: u32 = 0;
     while pi < p_cnt
-      inv pi <= p_cnt and p_cnt <= 64 and sc_cnt == pi and p_first + p_cnt <= 2048
+      inv pi <= p_cnt and p_cnt <= 256 and sc_cnt == pi and p_first + p_cnt <= 2048
       measure p_cnt - pi
     {
       let it_i: u32 = p_first + pi;
@@ -957,7 +958,7 @@ fn annotate_fn_ast_types(mt: ModTable, fn_idx: u32, ast: FnAst) -> r: AstTypes !
                       if st_tag == 22 {
                         let tc: u8 = ast.tys[st_cur];
                         let ts: u64 = ast.tsyms[st_cur];
-                        let tk: u32 = if ast.nums[st_cur] <= 16777216 {
+                        let tk: u32 = if ast.nums[st_cur] <= 4294967295 {
                           u32(ast.nums[st_cur])
                         } else {
                           0

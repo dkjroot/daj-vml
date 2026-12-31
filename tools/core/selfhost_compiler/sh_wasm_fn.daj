@@ -165,7 +165,10 @@ fn plan_wasm_expr(mt: ModTable, lp: LinkPlan, ast: FnAst, aty: AstTypes, fn_idx:
   let nop: u8 = ast.ops[n];
   if ntag == 1 {
     let v64: u64 = ast.nums[n];
-    if v64 > 9223372036854775807 { return wp_err(); }
+    if v64 > 9223372036854775807 {
+      let magnitude: u64 = 9223372036854775807 * 2 + 1 - v64 + 1;
+      return wp_s1(seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(magnitude, 2)));
+    }
     return wp_s1(seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(v64, 1)));
   }
   if ntag == 2 {
@@ -323,7 +326,7 @@ fn plan_wasm_stmt(mt: ModTable, ast: FnAst, fr: EkSlot, cur_sc_cnt: u32, next_lo
     let is_m: u8 = ast.ops[st];
     let tc: u8 = ast.tys[st];
     let ts: u64 = ast.tsyms[st];
-    let tk: u32 = if ast.nums[st] <= 16777216 { u32(ast.nums[st]) } else { 0 };
+    let tk: u32 = if ast.nums[st] <= 4294967295 { u32(ast.nums[st]) } else { 0 };
     let init_n: u32 = ast.lefts[st];
     if init_n >= ast.used { return wp_err(); }
     let need_cp: u8 = if is_m == 1 and (tc == 6 or tc == 8) and not (ast.tags[init_n] == 9 and ast.ops[init_n] == 5) {
@@ -643,12 +646,12 @@ fn emit_fn_code(mt: ModTable, lp: LinkPlan, fn_idx: u32, is_root: bool, ast: FnA
   let fn_ln: u32 = mt.d_lines[fn_idx];
   let p_first: u32 = mt.d_first_item[fn_idx];
   let p_cnt: u32 = mt.d_item_cnt[fn_idx];
-  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 12 {
+  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 256 {
     err_k = 1;
   } else {
     let mut pi: u32 = 0;
     while pi < p_cnt
-      inv pi <= p_cnt and p_cnt <= 12 and sc_cnt == pi and p_first + p_cnt <= 2048
+      inv pi <= p_cnt and p_cnt <= 256 and sc_cnt == pi and p_first + p_cnt <= 2048
       measure p_cnt - pi
     {
       let it_i: u32 = p_first + pi;
@@ -661,7 +664,7 @@ fn emit_fn_code(mt: ModTable, lp: LinkPlan, fn_idx: u32, is_root: bool, ast: FnA
       pi = pi + 1;
     }
   }
-  let safe_pcnt: u32 = if p_cnt <= 12 { p_cnt } else { 0 };
+  let safe_pcnt: u32 = if p_cnt <= 256 { p_cnt } else { 0 };
   let mut next_local: u32 = safe_pcnt;
   if is_root {
     raw_body[0] = 65;
@@ -805,7 +808,7 @@ fn emit_fn_code(mt: ModTable, lp: LinkPlan, fn_idx: u32, is_root: bool, ast: FnA
           let loc_fr: EkSlot = eks(if found_l { 1 } else { 0 }, lc, 0, 0, lslot, lk, 0, 0, ls, 0);
           let pl: WasmPlan = dispatch_wasm_plan(mt, lp, ast, aty, fn_idx, cur_fr, next_local, sc_cnt, loc_fr);
           if pl.err_k > 0 {
-            err_k = 1;
+            return err(unsupported_codegen(fn_ln));
           } else {
             next_local = next_local + u32(pl.alloc_cnt);
             if pl.e_cnt >= 1 {

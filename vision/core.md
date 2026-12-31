@@ -1318,10 +1318,10 @@ unified `.daj`:
    arrays, buffers and arenas across Core, Z3, VIR and Wasm (plus the
    experimental C99 emitter).
 3. **Fixed-capacity record arrays `[K]T`, `buf`, `16,384+` `arena`s and `symmap`:**
-   Records admit constant-capacity `[K]Elem` fields (`1 <= K <= 1,048,576`) with
+   Records admit constant-capacity `[K]Elem` fields with a positive `u32` length and
    sparse `O(1)` Z3 witness extraction. `buf Name[Cap] of Elem` provides
-   dynamic-length `0..used` value buffers without header padding; `arena` scales
-   to `1,048,576` nodes including forward-declared self-referential AST handles;
+   dynamic-length `0..used` value buffers without header padding. `arena` uses
+   the same length type and supports forward-declared self-referential AST handles.
    `symmap Name[Cap] (of ValType)?` provides verified open-addressed `u64`
    hash tables.
 4. **Multi-module `use` linking, `ProofCache`, `@tier1` and DB-agnostic Layer 0:**

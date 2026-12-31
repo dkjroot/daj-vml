@@ -57,7 +57,7 @@ fn sh_parse_type_spec_total(toks: TokStream, pos: u32, end_pos: u32, allow_loan:
         return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
       }
       let cap64: u64 = toks.nums[pos + 1];
-      if cap64 == 0 or cap64 > 16777216 {
+      if cap64 == 0 or cap64 > 4294967295 {
         return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
       }
       acap = u32(cap64);
@@ -413,7 +413,7 @@ fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
                   err_cl = toks.cols[ip];
                 } else {
                   let ts: TypeSpec = sh_parse_type_spec_total(toks, ip + 2, sc.items_end, allow_l, false);
-                  if ts.code == 0 or it_cnt >= 2048 or sc.d_kind == 4 and sub_cnt >= 12 {
+                  if ts.code == 0 or it_cnt >= 2048 {
                     ip_ok = 0;
                     err_kind = if ts.code == 0 { 1 } else { 4 };
                     err_ln = toks.lines[ip];
@@ -454,7 +454,7 @@ fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
                   inv sc.items_start <= vp and vp <= sc.items_end and sc.items_end <= toks.used
                   inv v_ok <= 1 and more_v <= 1
                   inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
-                  inv v_idx <= 256 and 1 <= w_off and w_off <= 4096
+                  inv v_idx <= 255 and 1 <= w_off and w_off <= 4096
                   measure sc.items_end - vp + more_v + v_ok
                 {
                   if toks.kinds[vp] == 2 {
@@ -485,12 +485,12 @@ fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
                         while cp_ok == 1 and cpi < s_cnt
                           inv cpi <= s_cnt and sf + s_cnt <= 2048 and cp_ok <= 1
                           inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
-                          inv v_idx <= 256 and 1 <= w_off and w_off <= 4096
+                          inv v_idx <= 255 and 1 <= w_off and w_off <= 4096
                           measure s_cnt - cpi + cp_ok
                         {
                           let sk: u8 = it_kinds[sf + cpi];
                           let v_ar: u32 = if sk == 3 { u32(it_tys[sf + cpi]) } else { 0 };
-                          if it_cnt >= 2048 or sk == 3 and (v_idx >= 255 or v_ar > 32 or w_off + v_ar > 4096) {
+                          if it_cnt >= 2048 or sk == 3 and (v_idx >= 255 or w_off + v_ar > 4096) {
                             cp_ok = 0;
                             err_kind = 4;
                             err_ln = sc.line;
@@ -548,7 +548,7 @@ fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
                         while vp_ok == 1 and vpa < sc.items_end and toks.kinds[vpa] != 11
                           inv vps <= vpa and vpa <= sc.items_end and vp_ok <= 1
                           inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
-                          inv v_slot < it_cnt and arity <= 32
+                          inv v_slot < it_cnt and arity <= 255
                           measure sc.items_end - vpa + vp_ok
                         {
                           if vpa + 2 >= sc.items_end or toks.kinds[vpa] != 1 or toks.kinds[vpa + 1] != 17 {
@@ -558,7 +558,7 @@ fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
                             err_cl = toks.cols[vpa];
                           } else {
                             let vfts: TypeSpec = sh_parse_type_spec_total(toks, vpa + 2, sc.items_end, false, false);
-                            if vfts.code == 0 or it_cnt >= 2048 or arity >= 32 {
+                            if vfts.code == 0 or it_cnt >= 2048 or arity >= 255 {
                               vp_ok = 0;
                               err_kind = if vfts.code == 0 { 1 } else { 4 };
                               err_ln = toks.lines[vpa];

@@ -65,7 +65,7 @@ fn mem_glob_exp_chunk(idx: u32) -> r: u64
     if idx <= 4 {
       if idx <= 1 {
         if idx == 0 { return 36169538819130885; }
-        return 18297518527415809;
+        return 18297518527415812;
       }
       if idx == 2 { return 3096503941794568; }
       if idx == 3 { return 420060690710911; }
@@ -109,102 +109,105 @@ fn prelude_code_chunk(idx: u32) -> r: u64
           return 17614755595347;
         }
         if idx <= 5 {
-          if idx == 4 { return 9146850137869067; }
-          return 24216196001841664;
+          if idx == 4 { return 9146850138196747; }
+          return 18422863874761472;
         }
-        if idx == 6 { return 9288824739872772; }
-        return 18479492464975873;
+        if idx == 6 { return 70387378255363; }
+        return 316664197423883;
       }
       if idx <= 11 {
         if idx <= 9 {
-          if idx == 8 { return 598143476069379; }
-          return 4575523216817985;
+          if idx == 8 { return 29963904866517024; }
+          return 30119201228194337;
         }
-        if idx == 10 { return 69282654527862; }
-        return 69282658518091;
+        if idx == 10 { return 9405227857219649; }
+        return 1208364336095235;
       }
-      if idx == 12 { return 1203412272169067; }
-      if idx == 13 { return 10135435809062976; }
-      return 6647216939008;
+      if idx == 12 { return 18132047310823488; }
+      if idx == 13 { return 70387106791680; }
+      return 9007353909218059;
     }
     if idx <= 21 {
       if idx <= 18 {
         if idx <= 16 {
-          if idx == 15 { return 4445293512769; }
-          return 35184574136355;
+          if idx == 15 { return 2323268170919169; }
+          return 38482974801956;
         }
-        if idx == 17 { return 4653147209074498; }
-        return 9145742033685250;
+        if idx == 17 { return 71848687365527819; }
+        return 18019166191615999;
       }
-      if idx == 19 { return 580546971373569; }
-      if idx == 20 { return 35901667279393; }
-      return 32654677808062631;
+      if idx == 19 { return 34910877163457280; }
+      if idx == 20 { return 9019302749930306; }
+      return 299072002851073;
     }
     if idx <= 25 {
       if idx <= 23 {
-        if idx == 22 { return 3098561206029052; }
-        return 4504838691946781;
+        if idx == 22 { return 9009540046520608; }
+        return 317376610477826;
       }
-      if idx == 24 { return 599255580483585; }
-      return 9190818244395552;
+      if idx == 24 { return 12079394406823; }
+      return 282699227078656;
     }
-    if idx == 26 { return 9007199439070977; }
-    if idx == 27 { return 9008436206832386; }
-    return 4506078897527298;
+    if idx == 26 { return 316663912276094; }
+    if idx == 27 { return 47008657608606992; }
+    return 71115317415706656;
   }
   if idx <= 43 {
     if idx <= 36 {
       if idx <= 32 {
         if idx <= 30 {
-          if idx == 29 { return 18578585415584512; }
-          return 22040287151619;
+          if idx == 29 { return 6486028219056138; }
+          return 1224865080221696;
         }
-        if idx == 31 { return 18019183138701600; }
-        return 35231617778241;
+        if idx == 31 { return 9019294151229760; }
+        return 35050245662515200;
       }
       if idx <= 34 {
-        if idx == 33 { return 15443217350944; }
-        return 916168136196128;
+        if idx == 33 { return 9008436206635943; }
+        return 4506078897527298;
       }
-      if idx == 35 { return 4797169769578512; }
-      return 24209043832709120;
+      if idx == 35 { return 34904134064802560; }
+      return 22518135576726439;
     }
     if idx <= 40 {
       if idx <= 38 {
-        if idx == 37 { return 3096293534679044; }
-        return 35184708354080;
+        if idx == 37 { return 3096293517901828; }
+        return 35184658022432;
       }
-      if idx == 39 { return 24224440183160642; }
-      return 3096293534679044;
+      if idx == 39 { return 18366260853210946; }
+      return 3096362367324164;
     }
-    if idx == 41 { return 35184876126240; }
-    if idx == 42 { return 23494916374036546; }
-    return 72057594025476128;
+    if idx == 41 { return 72056777996238868; }
+    if idx == 42 { return 18366260854128639; }
+    return 3096362367324164;
   }
   if idx <= 50 {
     if idx <= 47 {
       if idx <= 45 {
-        if idx == 44 { return 1197643115156743; }
-        return 7048969583263760;
+        if idx == 44 { return 36169817977258014; }
+        return 18577487302262912;
       }
-      if idx == 46 { return 316659893928193; }
-      return 35193499033980;
+      if idx == 46 { return 32181640193114111; }
+      return 3096293534679044;
     }
-    if idx == 48 { return 17610460628052; }
-    if idx == 49 { return 9007281043808267; }
-    return 18366260819599360;
+    if idx == 48 { return 35466951292289056; }
+    if idx == 49 { return 599766431957024; }
+    return 18019157335343648;
   }
   if idx <= 54 {
     if idx <= 52 {
-      if idx == 51 { return 9007336878247940; }
-      return 35466951460093185;
+      if idx == 51 { return 598181571200065; }
+      return 316659885675275;
     }
-    if idx == 53 { return 599775021891616; }
-    return 9077586341658912;
+    if idx == 53 { return 17610460628052; }
+    return 3233668529135627;
   }
-  if idx == 55 { return 23081087676784642; }
-  if idx == 56 { return 3096293534679044; }
-  184688651
+  if idx == 55 { return 9007338807689507; }
+  if idx == 56 { return 22519235123183105; }
+  if idx == 57 { return 316668479800389; }
+  if idx == 58 { return 18366260785979520; }
+  if idx == 59 { return 598181754703876; }
+  11
 }
 fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => 8 <= wb.used and wb.used <= 262144
@@ -309,7 +312,7 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
     }
     mg_i = mg_i + 1;
   }
-  # 5. Code Section Payload: uleb128(17 + lp.cnt) + PRELUDE_CODE_BYTES (403) + compiled user functions
+  # 5. Code Section Payload: uleb128(17 + lp.cnt) + PRELUDE_CODE_BYTES (421) + compiled user functions
   let mut code_pay: [258000]u8 = zeros(258000);
   let mut c_used: u32 = 0;
   let cnt_len: u32 = u32(cnt_leb.nbytes);
@@ -324,17 +327,17 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
   }
   let base_after_cnt: u32 = c_used;
   let mut pc_i: u32 = 0;
-  let mut pc_rem: u32 = 403;
-  while pc_i < 58 and pc_rem > 0
-    inv pc_i <= 58 and pc_rem <= 403 and base_after_cnt <= 10
-    inv c_used == base_after_cnt + (403 - pc_rem)
-    measure 58 - pc_i
+  let mut pc_rem: u32 = 421;
+  while pc_i < 61 and pc_rem > 0
+    inv pc_i <= 61 and pc_rem <= 421 and base_after_cnt <= 10
+    inv c_used == base_after_cnt + (421 - pc_rem)
+    measure 61 - pc_i
   {
     let cw: u64 = prelude_code_chunk(pc_i);
     let mut jb: u32 = 0;
     while jb < 7 and pc_rem > 0
-      inv jb <= 7 and pc_rem <= 403 and base_after_cnt <= 10
-      inv c_used == base_after_cnt + (403 - pc_rem)
+      inv jb <= 7 and pc_rem <= 421 and base_after_cnt <= 10
+      inv c_used == base_after_cnt + (421 - pc_rem)
       measure 7 - jb
     {
       code_pay[c_used] = ds_unpack7(cw, jb);

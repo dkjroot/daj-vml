@@ -43,7 +43,7 @@ def logic_lowerer(types):
         if kind in {"i32", "u8", "u32", "int"}:
             kind = "Z" if kind == "int" else "Z/" + kind
         if tag == "number":
-            return Term("integer", kind, node.at, str(int(value)))
+            return Term("integer", kind, node.at, value)
         if tag in {"name", "bool"}:
             return Term("var" if tag == "name" else "bool", kind, node.at, value)
         if tag in {"all", "any"}:

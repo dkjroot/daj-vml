@@ -744,13 +744,13 @@ fn verify_farkas_cert_bytes(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   }
   let n_rows: u32 = u32(src.data[5]);
   let n_vars: u32 = u32(src.data[6]);
-  if n_rows == 0 or n_rows > 64 or n_vars > 32 { return err(table_full(1)); }
+  if n_rows == 0 { return err(table_full(1)); }
   let row_stride: u32 = 17 + n_vars * 9;
   let expected_len: u32 = 7 + n_rows * row_stride;
   if src.used != expected_len { return err(syntax_err(1, 2)); }
   let mut r_chk: u32 = 0;
   while r_chk < n_rows
-    inv r_chk <= n_rows and n_rows <= 64 and row_stride == 17 + n_vars * 9 and n_vars <= 32
+    inv r_chk <= n_rows and n_rows <= 255 and row_stride == 17 + n_vars * 9 and n_vars <= 255
     inv 7 + n_rows * row_stride == src.used
     measure n_rows - r_chk
   {
@@ -761,14 +761,14 @@ fn verify_farkas_cert_bytes(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   }
   let mut vj: u32 = 0;
   while vj < n_vars
-    inv vj <= n_vars and n_vars <= 32 and n_rows <= 64 and row_stride == 17 + n_vars * 9
+    inv vj <= n_vars and n_vars <= 255 and n_rows <= 255 and row_stride == 17 + n_vars * 9
     inv 7 + n_rows * row_stride == src.used
     measure n_vars - vj
   {
     let mut acc: ShSums = {pos_s: 0, neg_s: 0};
     let mut ri: u32 = 0;
     while ri < n_rows
-      inv ri <= n_rows and vj < n_vars and n_vars <= 32 and n_rows <= 64
+      inv ri <= n_rows and vj < n_vars and n_vars <= 255 and n_rows <= 255
       inv row_stride == 17 + n_vars * 9 and 7 + n_rows * row_stride == src.used
       measure n_rows - ri
     {
@@ -787,7 +787,7 @@ fn verify_farkas_cert_bytes(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   let mut c_acc: ShSums = {pos_s: 0, neg_s: 0};
   let mut cri: u32 = 0;
   while cri < n_rows
-    inv cri <= n_rows and n_rows <= 64 and n_vars <= 32
+    inv cri <= n_rows and n_rows <= 255 and n_vars <= 255
     inv row_stride == 17 + n_vars * 9 and 7 + n_rows * row_stride == src.used
     measure n_rows - cri
   {

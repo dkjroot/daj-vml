@@ -35,6 +35,23 @@ from tree import Diagnostic
 
 class MultiModuleCacheTier1AndLayer0Tests(unittest.TestCase):
 
+    def test_import_depth_is_independent_of_python_recursion(self):
+        from canonical_wasm import resolve_module_dag_sources
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            expected = []
+            for i in range(520):
+                src = (f"use m{i-1};\n" if i else "") + f"type T{i} = u32 valid true\n"
+                path = root / f"m{i}.daj"
+                path.write_text(src, newline="\n")
+                expected.append(path.stem)
+            self.assertEqual(list(Catalogue.load(path, draft=True).linked_modules), expected)
+            self.assertEqual([name for name, _, _ in resolve_module_dag_sources(path)], expected)
+            (root / "m0.daj").write_text("use m519;\ntype T0 = u32 valid true\n", newline="\n")
+            for loader in (Catalogue.load, resolve_module_dag_sources):
+                with self.assertRaisesRegex(Diagnostic, "CYCLE"):
+                    loader(path)
+
     def test_multimodule_use_diamond_dag_opaque_encapsulation_cycles_and_daj_build(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

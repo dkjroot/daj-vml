@@ -43,8 +43,6 @@ def lex(source, *, domain=False):
                 raise Diagnostic("TOKEN", at, "unrecognised character")
             text = match[0]
             if not text.startswith("#") and not text.isspace():
-                if len(text) > 128 and text.isdecimal():
-                    raise Diagnostic("LIMIT", at, "integer literal exceeds 128 digits")
                 tokens.append(Token(text, at))
             i = match.end()
     return tokens + [Token("", At(len(lines), len(lines[-1]) + 1))]
@@ -58,6 +56,15 @@ class Parser:
         self.domain = domain
         self.tokens = lex(source, domain=domain)
         self.i = 0
+        # Index matched parentheses once. Consecutive pairs around the
+        # same expression need only one recursive call, even for generated code.
+        self.closing = {}
+        openings = []
+        for i, token in enumerate(self.tokens):
+            if token.text == "(":
+                openings.append(i)
+            elif token.text == ")" and openings:
+                self.closing[openings.pop()] = i
 
     @property
     def token(self):
@@ -105,12 +112,17 @@ class Parser:
             self.error("expected a named type")
         return self.take().text
 
+    def integer(self):
+        # Keep mathematical literals as decimal text. The type checker
+        # knows whether a particular occurrence is a machine integer.
+        return self.take().text.lstrip("0") or "0"
+
     def base(self):
         at = self.token.at
         if self.accept("?"):
             text = "?" + self.base().value
         elif self.accept("["):
-            size = self.take().text if self.text.isdigit() else self.name()
+            size = self.integer() if self.text.isdigit() else self.name()
             self.need("]")
             text = "[" + size + "]" + self.base().value
         elif self.text in ("bool", "u8", "u32", "i32") or (
@@ -138,7 +150,7 @@ class Parser:
                 self.need("]")
                 text = f"Field[{inner}]"
             elif self.domain and self.accept("["):
-                arg = self.take().text if self.text.isdigit() else self.name()
+                arg = self.integer() if self.text.isdigit() else self.name()
                 self.need("]")
                 text = f"{text}[{arg}]"
         if self.accept("!"):
@@ -258,7 +270,7 @@ class Parser:
         cap_at = self.token.at
         if not self.text.isdigit():
             self.error("expected an integer arena capacity")
-        cap_tok = self.take().text
+        cap_tok = self.integer()
         self.need("]")
         self.need("of")
         node_at = self.token.at
@@ -279,7 +291,7 @@ class Parser:
         cap_at = self.token.at
         if not self.text.isdigit():
             self.error("expected an integer buf capacity")
-        cap_tok = self.take().text
+        cap_tok = self.integer()
         self.need("]")
         self.need("of")
         elem_node = self.base()
@@ -295,7 +307,7 @@ class Parser:
         cap_at = self.token.at
         if not self.text.isdigit():
             self.error("expected an integer symmap capacity")
-        cap_tok = self.take().text
+        cap_tok = self.integer()
         self.need("]")
         val_node = self.base() if self.accept("of") else Node("base", start.at, "u32")
         return Node("symmap_decl", start.at, name, (
@@ -539,7 +551,7 @@ class Parser:
                     if not self.text.isdecimal():
                         self.error(f"expected {fld} integer", code="BOUND")
                     v_at = self.token.at
-                    limits.append(Node("pair", f_at, fld, (Node("number", v_at, self.take().text),)))
+                    limits.append(Node("pair", f_at, fld, (Node("number", v_at, self.integer()),)))
                 self.need(")")
             self.need(";")
             spawns.append(Node("scope_spawn", sp_at, sp_name, (
@@ -614,7 +626,7 @@ class Parser:
                 v_at = self.token.at
                 if not self.text.isdecimal():
                     self.error(f"expected integer bound for {b_key}", code="BOUND")
-                return Node("model_bound", b_at, b_key, (Node("number", v_at, self.take().text),))
+                return Node("model_bound", b_at, b_key, (Node("number", v_at, self.integer()),))
             bounds = list(self.comma_list(")", _read_bound))
         self.need("{")
         init_at = self.token.at
@@ -1132,8 +1144,14 @@ class Parser:
             self.need(")")
             return Node("draw", start.at, kind_n.value)
         if self.accept("("):
+            outer = end = self.closing.get(self.i - 1)
+            while end is not None and self.closing.get(self.i) == end - 1:
+                self.take()
+                end -= 1
             value = self.expr()
             self.need(")")
+            while outer is not None and self.i <= outer:
+                self.need(")")
             return value
         if self.accept("["):
             return Node("array", start.at, "", self.comma_list("]", self.expr))
@@ -1153,7 +1171,7 @@ class Parser:
         if self.text in ("true", "false"):
             return Node("bool", start.at, self.take().text)
         if self.text.isdigit():
-            return Node("number", start.at, self.take().text)
+            return Node("number", start.at, self.integer())
         if self.accept("none"):
             return Node("none", start.at)
         name = self.typename() if TYPE.fullmatch(self.text) else self.name()
@@ -1259,7 +1277,7 @@ class Parser:
                     arr_items = self.comma_list("]", lambda: Node("name", self.token.at, self.name()))
                     v_node = Node("array", v_at, "", arr_items)
                 elif self.text.isdigit():
-                    v_node = Node("number", v_at, self.take().text)
+                    v_node = Node("number", v_at, self.integer())
                 else:
                     v_node = Node("name", v_at, self.name())
                 kv_pairs.append(Node("pair", k_at, k_name, (v_node,)))
@@ -1276,12 +1294,12 @@ class Parser:
         w_at = self.token.at
         if not self.text.isdigit():
             self.error("expected integer workgroup size W")
-        w_str = self.take().text
+        w_str = self.integer()
         self.need(",")
         s_at = self.token.at
         if not self.text.isdigit():
             self.error("expected integer shared tile size S")
-        s_str = self.take().text
+        s_str = self.integer()
         self.need("]")
         self.need("(")
         params = self.comma_list(")", lambda: self.named_type("param"))
@@ -1481,12 +1499,6 @@ def parse(source, style="rust", *, fragment="module", domain=False):
         else:
             raise ValueError("unknown fragment")
         p.end()
-        pending = [(root, 1)]
-        while pending:
-            node, depth = pending.pop()
-            if depth > 96:
-                raise Diagnostic("LIMIT", node.at, "expression nested too deeply")
-            pending.extend((child, depth + 1) for child in node.children)
         return root
     except RecursionError:
-        raise Diagnostic("LIMIT", p.token.at, "source nested too deeply") from None
+        raise Diagnostic("LIMIT", p.token.at, "parser exhausted the Python call stack") from None

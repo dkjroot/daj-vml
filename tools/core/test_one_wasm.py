@@ -62,8 +62,17 @@ class MixedWasm(unittest.TestCase):
         store = wasmtime.Store(self.image.engine)
         store.set_fuel(10000)
         instance = wasmtime.Instance(store, self.image.module, [])
+        exports = instance.exports(store)
+        # One allocation may use more than 1 MiB within the browser budget.
+        self.assertEqual(exports["alloc"](store, 131073), 8)
+        max_pages = exports["memory"].type(store).limits.max
+        self.assertEqual(max_pages, 64)
+        free = exports["arena_used"](store)
+        words_left = (max_pages * 65536 - free) // 8
         with self.assertRaises(wasmtime.Trap):
-            instance.exports(store)["alloc"](store, 131073)
+            exports["alloc"](store, words_left + 1)
+        self.assertEqual(exports["alloc"](store, words_left), free)
+        self.assertEqual(exports["memory"].size(store), max_pages)
 
     def test_checked_construction_and_unsigned(self):
         image = Image(self.lib, "checkout")

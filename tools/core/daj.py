@@ -366,7 +366,7 @@ def main(argv=None):
             p.add_argument("--timeout-ms", type=int, default=15000)
             p.add_argument("--json", action="store_true")
         if command == "prove":
-            p.add_argument("--length", type=int, help="one exact array length from 0 to 8")
+            p.add_argument("--length", type=int, help="one exact u32 array length")
             p.add_argument("--timeout-ms", type=int, default=15000)
         if command == "run":
             p.add_argument("--engine", choices=("surface", "core", "one"), default="surface",

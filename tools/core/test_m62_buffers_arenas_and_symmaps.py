@@ -20,6 +20,15 @@ from tree import Diagnostic
 
 class DynamicBuffersLargeArenasAndSymMapsTests(unittest.TestCase):
 
+    def test_array_capacity_follows_u32_length_type(self):
+        # Prove the boundary access symbolically, without allocating the array.
+        src = ("fn last(a: [1048577]u8) -> r: u8\n"
+               "  post r == a[1048576]\n{\n  a[1048576]\n}\n")
+        cat = Catalogue.from_module(src)
+        self.assertIn("last", cat.functions)
+        with self.assertRaises(Diagnostic):
+            Catalogue.from_module(src.replace("1048577", "4294967296"))
+
     def test_dynamic_byte_and_adt_buffers_without_padding_across_core_wasm_and_c99(self):
         src = (
             "type Tok = eof | ident(sym: u32) | num(val: u32) valid true\n"

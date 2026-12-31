@@ -29,6 +29,45 @@ class ArraySource(NamedTuple):
     body: str
 
 
+def _call_components(calls):
+    """Iterative Tarjan traversal in callee-first order, including recursion."""
+    index, low = {}, {}
+    stack, active = [], set()
+
+    def enter(name):
+        index[name] = low[name] = len(index)
+        active.add(name)
+        stack.append(name)
+        return name, iter(calls[name])
+
+    for root in sorted(calls):
+        if root in index:
+            continue
+        pending = [enter(root)]
+        while pending:
+            name, edges = pending[-1]
+            target = next(edges, None)
+            if target is not None:
+                if target not in index:
+                    pending.append(enter(target))
+                elif target in active:
+                    low[name] = min(low[name], index[target])
+                continue
+            pending.pop()
+            if pending:
+                parent = pending[-1][0]
+                low[parent] = min(low[parent], low[name])
+            if low[name] == index[name]:
+                component = []
+                while True:
+                    member = stack.pop()
+                    active.remove(member)
+                    component.append(member)
+                    if member == name:
+                        break
+                yield tuple(sorted(component))
+
+
 def array_leaf(source, header, timeout_ms):
     """Re-prove a closed pure leaf and require an identical One Core interface."""
     from core_import import migrate
@@ -402,38 +441,7 @@ class Catalogue:
             local_calls[name] = sorted(c for c in checker.calls if c in sources)
 
         # 2. Tarjan SCC decomposition in bottom-up topological order (callees before callers).
-        scc_index = {}
-        scc_low = {}
-        scc_stack = []
-        on_stack = set()
-        next_idx = 0
-        sccs = []
-
-        def strongconnect(v):
-            nonlocal next_idx
-            scc_index[v] = scc_low[v] = next_idx
-            next_idx += 1
-            scc_stack.append(v)
-            on_stack.add(v)
-            for w in local_calls[v]:
-                if w not in scc_index:
-                    strongconnect(w)
-                    scc_low[v] = min(scc_low[v], scc_low[w])
-                elif w in on_stack:
-                    scc_low[v] = min(scc_low[v], scc_index[w])
-            if scc_low[v] == scc_index[v]:
-                comp = []
-                while True:
-                    w = scc_stack.pop()
-                    on_stack.remove(w)
-                    comp.append(w)
-                    if w == v:
-                        break
-                sccs.append(tuple(sorted(comp)))
-
-        for name in sorted(sources):
-            if name not in scc_index:
-                strongconnect(name)
+        sccs = _call_components(local_calls)
 
         # 3. Verify and register each SCC.
         for scc_names in sccs:
@@ -744,37 +752,45 @@ class Catalogue:
 
     @staticmethod
     def _sources_detailed(path, *, ancestors=()):
-        path = path.resolve()
-        if path in ancestors or len(ancestors) >= 32:
-            raise Diagnostic("CYCLE", At(1, 1), "repeated or excessively deep catalogue base")
-        data = tomllib.loads(read(path))
-        parent = data.pop("base", None)
-        if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
-                or not isinstance(data["component"], list)):
-            raise ValueError("expected types, review and component entries")
-        types_batches, sources, reviews, owners = (
-            Catalogue._sources_detailed(path.parent / parent, ancestors=(*ancestors, path))
-            if parent else ([], {}, {}, {})
-        )
-        mod_owner = path.stem
-        if reviews.keys() & data["review"].keys():
-            raise ValueError("local decisions cannot override a base review")
-        reviews.update(data["review"])
-        for row in data["component"]:
-            if not isinstance(row, dict):
-                raise ValueError("expected a component table")
-            array = row.get("proof") == "array"
-            if array:
-                del row["proof"]
-            if set(row) != {"spec", "body"}:
-                raise ValueError("expected spec and body")
-            spec = read(path.parent / row["spec"])
-            node = function(spec)
-            require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
-            body = read(path.parent / row["body"])
-            sources[node.value] = ArraySource(spec, body) if array else (spec, body)
-            owners[node.value] = mod_owner
-        return [*types_batches, (mod_owner, read(path.parent / data["types"]) + "\n")], sources, reviews, owners
+        seen = set(ancestors)
+        chain = []
+        while True:
+            path = path.resolve()
+            if path in seen:
+                raise Diagnostic("CYCLE", At(1, 1), f"repeated catalogue base {path.name}")
+            seen.add(path)
+            data = tomllib.loads(read(path))
+            parent = data.pop("base", None)
+            if (set(data) != {"types", "review", "component"} or not isinstance(data["review"], dict)
+                    or not isinstance(data["component"], list)):
+                raise ValueError("expected types, review and component entries")
+            chain.append((path, data))
+            if not parent:
+                break
+            path = path.parent / parent
+
+        types_batches, sources, reviews, owners = [], {}, {}, {}
+        for path, data in reversed(chain):
+            mod_owner = path.stem
+            if reviews.keys() & data["review"].keys():
+                raise ValueError("local decisions cannot override a base review")
+            reviews.update(data["review"])
+            for row in data["component"]:
+                if not isinstance(row, dict):
+                    raise ValueError("expected a component table")
+                array = row.get("proof") == "array"
+                if array:
+                    del row["proof"]
+                if set(row) != {"spec", "body"}:
+                    raise ValueError("expected spec and body")
+                spec = read(path.parent / row["spec"])
+                node = function(spec)
+                require(node, node.value not in sources, f"duplicate function {node.value}", "NAME")
+                body = read(path.parent / row["body"])
+                sources[node.value] = ArraySource(spec, body) if array else (spec, body)
+                owners[node.value] = mod_owner
+            types_batches.append((mod_owner, read(path.parent / data["types"]) + "\n"))
+        return types_batches, sources, reviews, owners
 
     @staticmethod
     def sources(path, *, ancestors=()):
@@ -816,33 +832,42 @@ class Catalogue:
         proof_cache=None,
         tier1: bool = False,
     ) -> "Catalogue | None":
+        # Walk imports in source order and compile on the way back out.
+        # A long dependency chain shouldn't consume the Python call stack.
         acc = base_catalogue
-        for u_node in use_nodes:
-            mod_path = cls._find_use_module_path(u_node.value, search_paths, at=u_node.at)
-            if mod_path in import_stack:
-                chain = " -> ".join(
-                    [*(p.name[:-9] if p.name.endswith(".spec.daj") else p.stem for p in import_stack),
-                     mod_path.name[:-9] if mod_path.name.endswith(".spec.daj") else mod_path.stem]
-                )
-                raise Diagnostic("E-IMPORT-CYCLE", u_node.at, f"cyclic module import: {chain}")
-            if mod_path in loaded_paths:
+        loaded = set(loaded_paths)
+        active = dict.fromkeys(import_stack)
+        pending = [(iter(use_nodes), search_paths, None)]
+        while pending:
+            edges, roots, current = pending[-1]
+            u_node = next(edges, None)
+            if u_node is not None:
+                target = cls._find_use_module_path(u_node.value, roots, at=u_node.at)
+                if target in active:
+                    chain = " -> ".join(p.name.removesuffix(".daj").removesuffix(".spec")
+                                        for p in (*active, target))
+                    raise Diagnostic("E-IMPORT-CYCLE", u_node.at, f"cyclic module import: {chain}")
+                if target not in loaded:
+                    active[target] = None
+                    src = read(target)
+                    ast = parse(src, domain=True)
+                    uses = tuple(c for c in ast.children if c.tag == "use_decl")
+                    paths = tuple(dict.fromkeys((target.parent, *roots)))
+                    pending.append((iter(uses), paths, (target, src, ast, uses)))
                 continue
-            mod_src = read(mod_path)
-            mod_stem = mod_path.name[:-9] if mod_path.name.endswith(".spec.daj") else mod_path.stem
-            acc = cls.from_module(
-                mod_src,
-                module_name=mod_stem,
-                timeout_ms=timeout_ms,
-                pure=pure if acc is None else None,
-                base_catalogue=acc,
-                draft=draft,
-                search_paths=(mod_path.parent, *search_paths),
-                _import_stack=(*import_stack, mod_path),
-                _loaded_paths=loaded_paths,
-                proof_cache=proof_cache,
-                tier1=tier1,
+
+            pending.pop()
+            if current is None:
+                continue
+            path, src, ast, uses = current
+            acc = cls._from_linked_module(
+                src, ast, uses, module_name=path.name.removesuffix(".daj").removesuffix(".spec"),
+                timeout_ms=timeout_ms, pure=pure if acc is None else None,
+                base_catalogue=acc, previous=None, draft=draft, proof_cache=proof_cache, tier1=tier1,
             )
-            loaded_paths.append(mod_path)
+            del active[path]
+            loaded.add(path)
+            loaded_paths.append(path)
         return acc
 
     @classmethod
@@ -851,11 +876,6 @@ class Catalogue:
                     draft: bool = False, search_paths=(), cache_dir=None, proof_cache=None,
                     tier1: bool = False, _import_stack=(), _loaded_paths=None) -> "Catalogue":
         """Compile and verify a unified multi-item `.daj` module (resolving any `use` imports) into a `Catalogue`."""
-        from fmt import _Emitter, _brace_map
-        from parser import lex as _lex
-        from unified_device import compile_module_device
-        from unified_platform import ast_uses_guarded, compile_module_platform, preprocess_guarded_ast
-
         if proof_cache is None and cache_dir is not None:
             from proof_cache import ProofCache
             proof_cache = ProofCache(Path(cache_dir))
@@ -879,6 +899,19 @@ class Catalogue:
             )
             if base_catalogue is not None:
                 pure = None
+        return cls._from_linked_module(
+            source, raw_ast, use_nodes, module_name=module_name, timeout_ms=timeout_ms, pure=pure,
+            previous=previous, base_catalogue=base_catalogue, draft=draft, proof_cache=proof_cache, tier1=tier1,
+        )
+
+    @classmethod
+    def _from_linked_module(cls, source, raw_ast, use_nodes, *, module_name, timeout_ms, pure,
+                            previous, base_catalogue, draft, proof_cache, tier1):
+        from fmt import _Emitter, _brace_map
+        from parser import lex as _lex
+        from unified_device import compile_module_device
+        from unified_platform import ast_uses_guarded, compile_module_platform, preprocess_guarded_ast
+
         from cap_bundles import ast_uses_bundles_or_multicap, preprocess_bundle_ast
 
         bundle_specs = {}

@@ -30,11 +30,13 @@ ARENA = f"""(memory (export "memory") 1 64)
   (if (i64.lt_s (global.get $fuel) (i64.const 0)) (then (i32.const 5) (call $fail))))
 (func $alloc (export "alloc") (param $words i64) (result i64)
   (local $p i32) (local $end i32) (local $need i32)
-  (if (i64.gt_u (local.get $words) (i64.const 131072)) (then unreachable))
+  (if (i64.gt_u (local.get $words)
+        (i64.extend_i32_u (i32.shr_u (i32.xor (global.get $free) (i32.const -1)) (i32.const 3))))
+    (then unreachable))
   (local.set $p (global.get $free))
   (local.set $end (i32.add (local.get $p)
     (i32.shl (i32.wrap_i64 (local.get $words)) (i32.const 3))))
-  (local.set $need (i32.shr_u (i32.add (local.get $end) (i32.const 65535)) (i32.const 16)))
+  (local.set $need (i32.add (i32.shr_u (i32.sub (local.get $end) (i32.const 1)) (i32.const 16)) (i32.const 1)))
   (if (i32.gt_u (local.get $need) (memory.size)) (then
     (if (i32.eq (memory.grow (i32.sub (local.get $need) (memory.size))) (i32.const -1))
       (then unreachable))))
@@ -45,6 +47,7 @@ ARENA = f"""(memory (export "memory") 1 64)
 (func $arena_used (export "arena_used") (result i32)
   (global.get $free))
 (func $alloc_bytes (export "alloc_bytes") (param $n i64) (result i64)
+  (if (i64.gt_u (local.get $n) (i64.const 4294967295)) (then unreachable))
   (call $alloc (i64.shr_u (i64.add (local.get $n) (i64.const 7)) (i64.const 3))))
 (func $box (param $v i64) (result i64) (local $p i64)
   (local.set $p (call $alloc (i64.const 1)))
@@ -122,12 +125,9 @@ def _effective_budget(max_items: int) -> int:
 def _arena_wat(max_items: int) -> str:
     if max_items <= MAX_ITEMS:
         return ARENA
-    max_words = max(131072, max_items * 40)
-    max_pages = min(16384, max(256, (max_words * 32 + 65535) // 65536))
     eff_b = _effective_budget(max_items)
     return (
-        ARENA.replace('(memory (export "memory") 1 64)', f'(memory (export "memory") 1 {max_pages})')
-        .replace("(i64.const 131072)", f"(i64.const {max_words})")
+        ARENA.replace('(memory (export "memory") 1 64)', '(memory (export "memory") 1 65536)')
         .replace(f"(i64.const {BUDGET})", f"(i64.const {eff_b})")
     )
 
@@ -150,18 +150,19 @@ class Emitter:
         self.vir_perceus: dict[str, dict] = {}
         self.tags = ["", "invalid"] + sorted({v for t in lib.types.values() for v in t.errors} - {"invalid"})
 
-        def visit(k):
-            if k in self.names:
-                return
+        pending = [name]
+        seen = set()
+        while pending:
+            k = pending.pop()
+            if k in seen:
+                continue
+            seen.add(k)
             fn = lib.functions[k]
             if lib.records[k].get("replacement"):
                 unsupported(fn, "deprecated entries")
             self.names.append(k)
-            for node in walk(fn.body):
-                if node.op == "call":
-                    visit(node.value)
+            pending.extend(reversed([node.value for node in walk(fn.body) if node.op == "call"]))
 
-        visit(name)
         max_fixed = 0
         seen_types = set()
 

@@ -323,13 +323,13 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
   let mut err_ln: u32 = mt.d_lines[fn_idx];
   let p_first: u32 = mt.d_first_item[fn_idx];
   let p_cnt: u32 = mt.d_item_cnt[fn_idx];
-  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 64 {
+  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 256 {
     err_kind = 8;
   } else {
     let mut pi: u32 = 0;
     let mut p_ok: u32 = 1;
     while p_ok == 1 and pi < p_cnt
-      inv pi <= p_cnt and p_cnt <= 64 and sc_cnt == pi and p_first + p_cnt <= 2048 and p_ok <= 1
+      inv pi <= p_cnt and p_cnt <= 256 and sc_cnt == pi and p_first + p_cnt <= 2048 and p_ok <= 1
       measure p_cnt - pi + p_ok
     {
       let it_i: u32 = p_first + pi;
@@ -356,6 +356,7 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
     let err_d: u32 = mt_lookup_decl(mt, fn_err_s);
     if err_d >= mt.decl_count or mt.d_kinds[err_d] != 3 { err_kind = 7; }
   }
+  if include_res_var and sc_cnt >= 256 { return err(table_full(err_ln)); }
   if err_kind == 0 and include_res_var and sc_cnt < 256 {
     sc_syms[sc_cnt] = mt.d_res_var[fn_idx];
     sc_tys[sc_cnt] = if fn_err_s > 0 { 11 } else { fn_ret_c };
@@ -1011,7 +1012,7 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
                       if st_tag == 22 {
                         let tc: u8 = ast.tys[st_cur];
                         let ts: u64 = ast.tsyms[st_cur];
-                        if not mt_type_ref_valid(mt, tc, ts) or ast.nums[st_cur] > 16777216 or wsp + 4 > 2048 {
+                        if not mt_type_ref_valid(mt, tc, ts) or ast.nums[st_cur] > 4294967295 or wsp + 4 > 2048 {
                           err_kind = if not mt_type_ref_valid(mt, tc, ts) { 7 } else { 9 };
                           err_ln = st_ln;
                         } else {

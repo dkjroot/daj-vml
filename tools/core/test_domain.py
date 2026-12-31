@@ -26,6 +26,32 @@ def build(declarations, *items):
     return Catalogue(declarations, sources, reviews)
 
 
+class CatalogueSizeTests(unittest.TestCase):
+    def test_call_graph_continues_past_python_stack_depth(self):
+        from domain_library import _call_components
+        names = [f"f{i:04}" for i in range(5000)]
+        calls = {name: [names[i+1]] for i, name in enumerate(names[:-1])}
+        calls[names[-1]] = [names[-2]]
+        self.assertEqual(list(_call_components(calls)),
+                         [tuple(names[-2:]), *((name,) for name in reversed(names[:-2]))])
+
+    def test_catalogue_base_chain_only_rejects_real_cycles(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "types.daj").write_bytes(b"# shared")
+            header = 'types = "types.daj"\ncomponent = []\n[review]\n'
+            for i in range(40):
+                base = f'base = "c{i-1}.toml"\n' if i else ""
+                path = root / f"c{i}.toml"
+                path.write_text(base + header, newline="\n")
+            self.assertEqual(Catalogue.sources(path)[0], "# shared\n" * 40)
+            (root / "c0.toml").write_text('base = "c39.toml"\n' + header, newline="\n")
+            with self.assertRaisesRegex(Diagnostic, "CYCLE"):
+                Catalogue.sources(path)
+
+
 class Domains(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

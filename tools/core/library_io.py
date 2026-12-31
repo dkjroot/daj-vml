@@ -10,9 +10,7 @@ from tree import At, Diagnostic
 def read(path, limit=None):
     """Read DAJ sources at their actual size. Preserve explicit caller and data budgets."""
     if limit is None:
-        if path.suffix.lower() == ".daj":
-            return path.read_bytes().decode("utf-8-sig")
-        limit = 262144
+        return path.read_bytes().decode("utf-8-sig")
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -47,16 +45,11 @@ def manifest(path):
                         "body": read(path.parent / row["body"])})
 
 
-LIMIT = 8 * 1024 * 1024
-
-
 def save(library, path):
     from discovery import digest
     data = dict(format=2, snapshot=library.snapshot, sources=library.sources(),
                 records=library.records)
     bundle = json.dumps(dict(data, checksum=digest(data)), indent=2) + "\n"
-    if len(bundle) > LIMIT:
-        raise Diagnostic("LIMIT", At(1, 1), "library exceeds 8 MiB")
     # Never overwrite a pinned library, even for an implementation update.
     with path.open("x", encoding="utf-8", newline="\n") as f:
         f.write(bundle)
@@ -65,7 +58,7 @@ def save(library, path):
 def load(path):
     from discovery import digest
     from library import Library, Source, declaration
-    data = json.loads(read(path, LIMIT), object_pairs_hook=distinct)
+    data = json.loads(read(path), object_pairs_hook=distinct)
     if not isinstance(data, dict):
         raise Diagnostic("PIN", At(1, 1), "expected a library bundle")
     checksum = data.pop("checksum", None)

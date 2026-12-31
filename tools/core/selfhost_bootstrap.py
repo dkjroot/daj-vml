@@ -23,6 +23,7 @@ from hashlib import sha256
 import importlib.metadata
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import platform
 import sys
 import time
@@ -36,6 +37,8 @@ from canonical_wasm import (
     compile_canonical_wasm_from_file,
     resolve_module_dag_sources,
 )
+from compiler_storage import specialize
+from core_ir import array_dim
 from domain_library import Catalogue
 from library_io import read as read_utf8
 from one_wasm import Arena, Image
@@ -71,17 +74,17 @@ def sh_hash_ident(name: str) -> int:
     return h
 
 
-def pack_compiler_src_buf(text: str | bytes) -> dict[str, Any]:
+def pack_compiler_src_buf(text: str | bytes, capacity: int = COMPILER_SRC_CAP) -> dict[str, Any]:
     raw = text if isinstance(text, bytes) else text.encode("utf-8")
-    if len(raw) > COMPILER_SRC_CAP:
+    if len(raw) > capacity:
         raise Diagnostic(
             "LIMIT",
             At(1, 1),
-            f"source length {len(raw)} bytes exceeds SrcBuf[{COMPILER_SRC_CAP}] capacity",
+            f"source length {len(raw)} bytes exceeds SrcBuf[{capacity}] capacity",
         )
     return {
         "used": len(raw),
-        "data": raw + (b"\x00" * (COMPILER_SRC_CAP - len(raw))),
+        "data": raw + (b"\x00" * (capacity - len(raw))),
     }
 
 
@@ -157,12 +160,17 @@ def run_compiler_arena(
     indices: list[int] | None = None,
 ) -> dict[str, Any]:
     """Run the self-hosted compiler, formatter, SMT emitter or binary certificate kernel."""
-    src_val = pack_compiler_src_buf(source_text)
+    capacity = int(array_dim(dict(arena.types["SrcBuf"].fields)["data"]))
+    slots = int(array_dim(dict(arena.types["ModTable"].fields)["d_kinds"]))
+    src_val = pack_compiler_src_buf(source_text, capacity)
     entry_sym = sh_hash_ident(entry_fn_name)
     t0 = time.perf_counter()
     arena.reset()
     src_ptr = arena.put("SrcBuf", src_val)
-    index_ptr = arena.put("[256]u32", indices if indices is not None else [0] * 256)
+    indices = indices or []
+    if len(indices) > slots:
+        raise Diagnostic("LIMIT", At(1, 1), "compiler interface table exhausted")
+    index_ptr = arena.put(f"[{slots}]u32", indices + [0] * (slots - len(indices)))
     out_ptr = arena.exports["run"](arena.store, mode, src_ptr, entry_sym, index_ptr)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     arena_bytes = arena.arena_used_bytes()
@@ -413,7 +421,69 @@ def verify_selfhost_bootstrap(
     }
 
 
-def _compile_units(bundle: SelfHostCompilerBundle, compiler: CanonicalWasmCompiler, entry: str) -> dict:
+_STORAGE_ERRORS = {"token_limit", "ast_full", "table_full", "code_buf_full", "out_buf_full"}
+
+
+class CompilerWorkspace:
+    """Grow scratch space on demand. Keep the ordinary bootstrap reproducible."""
+
+    def __init__(self, bundle: SelfHostCompilerBundle, cache_dir: Path | None):
+        self.bundle = bundle
+        self.cache_dir = cache_dir
+        self.image = bundle.stage2_image
+        self.factor = 1
+        self.digests = {bundle.stage2_sha256}
+
+    def _grow(self, factor: int):
+        # The lexer stores eight arrays in a single wasm32 linear memory.
+        # Even with packed byte fields, its other six columns need 8 bytes each.
+        if 114688 * factor * (2 + 6 * 8) > 2**32:
+            raise Diagnostic("LIMIT", At(1, 1), "compiler token arrays exceed the wasm32 address space")
+        with TemporaryDirectory() as tmp:
+            for name, path, src in self.bundle.dag_modules:
+                (Path(tmp) / path.name).write_text(specialize(name, src, factor),
+                                                   encoding="utf-8", newline="\n")
+            entry = Path(tmp) / TOOLCHAIN_PATH.name
+            cache = ProofCache(self.cache_dir) if self.cache_dir is not None else None
+            cat = Catalogue.load(entry, timeout_ms=25000, proof_cache=cache)
+            sources = [src for _, _, src in resolve_module_dag_sources(entry)]
+        # The standard DAJ compiler builds the larger compiler. Only use
+        # its binary after verifying parity with the reference emitter.
+        base = self.bundle
+        result = run_compiler_arena(base.stage2_image.arena, base.catalogue,
+                                    "\n".join(sources), COMPILER_ENTRY_FN)
+        if not result["ok"] or result["wasm_bytes"] != CanonicalWasmCompiler(sources).compile_module(COMPILER_ENTRY_FN):
+            raise Diagnostic("WASM", At(1, 1), "resized compiler failed bootstrap parity")
+        self.image = CanonicalWasmImage(cat, COMPILER_ENTRY_FN, result["wasm_bytes"],
+                                        max_items=COMPILER_SRC_CAP * factor)
+        self.digests.add(self.image.digest)
+        self.factor = factor
+
+    def run(self, source: str | bytes, *, mode: int, name: str = "", indices=None) -> dict:
+        raw = source if isinstance(source, bytes) else source.encode("utf-8")
+        factor = self.factor
+        while len(raw) > COMPILER_SRC_CAP * factor or len(indices or ()) > 256 * factor:
+            factor *= 2
+        while True:
+            if factor > self.factor:
+                self._grow(factor)
+            result = run_compiler_arena(self.image.arena, self.image.library, raw, name,
+                                        mode=mode, indices=indices)
+            if result["ok"] or mode == 3 or result["error"]["variant"] not in _STORAGE_ERRORS:
+                return result
+            # Some unsupported constructs share a storage error in the
+            # bootstrap ABI. Stop when even one slot per token would fit.
+            from parser import lex
+            tokens = len(lex(source, domain=True))
+            variant = result["error"]["variant"]
+            if variant == "table_full" and tokens <= 256 * factor:
+                return result
+            if variant == "ast_full" and tokens <= 1024 * factor:
+                return result
+            factor *= 2
+
+
+def _compile_units(workspace: CompilerWorkspace, compiler: CanonicalWasmCompiler, entry: str) -> dict:
     """Bound Stage 2 working storage by one function and its direct interfaces.
 
     The host orders and links the units. DAJ still checks every body, including
@@ -448,10 +518,7 @@ def _compile_units(bundle: SelfHostCompilerBundle, compiler: CanonicalWasmCompil
         indices = [0] * len(types) + [slots.get(c, 0) for c in callees]
         # Unlinked functions still need checking. Their output is discarded.
         indices.append(slots.get(name, PRELUDE_FUNC_COUNT + 1))
-        if len(indices) > 256:
-            raise Diagnostic("LIMIT", node.at, f"{name} needs more interfaces than one Stage 2 unit can hold")
-        result = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, source, name,
-                                    mode=4, indices=indices + [0] * (256 - len(indices)))
+        result = workspace.run(source, mode=4, name=name, indices=indices)
         if not result["ok"]:
             result["error"]["function"] = name
             return result
@@ -481,13 +548,12 @@ def compile_project_with_stage2(
     res = None
     if len(concat_src.encode("utf-8")) <= COMPILER_SRC_CAP:
         res = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, concat_src, entry_fn)
-    separate = res is None or (not res["ok"] and res["error"]["variant"] in {
-        "token_limit", "table_full", "code_buf_full", "out_buf_full"
-    })
+    separate = res is None or (not res["ok"] and res["error"]["variant"] in _STORAGE_ERRORS)
+    workspace = CompilerWorkspace(bundle, cache_dir)
     compiler = None
     if separate:
         compiler = CanonicalWasmCompiler([src for _, _, src in dag])
-        res = _compile_units(bundle, compiler, entry_fn)
+        res = _compile_units(workspace, compiler, entry_fn)
     if not res["ok"]:
         return {
             "ok": False,
@@ -518,6 +584,8 @@ def compile_project_with_stage2(
         "modules_linked": [name for name, _, _ in dag],
         "linker": "python" if separate else "stage2",
         "compiler_stage2_sha256": bundle.stage2_sha256,
+        "compiler_images": sorted(workspace.digests),
+        "compiler_storage_factor": workspace.factor,
         "wasm_size_bytes": len(wasm_bytes),
         "sha256": res["sha256"],
         "matches_python_canonical_bit_for_bit": py_parity,

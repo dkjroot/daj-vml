@@ -25,8 +25,7 @@ from tree import At, Diagnostic, Node
 
 PRELUDE_FUNC_COUNT = 17
 DEFAULT_FUEL = 1_000_000_000
-MAX_ALLOC_WORDS = 16_777_216
-MAX_MEM_PAGES = 16384
+MAX_MEM_PAGES = 2**32 // 65536  # wasm32 linear address space, grown as needed
 
 PRIM_CODES = {"u8": 1, "u32": 2, "i32": 3, "u64": 4, "bool": 5}
 
@@ -62,7 +61,7 @@ def _wasm_section(sec_id: int, payload: bytes) -> bytes:
     return bytes([sec_id]) + uleb128(len(payload)) + payload
 
 
-def _build_fixed_type_section() -> bytes:
+def _build_type_section(extra_arities=()) -> bytes:
     entries: list[bytes] = [
         b"\x60\x01\x7f\x00",              # 0: (i32) -> ()
         b"\x60\x01\x7e\x00",              # 1: (i64) -> ()
@@ -71,7 +70,8 @@ def _build_fixed_type_section() -> bytes:
         b"\x60\x00\x01\x7f",              # 4: () -> (i32)
         b"\x60\x03\x7e\x7e\x7e\x01\x7f",  # 5: (i64, i64, i64) -> (i32)
     ]
-    for k in range(13):                   # 6..18: (i64^k) -> (i64)
+    # Preserve the bootstrap prefix. Add just the wider signatures in use.
+    for k in (*range(13), *extra_arities):
         entries.append(b"\x60" + uleb128(k) + (b"\x7e" * k) + b"\x01\x7e")
     return _wasm_section(1, uleb128(len(entries)) + b"".join(entries))
 
@@ -138,10 +138,12 @@ def _build_prelude_code_bodies() -> tuple[bytes, ...]:
         # 2: $alloc(words: i64) -> i64 (3 i32 locals: 1=$p, 2=$end, 3=$need)
         (
             b"\x01\x03\x7f"
-            b"\x20\x00\x42" + sleb128(MAX_ALLOC_WORDS) + b"\x56\x04\x40\x00\x0b"
+            # words <= (UINT32_MAX - free) >> 3, checked before narrowing.
+            b"\x20\x00\x23\x00\x41\x7f\x73\x41\x03\x76\xad\x56\x04\x40\x00\x0b"
             b"\x23\x00\x21\x01"
             b"\x20\x01\x20\x00\xa7\x41\x03\x74\x6a\x21\x02"
-            b"\x20\x02\x41" + sleb128(65535) + b"\x6a\x41\x10\x76\x21\x03"
+            # Page count = ((end - 1) >> 16) + 1. end is always >= 8.
+            b"\x20\x02\x41\x01\x6b\x41\x10\x76\x41\x01\x6a\x21\x03"
             b"\x20\x03\x3f\x00\x4b\x04\x40"
             b"\x20\x03\x3f\x00\x6b\x40\x00\x41\x7f\x46\x04\x40\x00\x0b"
             b"\x0b"
@@ -152,8 +154,9 @@ def _build_prelude_code_bodies() -> tuple[bytes, ...]:
         b"\x00\x41\x08\x24\x00\x0b",
         # 4: $arena_used() -> i32: global.get 0; end
         b"\x00\x23\x00\x0b",
-        # 5: $alloc_bytes(n: i64) -> i64: local.get 0; i64.const 7; i64.add; i64.const 3; i64.shr_u; call 2; end
-        b"\x00\x20\x00\x42\x07\x7c\x42\x03\x88\x10\x02\x0b",
+        # 5: $alloc_bytes(n: i64) -> i64: reject non-u32 sizes before rounding.
+        (b"\x00\x20\x00\x42" + sleb128(2**32 - 1) + b"\x56\x04\x40\x00\x0b"
+         b"\x20\x00\x42\x07\x7c\x42\x03\x88\x10\x02\x0b"),
         # 6: $copy_words(src: i64, n: i64) -> i64 (1 i64 local: 2=$dst)
         (
             b"\x01\x01\x7e"
@@ -208,7 +211,6 @@ def _build_prelude_code_bodies() -> tuple[bytes, ...]:
     return tuple(uleb128(len(body)) + body for body in raw_bodies)
 
 
-FIXED_TYPE_SECTION = _build_fixed_type_section()
 FIXED_MEMORY_SECTION = _build_fixed_memory_section()
 FIXED_GLOBAL_SECTION = _build_fixed_global_section()
 FIXED_EXPORT_SECTION = _build_fixed_export_section()
@@ -254,28 +256,35 @@ def resolve_module_dag_sources(entry_path: Path, search_paths: tuple[Path, ...] 
     visited: set[Path] = set()
     ordered: list[tuple[str, Path, str]] = []
 
-    def dfs(p: Path) -> None:
-        rp = p.resolve()
+    active: set[Path] = set()
+    pending = [(entry_path.resolve(), None)]
+    while pending:
+        rp, src = pending.pop()
+        if src is not None:
+            active.remove(rp)
+            visited.add(rp)
+            ordered.append((rp.stem, rp, src))
+            continue
         if rp in visited:
-            return
-        visited.add(rp)
+            continue
+        active.add(rp)
         src = read_utf8(rp)
+        pending.append((rp, src))
         ast = parse(src, fragment="module", domain=True)
-        for item in ast.children:
-            if item.tag == "use_decl":
-                rel_parts = item.value.split("::")
-                found: Path | None = None
-                for rdir in roots:
-                    cand = rdir.joinpath(*rel_parts).with_suffix(".daj")
-                    if cand.is_file():
-                        found = cand
-                        break
-                if found is None:
-                    raise Diagnostic("LINK", item.at, f"cannot find module {item.value}")
-                dfs(found)
-        ordered.append((rp.stem, rp, src))
-
-    dfs(entry_path)
+        for item in reversed(ast.children):
+            if item.tag != "use_decl":
+                continue
+            rel_parts = item.value.split("::")
+            for root in roots:
+                candidate = root.joinpath(*rel_parts).with_suffix(".daj")
+                if candidate.is_file():
+                    target = candidate.resolve()
+                    if target in active:
+                        raise Diagnostic("CYCLE", item.at, f"cyclic import of {item.value}")
+                    pending.append((target, None))
+                    break
+            else:
+                raise Diagnostic("LINK", item.at, f"cannot find module {item.value}")
     return ordered
 
 
@@ -505,10 +514,11 @@ class CanonicalWasmCompiler:
         if len(linked) != len(bodies):
             raise ValueError("missing function body")
         func_type_indices = list(PRELUDE_FUNC_TYPE_INDICES)
-        for fname in linked:
-            p_cnt = len(self.fns[fname].params)
-            assert p_cnt <= 12, f"{fname} has {p_cnt} > 12 params"
-            func_type_indices.append(6 + p_cnt)
+        arities = [len(self.fns[name].params) for name in linked]
+        type_indices = {k: 6 + k for k in range(13)}
+        extra = sorted(set(arities) - type_indices.keys())
+        type_indices.update({n: i for i, n in enumerate(extra, start=6 + len(type_indices))})
+        func_type_indices.extend(type_indices[n] for n in arities)
         func_sec = _wasm_section(
             3,
             uleb128(len(func_type_indices)) + b"".join(uleb128(ti) for ti in func_type_indices),
@@ -522,7 +532,7 @@ class CanonicalWasmCompiler:
 
         wasm_bytes = (
             b"\x00asm\x01\x00\x00\x00"
-            + FIXED_TYPE_SECTION
+            + _build_type_section(extra)
             + func_sec
             + FIXED_MEMORY_SECTION
             + FIXED_GLOBAL_SECTION

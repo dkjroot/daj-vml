@@ -97,7 +97,6 @@ class Proof:
         self.obligations = 0
         self.kinds = {}
         self.posts = []
-        self.steps = 0
 
     def query(self, node, condition):
         remaining = int((self.deadline - time.monotonic()) * 1000)
@@ -126,8 +125,15 @@ class Proof:
             size, scalar = kind[1:].split("]", 1)
             if size != self.size or scalar not in BOUNDS:
                 unsupported(node, "expected a flat numeric array of the selected size")
-            value = tuple(z3.FreshInt(name) for _ in range(self.length))
-            state = state.where(z3.And(*(limits(v, scalar) for v in value)))
+            items, bounds = [], []
+            for _ in range(self.length):
+                if time.monotonic() > self.deadline:
+                    raise Diagnostic("UNKNOWN", node.at, "proof time limit reached")
+                item = z3.FreshInt(name)
+                items.append(item)
+                bounds.append(limits(item, scalar))
+            value = tuple(items)
+            state = state.where(z3.And(*bounds))
         elif kind == "bool":
             value = z3.FreshBool(name)
         elif kind in BOUNDS:
@@ -187,8 +193,7 @@ class Proof:
         unsupported(node, "unmodelled call")
 
     def expr(self, state, node, logic=False):
-        self.steps += 1
-        if self.steps > 50000 or time.monotonic() > self.deadline:
+        if time.monotonic() > self.deadline:
             raise Diagnostic("UNKNOWN", node.at, "symbolic work limit reached")
         tag, value, children = node.tag, node.value, node.children
 
@@ -196,7 +201,7 @@ class Proof:
             return self.expr(env, expr, logic)
 
         if tag == "number":
-            return z3.IntVal(int(value))
+            return z3.IntVal(value)
         if tag == "bool":
             return z3.BoolVal(value == "true")
         if tag == "none":
@@ -343,8 +348,6 @@ class Proof:
         states = [entry]
         for node in block.children:
             states = [out for current in states for out in self.step(current, node)]
-            if len(states) > 256:
-                raise Diagnostic("UNKNOWN", node.at, "too many control-flow paths")
         return [state.leave(entry) for state in states]
 
     def prove(self):
@@ -383,10 +386,10 @@ class Proof:
 
 def prove(module, *, length=None, timeout_ms=15000):
     """Return a count only if every symbolic obligation for this exact shape closed."""
-    if length is not None and (type(length) is not int or not 0 <= length <= 8):
-        raise ValueError("select a length from 0 to 8")
-    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 120000:
-        raise ValueError("select a time limit from 1 to 120000 ms")
+    if length is not None and (type(length) is not int or not 0 <= length <= BOUNDS["u32"][1]):
+        raise ValueError("select a u32 array length")
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= BOUNDS["u32"][1]:
+        raise ValueError("select a positive u32 time limit in milliseconds")
     try:
         return Proof(module, length, timeout_ms).prove()
     except z3.Z3Exception as exc:

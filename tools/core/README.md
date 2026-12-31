@@ -1194,7 +1194,7 @@ nothing about length four. This tool has no proof certificate checker.
 Neither the translator nor its agreement with the interpreter has been
 formally verified. A successful result is experimental evidence.
 
-Use lengths 0 through 8, one per invocation. The supported proof fragment
+Choose one exact `u32` length per invocation. The supported proof fragment
 includes bounded scalar parameters, one shared array size, flat numeric
 arrays, numeric option results, direct local updates, branching, while
 loops and clauses over subranges of the selected indices. Array literals
@@ -2278,7 +2278,7 @@ compilers, verifiers and database clients directly in DAJ:
   fields in `try ... else { bad_tok(ln) => ..., }`, and support grouped match
   arms and `_` payload wildcards.
 - **Fixed-capacity record arrays `[K]T`, `buf`, `16,384+` `arena`s and `symmap` ([test_m62_buffers_arenas_and_symmaps.py](test_m62_buffers_arenas_and_symmaps.py)):**
-  records can hold `[K]Elem` fields up to `1,048,576` items, `buf Name[Cap] of Elem`
+  record fields `[K]Elem` take a positive `u32` length, `buf Name[Cap] of Elem`
   tracks dynamic `0..used` slices without header padding (plus rolling byte-slice
   hashes), `arena Name[Cap] of Node as Id` scales to `16,384+` self-referential
   AST nodes, and `symmap Name[Cap] (of Val)?` gives a verified open-addressed
@@ -2415,7 +2415,7 @@ compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
 - **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 85 verified functions):**
-  [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (512 KiB packed-byte lexer,
+  [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
   formatter with re-lex token-preservation check),
@@ -2482,8 +2482,8 @@ and branches are outside this subset. Keep using the full verifier for those.
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.
 Building the compiler still uses Z3. The replay itself uses checked unsigned
-64-bit products and separate positive and negative totals, with room for 64
-rows and 32 variables per witness. If you need more, the [ordinary certificate
+64-bit products and separate positive and negative totals, with one byte each
+for the row and variable counts in DAJC v1 (up to 255 each). If you need more, the [ordinary certificate
 checker](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests)
 uses arbitrary-precision integers.
 
@@ -2546,17 +2546,26 @@ to change the instruction and file budgets.
 
 ### How large can a program be?
 
-The Python parser and source reader no longer cut off a file at 65,536
-characters or 256 KiB. The self-hosted compiler normally works on the whole
-project in one go. If the combined source, tokens, declarations or output
-outgrow its buffers, `selfhost compile` switches to separate compilation.
-DAJ checks each function and emits its code with the final call indices.
-Python assembles the Wasm sections and checks every byte against the
-reference build. The JSON report says which linker ran. The bootstrap still
-uses the whole-project DAJ path.
+You don't have to split a source file to keep it under a particular size.
+The parser reads the whole file. Array lengths and buffer capacities have
+to fit their `u32` counters. The target still needs enough memory to hold
+the values you actually use.
 
-A single unit must still fit in memory. This build has room for 512 KiB of
-source, 114,688 tokens, 256 declarations including types and direct callees,
-12,288 syntax nodes and 64 KiB of code per function. The total program can
-be larger. The formatter and SMT exporter still work on one buffer at a time.
-`selfhost check` reports open proofs even when it can compile the program.
+`selfhost compile` tries the whole project first. If it runs out of room,
+DAJ checks and compiles one function at a time. Python supplies the call
+indices, builds the Wasm sections and checks the result byte for byte.
+This also handles functions with more parameters than the bootstrap
+compiler's prebuilt set of Wasm signatures.
+
+If a single function and its interfaces still won't fit, the driver asks
+DAJ to build a compiler with larger working arrays. Z3 verifies that
+compiler and the driver checks its bytes against the reference build
+before retrying. This can take a while. The JSON report includes
+`compiler_storage_factor` and the hashes of the compiler images used.
+`selfhost fmt` and `selfhost smt` can also grow their working space.
+`selfhost check` still reports open proofs even when compilation succeeds.
+
+The compiler grows memory on demand within the Wasm32 address space.
+A build can still exhaust that memory, the Python call stack, or the
+available proof time. A package's host can also set its own memory,
+instruction and I/O budgets.

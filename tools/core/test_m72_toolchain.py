@@ -69,6 +69,9 @@ class ToolchainTests(unittest.TestCase):
 
     def test_binary_witness_and_tampering(self):
         rows = [(2, LinExpr.of_var("x")), (1, LinExpr.of_var("x", -2) + 5)]
+        wide = [(1, LinExpr.of_var(f"x{i}", sign)) for i in range(40) for sign in (-1, 1)]
+        wide.append((1, LinExpr.of_const(5)))
+        self.assertEqual(self.run_tool(encode_witness(wide), mode=3)["wasm_bytes"], b"OK:5\n")
         payload = encode_witness(rows)
         self.assertEqual(self.run_tool(payload, mode=3)["wasm_bytes"], b"OK:5\n")
         for bad in [payload[:-1], bytes(len(payload)), payload[:7] + bytes(8) + payload[15:],
@@ -143,6 +146,60 @@ assert not {'z3', 'domain_library', 'canonical_wasm'} & sys.modules.keys()
                 self.assertGreater(rep["wasm_size_bytes"], 262144)
         self.source.write_text(program + "fn broken() -> r: u32\n  post true\n{\n  missing\n}\n", newline="\n")
         self.assertFalse(compile_project_with_stage2(self.source, "add299")["ok"])
+
+    def test_full_unsigned_literal_range(self):
+        for n in (2**63, 2**64 - 1):
+            source = f"fn wide() -> r: u64\n  post true\n{{\n  {n}\n}}\n"
+            rep = self.run_tool(source, "wide")
+            self.assertTrue(rep["ok"], rep.get("error"))
+            self.assertEqual(rep["wasm_bytes"], CanonicalWasmCompiler([source]).compile_module("wide"))
+        self.assertEqual(self.run_tool(source.replace(str(n), str(n + 1)), "wide")["error"]["variant"],
+                         "num_overflow")
+
+    def test_wasm32_allocation_checks_before_narrowing(self):
+        from one_emit import _arena_wat
+        wat = wasmtime.wat2wasm("(module " + _arena_wat(2**32 - 1) + ")")
+        for data in (wat, self.run_tool(STEP, "step")["wasm_bytes"]):
+            store = wasmtime.Store()
+            module = wasmtime.Module(store.engine, data)
+            exports = wasmtime.Instance(store, module, []).exports(store)
+            memory = exports["memory"]
+            self.assertEqual(memory.type(store).limits.max, 65536)
+            self.assertEqual(exports["alloc"](store, 8191), 8)
+            self.assertEqual(memory.size(store), 1)
+            self.assertEqual(exports["alloc_bytes"](store, 1), 65536)
+            self.assertEqual(memory.size(store), 2)
+            for fn, n in (("alloc", 2**29 - 1), ("alloc_bytes", -1)):
+                with self.assertRaises(wasmtime.Trap):
+                    exports[fn](store, n)
+                self.assertEqual(exports["arena_used"](store), 65544)
+
+    def test_wide_wasm_signatures(self):
+        params = ", ".join(f"x{i}: u32" for i in range(140))
+        self.source.write_text(f"fn wide({params}) -> r: u32\n  post true\n{{\n  x139\n}}\n", newline="\n")
+        result = compile_project_with_stage2(self.source, "wide", wasm_out=self.wasm)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertTrue(result["matches_python_canonical_bit_for_bit"])
+        store = wasmtime.Store()
+        module = wasmtime.Module(store.engine, self.wasm.read_bytes())
+        run = wasmtime.Instance(store, module, []).exports(store)["run"]
+        self.assertEqual(run(store, *range(140)), 139)
+
+    def test_oversized_unit_is_built_by_resized_daj(self):
+        # One body needs more live local slots than the bootstrap compiler.
+        lets = "".join(f"  let v{i}: u32 = {i};\n" for i in range(300))
+        # Also exceed the compact compiler's declaration table.
+        types = "".join(f"type T{i} = u32 valid true\n" for i in range(260))
+        src = types + "fn many() -> r: u32\n  post true\n{\n" + lets + "  v299\n}\n"
+        self.source.write_text(src, newline="\n")
+        result = compile_project_with_stage2(self.source, "many", wasm_out=self.wasm)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertGreater(result["compiler_storage_factor"], 1)
+        self.assertTrue(result["matches_python_canonical_bit_for_bit"])
+        store = wasmtime.Store()
+        module = wasmtime.Module(store.engine, self.wasm.read_bytes())
+        run = wasmtime.Instance(store, module, []).exports(store)["run"]
+        self.assertEqual(run(store), 299)
 
     def test_packed_bytes_are_unsigned(self):
         self.source.write_text("fn first(a: [1]u8) -> r: u8\n  post r == a[0]\n{\n  a[0]\n}\n", newline="\n")

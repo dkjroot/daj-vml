@@ -1134,11 +1134,13 @@ class Checker:
             ]
             return make("construct", target_t, target_t, fields)
         if integer_literal(node):
-            value = int(name) if tag == "number" else -int(args[0].value)
+            digits = name if tag == "number" else args[0].value
+            negative = tag != "number" and digits != "0"
             require(node, expected in RANGES, "an integer literal needs a primitive numeric context")
             lo, hi = RANGES[expected]
-            require(node, logic or lo <= value <= hi, f"literal outside {expected}")
-            return make("int", expected, str(value))
+            bound = str(-lo if negative else hi)
+            require(node, logic or (len(digits), digits) <= (len(bound), bound), f"literal outside {expected}")
+            return make("int", expected, "-" + digits if negative else digits)
         if tag == "index":
             base = read(args[0])
             require(node, base.kind.startswith("[") and "!" not in base.kind, "expected an array")
