@@ -1,0 +1,24 @@
+@host
+fn ping(n: u32) -> r: bool
+  pre n <= 100
+  measure n
+  post r == (n % 2 == 0)
+{
+  if n == 0 {
+    true
+  } else {
+    pong(n - 1)
+  }
+}
+@host
+fn pong(n: u32) -> r: bool
+  pre n <= 100
+  measure n
+  post r == (n % 2 != 0)
+{
+  if n == 0 {
+    false
+  } else {
+    ping(n - 1)
+  }
+}

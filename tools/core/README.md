@@ -2416,7 +2416,7 @@ The self-hosted front-end is part of a verified
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 88 verified functions):**
+- **Thirteen Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 92 verified functions):**
   [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
@@ -2434,17 +2434,18 @@ matching the Python canonical Wasm emitter:
   call-graph linker, 17-function runtime prelude and standalone binary `.wasm`
   assembler). [sh_desugar.daj](selfhost_compiler/sh_desugar.daj) expands
   integer buffers, scalar refinements and opaque type representations.
-  [sh_vc_expr.daj](selfhost_compiler/sh_vc_expr.daj) and
+  [sh_vc_flow.daj](selfhost_compiler/sh_vc_flow.daj) tracks assignments,
+  branches and loop states. [sh_vc_expr.daj](selfhost_compiler/sh_vc_expr.daj) and
   [sh_vc_smt.daj](selfhost_compiler/sh_vc_smt.daj) add SMT-LIB output,
   witness replay and the shared toolchain entry point.
 - **4-way diamond & 3-stage fixed-point verification ([canonical_wasm.py](canonical_wasm.py), [selfhost_bootstrap.py](selfhost_bootstrap.py)):**
-  `daj selfhost bootstrap` compiles all twelve `.daj` compiler modules via both
+  `daj selfhost bootstrap` compiles all thirteen `.daj` compiler modules via both
   Python Stage-1 emitters (`one_emit.py` VIR/WAT/`wat2wasm` and
   `CanonicalWasmCompiler`), runs both in Wasmtime to produce Stage 2, runs
   the 100%-DAJ-emitted Stage-2 `.wasm` in Wasmtime to produce Stage 3, and
   checks that `stage1_canon`, `stage2_from_wat`, `stage2_from_canon` and
   `stage3` are byte-for-byte identical with zero Wasm imports
-  while Stage-2-compiled `sh_fmt.daj` formats all twelve compiler modules
+  while Stage-2-compiled `sh_fmt.daj` formats all thirteen compiler modules
   idempotently. External trust rests explicitly on Z3 (offline proof checks)
   and Wasmtime (sandboxed Wasm execution).
 - **Compiling `.daj` projects with Stage 2 (`daj selfhost compile`):**
@@ -2504,6 +2505,8 @@ $daj = ".\outputs\native\daj.exe"
 & $daj fmt tools\core\examples\is_even.daj
 & $daj check tools\core\examples\step.daj
 & $daj run tools\core\examples\advance.daj --entry advance 98
+& $daj run tools\core\examples\capped.daj --entry capped 42
+& $daj run tools\core\examples\distance.daj --entry distance 3 42
 & $daj compile tools\core\examples\step.daj --entry step --out outputs\native\step.wasm
 & $daj build tools\core\examples\is_even.daj --entry is_even --exe outputs\native\even.exe
 .\outputs\native\even.exe 42
@@ -2517,12 +2520,14 @@ daj=./outputs/native/daj
 "$daj" fmt tools/core/examples/is_even.daj
 "$daj" check tools/core/examples/step.daj
 "$daj" run tools/core/examples/advance.daj --entry advance 98
+"$daj" run tools/core/examples/capped.daj --entry capped 42
+"$daj" run tools/core/examples/distance.daj --entry distance 3 42
 "$daj" compile tools/core/examples/step.daj --entry step --out outputs/native/step.wasm
 "$daj" build tools/core/examples/is_even.daj --entry is_even --exe outputs/native/even
 ./outputs/native/even 42
 ~~~
 
-The `run` command prints `100`. [advance.daj](examples/advance.daj) calls
+The first `run` command prints `100`. [advance.daj](examples/advance.daj) calls
 [step.daj](examples/step.daj) twice if there's room for both steps.
 Try 99 and you get 99 back. Change the condition to `x <= 99` and the
 proof fails at the second call. The message includes the filename, line
@@ -2540,8 +2545,9 @@ To repeat the Linux isolation check, install Bubblewrap and run
 repository root. This needs unprivileged user namespaces. The script
 gives DAJ a minimal filesystem without Python or network access, rebuilds
 the compiler, compares it with the seed and uses the new compiler to
-build all three examples. It checks both accepted and rejected inputs
-in a separate filesystem without the compiler, source files or Z3.
+build seven examples, including two functions that call each other.
+It checks accepted and rejected inputs in a separate filesystem without
+the compiler, source files or Z3.
 
 - `fmt` writes formatted source to standard output. `bootstrap` checks that
   the newly compiled compiler reproduces itself. It doesn't prove the
@@ -2575,19 +2581,40 @@ one, meaning it couldn't find a counterexample. Change the addition to
 `x + 2` and the second answer becomes `sat`. Exporting the questions alone
 doesn't prove anything.
 
-Stage 2 handles booleans, mixed integer widths, checked conversions,
-immutable locals, arithmetic, assertions and contracts. It follows the
-conditions on `if` expressions, short-circuit booleans and chained
-comparisons. Each arm must produce a single expression. For example,
+Stage 2 checks booleans, mixed integer widths, conversions, assertions,
+locals and assignments. It follows the conditions on branches, early
+returns, short-circuit booleans and chained comparisons. For example,
 `if x == 0 { 0 } else { 100 / x }` only needs a division check when
 `x` is nonzero.
 
-You can call other scalar functions in a body, including functions from
-imported modules. The verifier checks the preconditions at each call and
-uses the declared postconditions to reason about the result. It checks
-every function, even unused ones, and rejects cycles. Use the full
-verifier for recursive calls, calls in contracts, loops, mutable locals,
-early returns inside branches and composite data.
+Each function is checked, even if nobody calls it. At each call the
+verifier checks the preconditions before using the declared result
+contract. This works across `use` imports.
+
+- [capped.daj](examples/capped.daj) stops counting at ten. Give it 42
+  and you get 10. DAJ checks the invariant on entry and after an
+  arbitrary iteration. Try changing `i = i + 1;` to `i = i;`. The
+  invariant still holds, but `DESCENT` fails because the measure
+  hasn't gone down. There's no unrolling or iteration limit in this proof.
+- [parity.daj](examples/parity.daj) has two `@host` functions that call
+  each other. Each needs a nonnegative `measure` that decreases on every
+  call around the cycle. That proves termination. The Wasm runtime can
+  still run out of stack or fuel. Try `--entry ping 99` and you get `false`.
+- [fill.daj](examples/fill.daj) writes to a fixed-size array. DAJ checks
+  reads and writes against the declared length, including the read in
+  the loop invariant. Assigning an array to another local takes a
+  snapshot, so later writes don't change the saved value.
+- [distance.daj](examples/distance.daj) takes the difference between two
+  numbers. The `Interval` record requires `lo <= hi`, so its width
+  can't underflow. Try 3 and 42 in either order. Both give 39. Swap
+  just one pair of fields in the source and `VALID` fails.
+
+Command-line arguments and results are still scalar. Helpers can use
+fixed-size arrays of scalars and records with scalar fields. Record
+validity clauses support comparisons, booleans and total integer
+arithmetic. Keep using the reference verifier for nested data, payload
+variants, quantifiers, calls in contracts, partial operations in record
+validity clauses and stack bounds. An unsupported proof stops the build.
 
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.

@@ -323,13 +323,13 @@ fn plan_wasm_stmt(mt: ModTable, ast: FnAst, fr: EkSlot, cur_sc_cnt: u32, next_lo
   let st_next: u32 = ast.extras[st];
   let cont_blk: EkSlot = eks(20, val_mode, prod_val, 0, st_next, saved_sc, 0, 0, 0, 0);
   if st_tag == 22 {
-    let is_m: u8 = ast.ops[st];
     let tc: u8 = ast.tys[st];
     let ts: u64 = ast.tsyms[st];
     let tk: u32 = if ast.nums[st] <= 4294967295 { u32(ast.nums[st]) } else { 0 };
     let init_n: u32 = ast.lefts[st];
     if init_n >= ast.used { return wp_err(); }
-    let need_cp: u8 = if is_m == 1 and (tc == 6 or tc == 8) and not (ast.tags[init_n] == 9 and ast.ops[init_n] == 5) {
+    # Even an immutable binding can take its value from a mutable array.
+    let need_cp: u8 = if (tc == 6 or tc == 8) and not (ast.tags[init_n] == 9 and ast.ops[init_n] == 5) {
       if tc == 6 and 1 <= ts <= 5 and mt_base_prim_code(mt, u8(ts), 0) == 1 {
         7
       } else {

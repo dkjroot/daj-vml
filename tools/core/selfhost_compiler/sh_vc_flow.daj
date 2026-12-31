@@ -1,0 +1,708 @@
+# Turn the parser's postorder tree into a straight-line symbolic program.
+# A gate names a condition and a polarity in the original tree. A block
+# owns its locals until its closing node. Loop clauses are kept separately
+# from the condition so we can instantiate them on three different states.
+use sh_vc_expr;
+type VcPaths = {gate: [12288]u32, arm: [12288]u8, chain: [12288]u32} valid true
+type VcLayout = {paths: VcPaths, stop: [12288]u32, starts: [12288]u32, last: [12288]u32, tail: [12288]u32} valid true
+fn vc_layout(ast: FnAst) -> r: VcLayout ! ShCompileErr
+  post true
+{
+  let mut gate: [12288]u32 = zeros(12288);
+  let mut arm: [12288]u8 = zeros(12288);
+  let mut chain: [12288]u32 = zeros(12288);
+  let mut stop: [12288]u32 = zeros(12288);
+  let mut starts: [12288]u32 = zeros(12288);
+  let mut last: [12288]u32 = zeros(12288);
+  let mut tail: [12288]u32 = zeros(12288);
+  let mut first: [12288]u32 = zeros(12288);
+  let mut i: u32 = ast.used;
+  while i > 0
+    inv i <= ast.used
+    measure i
+  {
+    i = i - 1;
+    let t: u8 = ast.tags[i];
+    let a: u32 = ast.lefts[i];
+    let d: u32 = ast.rights[i];
+    let e: u32 = ast.extras[i];
+    let g: u32 = gate[i];
+    let ln: u32 = ast.lines[i];
+    if t == 13 {
+      if a >= d or d >= i or ast.tags[d] != 21 { return err(unsupported_vc(ln)); }
+      gate[a] = g;
+      gate[d] = 2 * (a + 1);
+      first[d] = a + 1;
+      if e < ast.used {
+        if d >= e or e >= i or ast.tags[e] != 21 { return err(unsupported_vc(ln)); }
+        gate[e] = 2 * (a + 1) + 1;
+        first[e] = d + 1;
+      }
+    }
+    if t == 21 {
+      let mut st: u32 = a;
+      let mut begin: u32 = first[i];
+      while st < i
+        inv i < ast.used
+        measure 4294967295 - st
+      {
+        if begin > st or ast.extras[st] <= st { return err(unsupported_vc(ln)); }
+        gate[st] = g;
+        stop[st] = i;
+        if ast.tags[st] == 27 { starts[begin] = st + 1; }
+        # An explicit return has no fall-through value. Keep the
+        # returned expression for arms that both leave the function.
+        if ast.tags[st] == 25 and ast.extras[st] >= ast.used {
+          if ast.lefts[st] >= st { return err(unsupported_vc(ln)); }
+          arm[i] = 3;
+          tail[i] = ast.lefts[st] + 1;
+        }
+        if ast.tags[st] == 29 and i != ast.root_blk {
+          if ast.lefts[st] >= st { return err(unsupported_vc(ln)); }
+          arm[st] = 1;
+          tail[i] = ast.lefts[st] + 1;
+        }
+        begin = st + 1;
+        st = ast.extras[st];
+      }
+    }
+    if t == 27 {
+      if a >= d or d >= i or ast.tags[d] != 21 or ast.nums[i] >= u64(d) {
+        return err(unsupported_vc(ln));
+      }
+      gate[a] = g;
+      gate[d] = 2 * (a + 1);
+      let mut cl: u32 = u32(ast.nums[i]);
+      while cl < d
+        inv d < i and i < ast.used
+        measure 4294967295 - cl
+      {
+        if ast.tags[cl] != 30 or ast.rights[cl] <= cl {
+          return err(unsupported_vc(ln));
+        }
+        gate[cl] = g;
+        if ast.ops[cl] == 2 {
+          last[i] = cl;
+          first[d] = cl + 1;
+        }
+        cl = ast.rights[cl];
+      }
+    }
+    if t == 4 or t == 7 or t == 22 or t == 23 or t == 25 or t == 26 or t == 28 or t == 29 or t == 30 {
+      if a >= i { return err(unsupported_vc(ln)); }
+      gate[a] = g;
+      if t == 28 and ast.tags[a] == 13 { arm[a] = 2; }
+    }
+    if t == 8 or t == 24 {
+      if a >= i or d >= i { return err(unsupported_vc(ln)); }
+      gate[a] = g;
+      gate[d] = g;
+    }
+    if t == 5 or t == 6 {
+      if a >= d or d >= i { return err(unsupported_vc(ln)); }
+      gate[a] = g;
+      gate[d] = g;
+      if t == 6 {
+        if e >= i or e <= d { return err(unsupported_vc(ln)); }
+        # The final operand runs only when the first comparison holds.
+        chain[d] = i + 1;
+        gate[e] = 2 * (d + 1);
+      } else {
+        let op: u8 = ast.ops[i];
+        if op == 12 or op == 14 { gate[d] = 2 * (a + 1); }
+        if op == 13 { gate[d] = 2 * (a + 1) + 1; }
+      }
+    }
+    if t == 24 and a < i and a + 1 < i and ast.tags[a + 1] == 8 { gate[a + 1] = g; }
+    if t == 9 or t == 11 or t == 12 {
+      let mut j: u32 = a;
+      while j < i
+        inv i < ast.used
+        measure 4294967295 - j
+      {
+        let arg: u32 = ast.lefts[j];
+        if ast.tags[j] != 18 and ast.tags[j] != 19 or arg >= j or ast.rights[j] <= j {
+          return err(unsupported_vc(ln));
+        }
+        gate[arg] = g;
+        j = ast.rights[j];
+      }
+    }
+  }
+  ok({paths: {gate: gate, arm: arm, chain: chain}, stop: stop, starts: starts, last: last, tail: tail})
+}
+# Stage 0 is executable code, 1 checks entry, 2 forgets written locals,
+# 3 assumes a fresh loop head, 4 checks a back edge and 5 selects exits.
+type VcOrder = {used: u32, nodes: [12288]u32, stages: [12288]u8, owners: [12288]u32} valid used <= 12288
+fn vc_order(ast: FnAst, layout: VcLayout) -> r: VcOrder ! ShCompileErr
+  post true
+{
+  let mut nodes: [12288]u32 = zeros(12288);
+  let mut stages: [12288]u8 = zeros(12288);
+  let mut owners: [12288]u32 = zeros(12288);
+  let mut skip: [12288]u8 = zeros(12288);
+  let mut used: u32 = 0;
+  let mut i: u32 = 0;
+  while i < ast.used
+    inv i <= ast.used and used <= 12288
+    measure ast.used - i
+  {
+    let ln: u32 = ast.lines[i];
+    let opening: u32 = layout.starts[i];
+    let closing: bool = ast.tags[i] == 27;
+    if opening != 0 or closing {
+      let w: u32 = if opening > 0 { opening - 1 } else { i };
+      if w >= ast.used or ast.tags[w] != 27 { return err(unsupported_vc(ln)); }
+      let end: u32 = layout.last[w];
+      let cond: u32 = ast.lefts[w];
+      if cond >= end or end >= w { return err(unsupported_vc(ln)); }
+      let mut phase: u8 = if closing { 4 } else { 1 };
+      let finish: u8 = if closing { 5 } else { 3 };
+      while phase <= finish
+        inv phase <= finish + 1 and finish <= 5 and used <= 12288
+        measure finish + 1 - phase
+      {
+        if phase == 2 or phase == 5 {
+          if used >= 12288 { return err(ast_full(ln)); }
+          nodes[used] = w;
+          stages[used] = phase;
+          used = used + 1;
+        } else {
+          let mut p: u32 = cond + 1;
+          while p <= end
+            inv p <= end + 1 and end < ast.used and used <= 12288
+            measure end + 1 - p
+          {
+            if used >= 12288 { return err(ast_full(ln)); }
+            nodes[used] = p;
+            stages[used] = phase;
+            owners[used] = w;
+            skip[p] = 1;
+            used = used + 1;
+            p = p + 1;
+          }
+        }
+        phase = phase + 1;
+      }
+    }
+    if not closing and skip[i] == 0 {
+      if used >= 12288 { return err(ast_full(ln)); }
+      nodes[used] = i;
+      used = used + 1;
+    }
+    i = i + 1;
+  }
+  ok({used: used, nodes: nodes, stages: stages, owners: owners})
+}
+# Locals name expression nodes, not source symbols. Conditional writes
+# merge the new and old versions. Returns accumulate a result and remove
+# that path from every subsequent obligation, including loop back edges.
+type VcBody = {tree: FnAst, guards: [12288]u32, widths: [12288]u8} valid true
+fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: VcBody ! ShCompileErr
+  post true
+{
+  let order: VcOrder = try vc_order(ast, layout);
+  let mut tags: [12288]u8 = zeros(12288);
+  let mut ops: [12288]u8 = zeros(12288);
+  let mut tys: [12288]u8 = zeros(12288);
+  let mut lines: [12288]u32 = zeros(12288);
+  let mut nums: [12288]u64 = zeros(12288);
+  let mut syms: [12288]u64 = zeros(12288);
+  let mut tsyms: [12288]u64 = zeros(12288);
+  let mut lefts: [12288]u32 = zeros(12288);
+  let mut rights: [12288]u32 = zeros(12288);
+  let mut extras: [12288]u32 = zeros(12288);
+  let mut widths: [12288]u8 = zeros(12288);
+  let mut guards: [12288]u32 = zeros(12288);
+  let mut refs: [12288]u32 = zeros(12288);
+  let mut values: [12288]u32 = zeros(12288);
+  let mut before: [12288]u32 = zeros(12288);
+  let mut active: [12288]u32 = zeros(12288);
+  let mut bindings: [12288]u32 = zeros(12288);
+  let mut depth: u32 = 0;
+  # 0 is true, 1 is integer zero. Use an explicit guard on every path.
+  tags[0] = 2;
+  ops[0] = 1;
+  tags[1] = 1;
+  let mut used: u32 = 2;
+  let mut live: u32 = 0;
+  let mut result: u32 = 12288;
+  let mut final_value: bool = false;
+  let mut k: u32 = 0;
+  while k < order.used
+    inv k <= order.used and used <= 12288 and depth <= 12288
+    measure order.used - k
+  {
+    let i: u32 = order.nodes[k];
+    let stage: u8 = order.stages[k];
+    let w: u32 = order.owners[k];
+    if i >= ast.used or w >= ast.used { return err(unsupported_vc(1)); }
+    let t: u8 = ast.tags[i];
+    let op: u8 = ast.ops[i];
+    let a: u32 = ast.lefts[i];
+    let d: u32 = ast.rights[i];
+    let e: u32 = ast.extras[i];
+    let ln: u32 = ast.lines[i];
+    let sym: u64 = ast.syms[i];
+    if used > 12288 - 16 { return err(ast_full(ln)); }
+    if stage != 0 and (t == 9 and (op == 0 or op > 4) or t >= 22 and t != 27 and t != 29 and t != 30) {
+      return err(unsupported_vc(ln));
+    }
+    # The parser stores the first comparison of a chain implicitly.
+    let path: u32 = layout.paths.gate[i];
+    let mut guard: u32 = live;
+    if path != 0 {
+      if path < 2 or path / 2 > i { return err(unsupported_vc(ln)); }
+      let cond: u32 = path / 2 - 1;
+      let mut predicate_val: u32 = refs[cond];
+      let chain: u32 = layout.paths.chain[cond];
+      if chain != 0 {
+        if chain > ast.used or ast.lefts[chain - 1] >= cond {
+          return err(unsupported_vc(ln));
+        }
+        tags[used] = 5;
+        ops[used] = ast.ops[chain - 1];
+        lefts[used] = refs[ast.lefts[chain - 1]];
+        rights[used] = predicate_val;
+        predicate_val = used;
+        used = used + 1;
+      }
+      if path % 2 == 1 {
+        tags[used] = 4;
+        ops[used] = 1;
+        lefts[used] = predicate_val;
+        predicate_val = used;
+        used = used + 1;
+      }
+      tags[used] = 5;
+      ops[used] = 12;
+      lefts[used] = active[cond];
+      rights[used] = predicate_val;
+      guard = used;
+      used = used + 1;
+      if live != 0 {
+        tags[used] = 5;
+        ops[used] = 12;
+        lefts[used] = guard;
+        rights[used] = live;
+        guard = used;
+        used = used + 1;
+      }
+    }
+    if stage == 4 {
+      if ast.lefts[w] >= ast.used { return err(unsupported_vc(ln)); }
+      tags[used] = 5;
+      ops[used] = 12;
+      lefts[used] = guard;
+      rights[used] = refs[ast.lefts[w]];
+      guard = used;
+      used = used + 1;
+    }
+    active[i] = guard;
+    let mut binding: u32 = 12288;
+    if t == 3 or t == 12 or t == 23 or t == 24 {
+      let mut j: u32 = 0;
+      while j < depth
+        inv j <= depth and depth <= 12288
+        measure depth - j
+      {
+        let decl: u32 = bindings[j];
+        if decl >= ast.used { return err(unsupported_vc(ln)); }
+        if ast.syms[decl] == sym { binding = decl; }
+        j = j + 1;
+      }
+    }
+    let lhs: u32 = if a < i { refs[a] } else { 12288 };
+    let rhs: u32 = if d < i { refs[d] } else { 12288 };
+    refs[i] = used;
+    if t == 3 and binding < ast.used {
+      refs[i] = values[binding];
+    } else {
+      if t >= 1 and t <= 9 or t == 18 {
+        tags[used] = t;
+        ops[used] = op;
+        tys[used] = ast.tys[i];
+        nums[used] = ast.nums[i];
+        syms[used] = sym;
+        lines[used] = ln;
+        widths[used] = types.ty_c[i];
+        if stage != 0 { tsyms[used] = 1; }
+        if t == 9 and op == 5 {
+          if types.ty_c[i] != 6 or types.ty_s[i] < 1 or types.ty_s[i] > 5 {
+            return err(unsupported_vc(ln));
+          }
+          tsyms[used] = types.ty_s[i];
+        }
+        guards[used] = guard;
+        lefts[used] = lhs;
+        rights[used] = rhs;
+        if e < i { extras[used] = refs[e]; }
+        if t == 9 {
+          let mut arg: u32 = a;
+          while arg < i
+            inv i < ast.used
+            measure 4294967295 - arg
+          {
+            let nxt: u32 = ast.rights[arg];
+            if refs[arg] >= used or nxt <= arg { return err(unsupported_vc(ln)); }
+            rights[refs[arg]] = if nxt < i { refs[nxt] } else { 12288 };
+            arg = nxt;
+          }
+        }
+        used = used + 1;
+      } else {
+        if t == 13 {
+          if layout.paths.arm[i] != 2 {
+            if d >= i or e >= i { return err(unsupported_vc(ln)); }
+            let yes: u32 = layout.tail[d];
+            let no: u32 = layout.tail[e];
+            if yes == 0 or no == 0 or yes > i or no > i {
+              return err(unsupported_vc(ln));
+            }
+            # A returning arm is already accounted for in result and
+            # live. Its type can differ from the surviving arm's type.
+            if layout.paths.arm[d] == 3 {
+              refs[i] = refs[no - 1];
+            } else {
+              if layout.paths.arm[e] == 3 {
+                refs[i] = refs[yes - 1];
+              } else {
+                tags[used] = 13;
+                lefts[used] = lhs;
+                rights[used] = refs[yes - 1];
+                extras[used] = refs[no - 1];
+                used = used + 1;
+              }
+            }
+          }
+        } else {
+          if t != 11 and t != 12 and t != 19 and (t < 21 or t > 30) {
+            return err(unsupported_vc(ln));
+          }
+        }
+      }
+    }
+    if t == 22 {
+      if ast.tys[i] == 0 or ast.tys[i] > 7 { return err(unsupported_vc(ln)); }
+      if depth >= 12288 { return err(ast_full(ln)); }
+      bindings[depth] = i;
+      depth = depth + 1;
+      values[i] = lhs;
+    }
+    if t == 21 {
+      let mut j: u32 = depth;
+      while j > 0
+        inv j <= depth and depth <= 12288
+        measure j
+      {
+        let decl: u32 = bindings[j - 1];
+        if decl >= ast.used { return err(unsupported_vc(ln)); }
+        if layout.stop[decl] == i { depth = depth - 1; }
+        j = j - 1;
+      }
+    }
+    if t == 24 {
+      if binding >= i or ast.ops[binding] == 0 or ast.tys[binding] != 6 {
+        return err(unsupported_vc(ln));
+      }
+      tags[used] = 24;
+      lines[used] = ln;
+      guards[used] = guard;
+      lefts[used] = values[binding];
+      rights[used] = lhs;
+      extras[used] = rhs;
+      used = used + 1;
+    }
+    if t == 23 or t == 24 {
+      if binding >= i or ast.ops[binding] == 0 { return err(unsupported_vc(ln)); }
+      tags[used] = 13;
+      lefts[used] = guard;
+      rights[used] = if t == 24 and used > 0 { used - 1 } else { lhs };
+      extras[used] = values[binding];
+      values[binding] = used;
+      used = used + 1;
+    }
+    if t == 26 {
+      tags[used] = 26;
+      ops[used] = 20;
+      lines[used] = ln;
+      guards[used] = guard;
+      lefts[used] = lhs;
+      used = used + 1;
+    }
+    if t == 25 or t == 29 and layout.paths.arm[i] == 0 {
+      tags[used] = 13;
+      lefts[used] = guard;
+      rights[used] = lhs;
+      extras[used] = if result < used { result } else { lhs };
+      result = used;
+      used = used + 1;
+      tags[used] = 4;
+      ops[used] = 1;
+      lefts[used] = guard;
+      used = used + 1;
+      tags[used] = 5;
+      ops[used] = 12;
+      lefts[used] = live;
+      rights[used] = used - 1;
+      live = used;
+      used = used + 1;
+      if layout.stop[i] == ast.root_blk { final_value = true; }
+    }
+    if t == 30 {
+      if stage != 1 and stage != 3 and stage != 4 { return err(unsupported_vc(ln)); }
+      let mut claim: u32 = lhs;
+      let mut label: u8 = if stage == 1 { 70 } else { 71 };
+      if op == 2 {
+        label = 72;
+        tags[used] = 5;
+        ops[used] = 11;
+        lefts[used] = lhs;
+        rights[used] = 1;
+        claim = used;
+        used = used + 1;
+        if stage == 3 { before[w] = lhs; }
+      }
+      tags[used] = if stage == 3 { 32 } else { 26 };
+      ops[used] = label;
+      lines[used] = ln;
+      guards[used] = guard;
+      lefts[used] = claim;
+      used = used + 1;
+      if op == 2 and stage == 4 {
+        tags[used] = 5;
+        ops[used] = 8;
+        lefts[used] = lhs;
+        rights[used] = before[w];
+        used = used + 1;
+        tags[used] = 26;
+        ops[used] = 73;
+        lines[used] = ln;
+        guards[used] = guard;
+        lefts[used] = used - 1;
+        used = used + 1;
+      }
+    }
+    if t == 27 and stage == 5 {
+      # Drop induction paths only after proving the step. Keep returned
+      # paths for the function postconditions, even from nested loops.
+      tags[used] = 4;
+      ops[used] = 1;
+      lefts[used] = lhs;
+      used = used + 1;
+      tags[used] = 32;
+      lines[used] = ln;
+      guards[used] = guard;
+      lefts[used] = used - 1;
+      used = used + 1;
+    }
+    # Scalar-field records use their field-table slots as distinct
+    # projection keys. Build a new value for each update, preserving the base.
+    if t == 11 or t == 12 {
+      let rd: u32 = mt_lookup_decl(mt, types.ty_s[i]);
+      if rd >= mt.decl_count or mt.d_kinds[rd] != 1 { return err(unsupported_vc(ln)); }
+      let mut prev: u32 = used;
+      if t == 12 and binding < i {
+        prev = values[binding];
+      } else {
+        tags[used] = if t == 12 { 3 } else { 33 };
+        syms[used] = sym;
+        tsyms[used] = types.ty_s[i];
+        lines[used] = ln;
+        used = used + 1;
+      }
+      if a >= i { return err(unsupported_vc(ln)); }
+      let mut field: u32 = a;
+      while field < i
+        inv i < ast.used and used <= 12288 and rd < mt.decl_count
+        measure 4294967295 - field
+      {
+        let slot: u32 = mt_find_record_field(mt, rd, ast.syms[field]);
+        if slot >= 2048 or ast.tags[field] != 19 or ast.lefts[field] >= field or ast.rights[field] <= field {
+          return err(unsupported_vc(ln));
+        }
+        if used >= 12288 { return err(ast_full(ln)); }
+        tags[used] = 34;
+        if ast.rights[field] >= i { ops[used] = 1; }
+        guards[used] = guard;
+        lines[used] = ln;
+        lefts[used] = prev;
+        nums[used] = u64(slot);
+        extras[used] = refs[ast.lefts[field]];
+        prev = used;
+        used = used + 1;
+        field = ast.rights[field];
+      }
+      refs[i] = prev;
+    }
+    if t == 27 and stage == 2 {
+      # Forget the value of each outer variable written anywhere in
+      # this loop, including nested bodies, only on paths entering it.
+      let mut j: u32 = 0;
+      while j < depth
+        inv j <= depth and depth <= 12288 and used <= 12288
+        measure depth - j
+      {
+        let decl: u32 = bindings[j];
+        if decl >= ast.used or layout.last[i] >= i { return err(unsupported_vc(ln)); }
+        let mut p: u32 = layout.last[i] + 1;
+        let mut written: bool = false;
+        while p < i
+          inv p <= i and i < ast.used and decl < ast.used
+          measure i - p
+        {
+          if (ast.tags[p] == 23 or ast.tags[p] == 24) and ast.syms[p] == ast.syms[decl] {
+            written = true;
+          }
+          p = p + 1;
+        }
+        if written and ast.ops[decl] != 0 {
+          if used > 12288 - 2 { return err(ast_full(ln)); }
+          tags[used] = 31;
+          guards[used] = guard;
+          tys[used] = ast.tys[decl];
+          tsyms[used] = ast.tsyms[decl];
+          nums[used] = ast.nums[decl];
+          lines[used] = ln;
+          used = used + 1;
+          tags[used] = 13;
+          lefts[used] = guard;
+          rights[used] = used - 1;
+          extras[used] = values[decl];
+          values[decl] = used;
+          used = used + 1;
+        }
+        j = j + 1;
+      }
+    }
+    k = k + 1;
+  }
+  if result >= used { return err(unsupported_vc(1)); }
+  if used > 12288 - 3 { return err(ast_full(1)); }
+  if not final_value {
+    tags[used] = 4;
+    ops[used] = 1;
+    lefts[used] = live;
+    used = used + 1;
+    tags[used] = 26;
+    ops[used] = 74;
+    lines[used] = 1;
+    lefts[used] = used - 1;
+    used = used + 1;
+  }
+  tags[used] = 29;
+  lines[used] = 1;
+  lefts[used] = result;
+  let tree: FnAst = {used: used + 1, root_blk: used, tags: tags, ops: ops, tys: tys, lines: lines, nums: nums, syms: syms, tsyms: tsyms, lefts: lefts, rights: rights, extras: extras};
+  ok({tree: tree, guards: guards, widths: widths})
+}
+# Arrays and flat records are immutable SMT maps. Keep their source
+# types alongside the map so a read can prove its bound and project
+# the right scalar type. Record keys are unique field table indices.
+type VcData = {records: [12288]u32, kinds: [12288]u8, slots: [12288]u32, elems: [12288]u8} valid true
+fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! ShCompileErr
+  pre fi < mt.decl_count
+  post true
+{
+  let mut kinds: [12288]u8 = zeros(12288);
+  let mut syms: [12288]u64 = zeros(12288);
+  let mut caps: [12288]u32 = zeros(12288);
+  let mut slots: [12288]u32 = zeros(12288);
+  let mut elems: [12288]u8 = zeros(12288);
+  let first: u32 = mt.d_first_item[fi];
+  let count: u32 = mt.d_item_cnt[fi];
+  if first > 2048 or count > 2048 - first { return err(table_full(1)); }
+  let mut i: u32 = 0;
+  while i < ast.used
+    inv i <= ast.used
+    measure ast.used - i
+  {
+    let t: u8 = ast.tags[i];
+    let a: u32 = ast.lefts[i];
+    let d: u32 = ast.rights[i];
+    let ln: u32 = ast.lines[i];
+    if t == 3 {
+      let mut j: u32 = 0;
+      while j < count
+        inv j <= count and first + count <= 2048 and i < ast.used
+        measure count - j
+      {
+        if mt.it_syms[first + j] == ast.syms[i] {
+          kinds[i] = mt.it_tys[first + j];
+          syms[i] = mt.it_tsyms[first + j];
+          caps[i] = mt.it_caps[first + j];
+        }
+        j = j + 1;
+      }
+      if post_clause and ast.syms[i] == mt.d_res_var[fi] {
+        kinds[i] = mt.d_ret_ty[fi];
+        syms[i] = mt.d_ret_tsym[fi];
+        caps[i] = mt.d_ret_cap[fi];
+      }
+    }
+    if t == 31 or t == 33 or t == 9 and ast.ops[i] == 5 {
+      if ast.nums[i] > 4294967295 { return err(unsupported_vc(ln)); }
+      kinds[i] = if t == 31 {
+        ast.tys[i]
+      } else {
+        if t == 33 {
+          7
+        } else {
+          6
+        }
+      };
+      syms[i] = ast.tsyms[i];
+      caps[i] = u32(ast.nums[i]);
+    }
+    if t == 9 and ast.ops[i] == 0 {
+      let callee: u32 = mt_lookup_decl(mt, ast.syms[i]);
+      if callee >= mt.decl_count { return err(unsupported_vc(ln)); }
+      kinds[i] = mt.d_ret_ty[callee];
+      syms[i] = mt.d_ret_tsym[callee];
+      caps[i] = mt.d_ret_cap[callee];
+    }
+    if t == 13 or t == 24 or t == 34 {
+      let from_id: u32 = if t == 13 { d } else { a };
+      if from_id >= i { return err(unsupported_vc(ln)); }
+      kinds[i] = kinds[from_id];
+      syms[i] = syms[from_id];
+      caps[i] = caps[from_id];
+    }
+    if t == 7 or t == 34 {
+      if a >= i or kinds[a] != 7 { return err(unsupported_vc(ln)); }
+      let rd: u32 = mt_lookup_decl(mt, syms[a]);
+      if rd >= mt.decl_count or mt.d_kinds[rd] != 1 { return err(unsupported_vc(ln)); }
+      if ast.nums[i] > 4294967295 { return err(unsupported_vc(ln)); }
+      let slot: u32 = if t == 7 {
+        mt_find_record_field(mt, rd, ast.syms[i])
+      } else {
+        u32(ast.nums[i])
+      };
+      if slot >= 2048 or mt.it_tys[slot] == 0 or mt.it_tys[slot] > 5 {
+        return err(unsupported_vc(ln));
+      }
+      slots[i] = slot;
+      elems[i] = mt.it_tys[slot];
+    }
+    if t == 8 or t == 24 {
+      if a >= i or d >= i or kinds[a] != 6 or syms[a] < 1 or syms[a] > 5 or caps[a] == 0 {
+        return err(unsupported_vc(ln));
+      }
+      slots[i] = caps[a];
+      elems[i] = u8(syms[a]);
+    }
+    if kinds[i] == 7 and (t == 3 or t == 9 or t == 31 or t == 34) {
+      let rd: u32 = mt_lookup_decl(mt, syms[i]);
+      if rd >= mt.decl_count or mt.d_kinds[rd] != 1 { return err(unsupported_vc(ln)); }
+      caps[i] = rd;
+    }
+    # Wasm equality on composite values is not structural equality.
+    if t == 5 or t == 6 {
+      if a >= i or d >= i or kinds[a] > 5 or kinds[d] > 5 {
+        return err(unsupported_vc(ln));
+      }
+    }
+    i = i + 1;
+  }
+  ok({records: caps, kinds: kinds, slots: slots, elems: elems})
+}

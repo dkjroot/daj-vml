@@ -65,8 +65,7 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(answers(STEP + STEP.replace("step", "again")), ["unsat"] * 4)
         self.assertEqual(answers("fn invert(x: bool) -> r: bool\n  post r != x\n{\n  not x\n}\n"), ["unsat"])
         self.assertEqual(answers(STEP.replace("  y\n", "  if x == 0 { y } else { y }\n")), ["unsat"] * 2)
-        with self.assertRaisesRegex(Diagnostic, "unsupported_vc"):
-            emit_smt(STEP.replace("let y:", "let mut y:"))
+        self.assertEqual(answers(STEP.replace("let y:", "let mut y:")), ["unsat"] * 2)
 
     def test_guarded_calls_and_short_circuit_proofs(self):
         def answers(source):

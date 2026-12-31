@@ -965,7 +965,8 @@ class CanonicalWasmCompiler:
                     slot = alloc_local()
                     emit_expr(init_n, cur_scope, expected=v_ty)
                     td = self._ensure_type_str(v_ty)
-                    if is_mut and td.kind == "array" and not (init_n.tag == "call" and init_n.value == "zeros"):
+                    # An immutable snapshot must survive later writes to the source.
+                    if td.kind == "array" and not (init_n.tag == "call" and init_n.value == "zeros"):
                         cp_fn = 7 if self._base_prim_code(td.elem_type) == 1 else 6
                         out.extend(b"\x42" + sleb128(td.array_cap) + b"\x10" + uleb128(cp_fn))
                     out.extend(b"\x21" + uleb128(slot))

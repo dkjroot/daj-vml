@@ -1117,17 +1117,17 @@ Three of Blood's ideas aren't being adopted:
 
 ### Milestone 72. Separate compilation, proof export and packages
 
-The [twelve-module compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
+The [thirteen-module compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
 adds integer buffers, scalar refinements and opaque type representations.
-All 85 functions take part in the verified build. Stage 2 can emit one
+All 92 functions take part in the verified build. Stage 2 can emit one
 function at a time for projects that exceed its whole-program buffers.
 The host supplies the call indices and assembles the result in this case.
 The normal bootstrap still rebuilds the whole compiler in DAJ.
 
 [Proof export and packages](../tools/core/README.md#stage-2-proofs-and-wasm-packages)
-cover straight-line SMT-LIB generation, replay of Farkas witnesses and a
+cover SMT-LIB generation, replay of Farkas witnesses and a
 Python Wasmtime host for trusted local packages. General proof generation,
-the outer driver and the separate linker still run in Python.
+the full CLI and the separate linker still use Python.
 
 Program size should depend on the resources available to build it. A
 compiler's initial buffer size, a convenient test case or a proof budget
@@ -1150,13 +1150,17 @@ Python interpreter should be needed after that.
 The [native driver](../tools/core/README.md#try-the-native-daj-driver) is
 the first part of this milestone. DAJ generates Wasm signatures for wide
 functions, describes scalar entry points and rebuilds the compiler.
-It verifies scalar calls across modules using the callee's contract,
-checks branch and short-circuit conditions, and generates a separately
-checked input predicate for entries with preconditions. The native
+It verifies cross-module calls, branches, mutable locals, early returns,
+loop induction and explicit measures for direct and mutual recursion.
+It also checks access to fixed-size scalar arrays and the validity of
+flat records at construction and update. Entries with preconditions
+get a separately verified input predicate. The native
 `run` command and built programs use the same launcher logic. The C++
 host handles local files, Wasmtime and Z3.
-The full verifier, separate linker, capability packages and GPU toolchain
-still need the reference tools.
+The native verifier still lacks general proof support for nested data,
+payload variants, quantified formulas, calls inside contracts and stack
+bounds. The separate linker, capability packages and GPU toolchain also
+need the reference tools.
 
 The acceptance test is a clean Windows machine and a clean Linux machine
 without Python. On each, install the published kit offline, rebuild the

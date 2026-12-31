@@ -1,0 +1,15 @@
+fn fill(x: u32) -> r: u32
+  post r == x
+{
+  let mut xs: [8]u32 = zeros(8);
+  let mut i: u32 = 0;
+  while i < 8
+    inv i <= 8
+    inv i > 0 => xs[i - 1] == x
+    measure 8 - i
+  {
+    xs[i] = x;
+    i = i + 1;
+  }
+  xs[7]
+}

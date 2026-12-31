@@ -117,7 +117,9 @@ class NativeTests(unittest.TestCase):
         self.source(step.replace("  pre x < 100\n", ""))
         self.program("step", error="proof query")
         self.source(step.replace("let y:", "let mut y:"))
-        self.program("step", error="unsupported_vc")
+        self.program("step")
+        self.assertEqual(self.execute(self.app, "99").stdout, "100\n")
+        self.app.unlink()
         self.source(step.replace("  y\n", "  absent\n"))
         self.compile("step", error="unknown_ident")
         self.assertFalse(self.app.exists())
@@ -194,6 +196,215 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.wasm.read_bytes(), want)
         depfile.write_text("use main;\n" + dep, newline="\n")
         self.compile("go", error="cyclic import")
+
+    def verified_example(self, name, entry, samples):
+        source = (EXAMPLES / (name + ".daj")).read_text(encoding="utf-8")
+        self.source(source)
+        cat = Catalogue.load(self.src)
+        expected = compile_canonical_wasm_from_file(self.src, entry, catalogue=cat)
+        self.compile(entry)
+        self.assertEqual(self.wasm.read_bytes(), expected.binary)
+        self.wasm.unlink()
+        self.copy_runtime()
+        self.program(entry)
+        for args, want in samples:
+            self.assertEqual(self.execute(self.app, *map(str, args)).stdout.strip(), str(want))
+        self.app.unlink()
+        return source
+
+    def reject(self, source, entry, error):
+        self.source(source)
+        self.program(entry, error=error)
+        self.assertFalse(self.app.exists())
+
+    def test_loop_induction_and_early_returns(self):
+        source = self.verified_example("capped", "capped", [
+            ((0,), 0), ((1,), 1), ((10,), 10), ((11,), 10), ((2**32 - 1,), 10)])
+        for old, new, error in [
+            ("i <= n and", "i < n and", "ENTRY"),
+            ("i <= 10", "i < 10", "PRESERVATION"),
+            ("measure n - i", "measure i - n", "MEASURE"),
+            ("i = i + 1;", "i = i;", "DESCENT"),
+            ("return i;", "return 1;", "POST"),
+            ("i = i + 1;", "i = i + n;", "OVERFLOW"),
+        ]:
+            with self.subTest(error=error):
+                self.reject(source.replace(old, new), "capped", error + " proof query")
+        # No fixed clause count. Clause 34 must still be type checked.
+        many = source.replace("    measure", "    inv i <= n\n" * 32 + "    measure")
+        self.source(many)
+        self.execute(self.cli, "check", self.src)
+        self.reject(many.replace("    measure", "    inv missing == 0\n    measure"),
+                    "capped", "unknown_ident")
+
+    def test_nested_loops_and_branch_local_writes(self):
+        nested = """fn double_count(n: u32) -> r: u32
+  pre n <= 1000
+  post r == n + n
+{
+  let mut i: u32 = 0;
+  let mut total: u32 = 0;
+  while i < n
+    inv i <= n
+    inv total == i * 2
+    measure n - i
+  {
+    let mut j: u32 = 0;
+    while j < 2
+      inv j <= 2
+      inv total == i * 2 + j
+      measure 2 - j
+    {
+      total = total + 1;
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  total
+}
+"""
+        self.source(nested)
+        Catalogue.load(self.src)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "double_count", "74").stdout, "148\n")
+        self.reject(nested.replace("total = total + 1;", "total = total + 2;"),
+                    "double_count", "PRESERVATION")
+        branch = """fn choose(x: u32) -> r: u32
+  post r == x
+{
+  if x == 0 { return 0; }
+  let mut y: u32 = x - 1;
+  if x < 10 {
+    y = y + 1;
+  } else {
+    y = x;
+  }
+  y
+}
+"""
+        self.source(branch)
+        for x in [0, 2, 11, 2**32-1]:
+            self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "choose", str(x)).stdout.strip(), str(x))
+        self.reject(branch.replace("y = x;", "y = 1;"), "choose", "POST")
+        self.reject(branch.replace("return 0;", "return x - 1;"), "choose", "OVERFLOW")
+
+    def test_returning_branches_and_fallthrough(self):
+        both = """fn both(x: bool) -> r: bool
+  post r == x
+{
+  if x { return true; } else { return false; }
+}
+"""
+        one = """fn one(x: u32) -> r: u32
+  post r == x
+{
+  if x > 1 { return x; } else { x }
+}
+"""
+        for source, entry, inputs in [(both, "both", ("true", "false")), (one, "one", ("0", "7"))]:
+            self.source(source)
+            Catalogue.load(self.src)
+            for x in inputs:
+                self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", entry, x).stdout.strip(), x)
+        self.reject(both.replace("return true;", "return false;"), "both", "POST")
+        self.reject(one.replace("return x;", "return 1;"), "one", "POST")
+        self.reject("""fn unbound(x: u32) -> r: u32
+  post true
+{
+  if x == 0 { return 0; }
+}
+""", "unbound", "RETURN")
+
+    def test_recursive_components(self):
+        source = self.verified_example("parity", "ping", [
+            ((0,), "true"), ((1,), "false"), ((99,), "false"), ((100,), "true")])
+        self.reject(source.replace("pong(n - 1)", "pong(n)"), "ping", "DESCENT")
+        self.reject(source.replace("  measure n\n", "", 1), "ping", "unsupported_vc")
+        down = """@host
+fn countdown(n: u32) -> r: u32
+  measure n
+  post r == 0
+{
+  if n == 0 { return 0; }
+  countdown(n - 1)
+}
+"""
+        self.source(down)
+        Catalogue.load(self.src)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "countdown", "73").stdout, "0\n")
+        self.reject(down.replace("countdown(n - 1)", "countdown(n)"), "countdown", "DESCENT")
+        self.reject(down.replace("measure n", "measure 100 - n"), "countdown", "MEASURE")
+
+    def test_array_bounds_and_value_semantics(self):
+        source = self.verified_example("fill", "fill", [((0,), 0), ((2**32 - 1,), 2**32-1)])
+        self.reject(source.replace("xs[i] = x;", "xs[i + 1] = x;"), "fill", "BOUNDS")
+        self.reject(source.replace("xs[i] = x;", "xs[i] = 0;"), "fill", "PRESERVATION")
+        reader = """fn read_at(xs: [8]u32, i: u32) -> r: u32
+  pre i < 8
+  post r == xs[i]
+{
+  xs[i]
+}
+fn set_at(i: u32, x: u32) -> r: u32
+  pre i < 8
+  post r == x
+{
+  let mut xs: [8]u32 = zeros(8);
+  xs[i] = x;
+  read_at(xs, i)
+}
+"""
+        self.source(reader)
+        Catalogue.load(self.src)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "set_at", "7", "37").stdout, "37\n")
+        self.reject(reader.replace("i < 8", "i <= 8"), "set_at", "BOUNDS")
+        # Like the reference frontend, zeros requires an integer element.
+        self.reject("""fn marks(x: bool) -> r: bool
+  post r == x
+{
+  let mut xs: [4]bool = zeros(4);
+  xs[1] = x;
+  xs[1]
+}
+""", "marks", "type_mismatch")
+        # A let snapshot of a mutable array must not alias later writes.
+        snapshot = """fn alias(x: u32) -> r: u32
+  post r == 0
+{
+  let mut xs: [2]u32 = zeros(2);
+  let snapshot: [2]u32 = xs;
+  xs[0] = x;
+  snapshot[0]
+}
+"""
+        for ty in ["u8", "u32"]:
+            self.source(snapshot.replace("u32", ty))
+            cat = Catalogue.load(self.src)
+            expected = compile_canonical_wasm_from_file(self.src, "alias", catalogue=cat)
+            self.compile("alias")
+            self.assertEqual(self.wasm.read_bytes(), expected.binary)
+            self.wasm.unlink()
+            self.program("alias")
+            self.assertEqual(self.execute(self.app, "33").stdout, "0\n")
+            self.app.unlink()
+
+    def test_record_validity_and_updates(self):
+        source = self.verified_example("distance", "distance", [
+            ((8, 2), 6), ((2, 8), 6), ((42, 42), 0), ((0, 2**32-1), 2**32-1)])
+        self.reject(source.replace("lo: y, hi: x", "lo: x, hi: y"), "distance", "VALID")
+        self.reject(source.replace("valid lo <= hi", "valid true"), "distance", "OVERFLOW")
+        self.reject(source.replace("valid lo <= hi", "valid lo / hi == 0"), "distance", "unsupported_vc")
+        update = """type Interval = {lo: u32, hi: u32} valid lo <= hi
+fn update(x: u32) -> r: u32
+  post r == x
+{
+  let p: Interval = {lo: 0, hi: x};
+  let q: Interval = {p with lo: x};
+  q.lo
+}
+"""
+        self.source(update)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "update", "46").stdout, "46\n")
+        self.reject(update.replace("with lo: x", "with lo: 100"), "update", "VALID")
 
     def test_workspace_growth_and_wide_signature(self):
         params = ", ".join(f"x{i}: u32" for i in range(140))

@@ -47,7 +47,7 @@ static const char* usage =
     "daj build <source.daj> --entry <name> --exe <program>\n"
     "daj check|smt|fmt <source.daj>\n"
     "compile emits Wasm without discharging proofs. check, run and build require\n"
-    "the scalar proof subset. run and build also verify entry checks.\n";
+    "Stage 2 proofs. run and build also verify scalar entry checks.\n";
 
 static int driver(const std::vector<string>& args) {
     if (args.size() == 2 && args[1] == "--help") { std::cout << usage; return 0; }

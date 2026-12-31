@@ -238,7 +238,9 @@ fn plan_eval_expr(mt: ModTable, ast: FnAst, fn_idx: u32, n: u32, exp_c: u8, exp_
       return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(18, nop, 0, 0, 0, 0, 0, 0, nln), w1: ws(1, 0, 0, ast.lefts[a_head], 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
     }
     if nop == 5 {
-      if exp_c != 6 or ast.nums[n] != u64(exp_k) { return ep_err(2, nln); }
+      if exp_c != 6 or exp_s == 5 or ast.nums[n] != u64(exp_k) {
+        return ep_err(2, nln);
+      }
       return ep_val(exp_c, exp_s, exp_k);
     }
     if nop == 6 or nop == 7 {
@@ -1240,9 +1242,9 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
                           let mut cl_cur: u32 = u32(ast.nums[st_cur]);
                           let mut cl_guard: u32 = 0;
                           let mut cl_ok: u32 = 1;
-                          while cl_ok == 1 and cl_cur < ast.used and cl_guard < 32
-                            inv wsp <= 2048 and cl_guard <= 32 and cl_ok <= 1 and vcs <= 1000000
-                            measure 32 - cl_guard + cl_ok
+                          while cl_ok == 1 and cl_cur < ast.used and cl_guard < ast.used
+                            inv wsp <= 2048 and cl_guard <= ast.used and cl_ok <= 1 and vcs <= 1000000
+                            measure ast.used - cl_guard + cl_ok
                           {
                             if wsp + 2 > 2048 {
                               cl_ok = 0;
@@ -1276,7 +1278,7 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
                               cl_guard = cl_guard + 1;
                             }
                           }
-                          if cl_ok == 0 or wsp + 2 > 2048 {
+                          if cl_cur < ast.used or cl_ok == 0 or wsp + 2 > 2048 {
                             err_kind = 9;
                           } else {
                             wk_kind[wsp] = 2;

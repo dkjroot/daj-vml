@@ -1,93 +1,23 @@
 # Self-hosted SMT-LIB generator for modular integer and boolean contracts.
 # The parser emits children before parents. Name each expression once so nested
 # terms stay linear in the number of nodes. Reject everything we cannot model.
-use sh_vc_expr;
-# Zero means unconditional. Other codes are 2 * (condition + 1) plus
-# one for the false arm. A condition can itself have an enclosing guard.
-type VcPaths = {gate: [12288]u32, arm: [12288]u8, chain: [12288]u32} valid true
-fn vc_paths(ast: FnAst) -> r: VcPaths ! ShCompileErr
-  post r is ok(p) => p.arm[0] <= 1
+use sh_vc_flow;
+# Mark every function that can get back to the current caller. Only
+# edges within the same recursive component require a decrease.
+type VcAncestors = {seen: [256]u8} valid true
+fn vc_ancestors(target: u32, callers: [49152]u32, callees: [49152]u32, edges: u32) -> r: VcAncestors ! ShCompileErr
+  pre target < 256 and edges <= 49152
+  post true
 {
-  let mut gate: [12288]u32 = zeros(12288);
-  let mut arm: [12288]u8 = zeros(12288);
-  let mut chain: [12288]u32 = zeros(12288);
-  let mut i: u32 = ast.used;
-  while i > 0
-    inv i <= ast.used and arm[0] <= 1
-    measure i
+  let mut seen: [256]u8 = zeros(256);
+  seen[target] = 1;
+  let mut rounds: u32 = 0;
+  let mut changed: bool = true;
+  while rounds < 256 and changed
+    inv rounds <= 256
+    measure 256 - rounds
   {
-    i = i - 1;
-    let t: u8 = ast.tags[i];
-    let a: u32 = ast.lefts[i];
-    let d: u32 = ast.rights[i];
-    let e: u32 = ast.extras[i];
-    let g: u32 = gate[i];
-    let ln: u32 = ast.lines[i];
-    if t == 13 {
-      if a >= d or d >= e or e >= i or ast.tags[d] != 21 or ast.tags[e] != 21 {
-        return err(unsupported_vc(ln));
-      }
-      gate[a] = g;
-      gate[d] = 2 * (a + 1);
-      gate[e] = 2 * (a + 1) + 1;
-    }
-    if t == 21 and i != ast.root_blk {
-      # An arm must produce a value. Do not flatten early returns or mutations.
-      if a >= i or ast.tags[a] != 29 or ast.extras[a] < ast.used {
-        return err(unsupported_vc(ln));
-      }
-      arm[a] = 1;
-      gate[a] = g;
-    }
-    if t == 4 or t == 22 or t == 25 or t == 26 or t == 29 {
-      if a >= i { return err(unsupported_vc(ln)); }
-      gate[a] = g;
-    }
-    if t == 5 or t == 6 {
-      if a >= d or d >= i { return err(unsupported_vc(ln)); }
-      gate[a] = g;
-      gate[d] = g;
-      if t == 6 {
-        if e >= i or e <= d { return err(unsupported_vc(ln)); }
-        # The final operand runs only when the first comparison holds.
-        chain[d] = i + 1;
-        gate[e] = 2 * (d + 1);
-      } else {
-        let op: u8 = ast.ops[i];
-        if op == 12 or op == 14 { gate[d] = 2 * (a + 1); }
-        if op == 13 { gate[d] = 2 * (a + 1) + 1; }
-      }
-    }
-    if t == 9 {
-      let mut j: u32 = a;
-      while j < i
-        inv i < ast.used and arm[0] <= 1
-        measure 4294967295 - j
-      {
-        let arg: u32 = ast.lefts[j];
-        if ast.tags[j] != 18 or arg >= j or ast.rights[j] <= j {
-          return err(unsupported_vc(ln));
-        }
-        gate[arg] = g;
-        j = ast.rights[j];
-      }
-    }
-  }
-  ok({gate: gate, arm: arm, chain: chain})
-}
-# Reject cyclic dependencies before assuming any callees' postconditions.
-# Repeatedly remove functions that no longer depend on an unchecked one.
-fn vc_check_calls(mt: ModTable, callers: [49152]u32, callees: [49152]u32, edges: u32) -> r: u32 ! ShCompileErr
-  pre edges <= 49152
-  post r is ok(n) => n == mt.decl_count
-{
-  let mut done: [256]u8 = zeros(256);
-  let mut left: u32 = mt.decl_count;
-  while left > 0
-    inv left <= mt.decl_count
-    measure left
-  {
-    let mut blocked: [256]u8 = zeros(256);
+    changed = false;
     let mut i: u32 = 0;
     while i < edges
       inv i <= edges
@@ -95,31 +25,875 @@ fn vc_check_calls(mt: ModTable, callers: [49152]u32, callees: [49152]u32, edges:
     {
       let f: u32 = callers[i];
       let g: u32 = callees[i];
-      if f >= mt.decl_count or g >= mt.decl_count { return err(unsupported_vc(1)); }
-      if done[g] == 0 { blocked[f] = 1; }
+      if f >= 256 or g >= 256 { return err(unsupported_vc(1)); }
+      if seen[g] != 0 and seen[f] == 0 {
+        seen[f] = 1;
+        changed = true;
+      }
       i = i + 1;
     }
-    let mut j: u32 = 0;
-    let mut progress: u32 = 0;
-    let mut ln: u32 = 1;
-    while j < mt.decl_count
-      inv j <= mt.decl_count and progress <= j
-      measure mt.decl_count - j
-    {
-      if done[j] == 0 {
-        if blocked[j] == 0 {
-          done[j] = 1;
-          progress = progress + 1;
+    rounds = rounds + 1;
+  }
+  if changed { return err(unsupported_vc(1)); }
+  ok({seen: seen})
+}
+# Emit one body or contract clause into the module command buffer. The
+# caller tracks the expression namespace and the current function rank.
+fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [12288]u8, guards: [12288]u32, cyclic: [256]u8, phase: u8, macro: bool, line: u32, base: u32, rank_id: u32, buf_in: SmtCmdBuf) -> r: SmtCmdBuf ! ShCompileErr
+  pre fi < mt.decl_count and ast.root_blk < ast.used and base <= 49152 - ast.used
+  post true
+{
+  let body: bool = phase == 2;
+  let ranking: bool = phase == 1;
+  let rt: u8 = mt.d_ret_ty[fi];
+  let measured: bool = mt.d_has_meas[fi] == 1;
+  let mut ops: [49152]u8 = buf_in.ops;
+  let mut args: [49152]u64 = buf_in.args;
+  let mut cc: u32 = buf_in.used;
+  let meta: VcData = try vc_data(mt, fi, ast, phase == 3);
+  let mut flags: [12288]u8 = zeros(12288);
+  let mut lets: u32 = 0;
+  let mut returned: bool = false;
+  let mut n: u32 = 0;
+  while n < ast.used
+    inv n <= ast.used and cc <= 49152 and lets <= n
+    measure ast.used - n
+  {
+    let tag: u8 = ast.tags[n];
+    let op: u8 = ast.ops[n];
+    let a: u32 = ast.lefts[n];
+    let d: u32 = ast.rights[n];
+    let loc: u32 = ast.lines[n];
+    let name: u64 = ast.syms[n];
+    let id: u32 = base + n;
+    # Only total expressions may define a domain. Reject partial operations
+    # here until they have a separate well-definedness proof.
+    if mt.d_kinds[fi] == 1 and (tag > 6 or tag == 5 and (op == 4 or op == 5)) {
+      return err(unsupported_vc(loc));
+    }
+    if cc > 49100 { return err(code_buf_full(loc)); }
+    if returned and tag != 21 { return err(unsupported_vc(loc)); }
+    let e: u32 = ast.extras[n];
+    let gate: u32 = if body { guards[n] } else { paths.gate[n] };
+    let guarded: bool = not macro and gate != 0;
+    # Path names occupy the disjoint range above all u32 node ids.
+    if body and gate >= n and gate != 0 { return err(unsupported_vc(loc)); }
+    let guard_id: u64 = if body { u64(base) + u64(gate) } else { 4294967296 + u64(id) };
+    if guarded and not body {
+      if gate < 2 { return err(unsupported_vc(loc)); }
+      let cond: u32 = gate / 2 - 1;
+      if cond >= n { return err(unsupported_vc(loc)); }
+      # Give each path a name so nested conditions stay linear.
+      ops[cc] = 34;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = guard_id;
+      cc = cc + 1;
+      ops[cc] = 9;
+      cc = cc + 1;
+      ops[cc] = 46;
+      cc = cc + 1;
+      if paths.gate[cond] == 0 {
+        ops[cc] = 14;
+        cc = cc + 1;
+      } else {
+        ops[cc] = 53;
+        args[cc] = 4294967296 + u64(base + cond);
+        cc = cc + 1;
+      }
+      ops[cc] = 12;
+      cc = cc + 1;
+      if gate % 2 == 1 {
+        ops[cc] = 16;
+        cc = cc + 1;
+      }
+      let chain: u32 = paths.chain[cond];
+      if chain != 0 {
+        if chain > ast.used { return err(unsupported_vc(loc)); }
+        let left: u32 = ast.lefts[chain - 1];
+        let cmp: u8 = ast.ops[chain - 1];
+        if left >= cond or cmp < 6 or cmp > 11 { return err(unsupported_vc(loc)); }
+        ops[cc] = 34 + cmp;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + left);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+      }
+      ops[cc] = 53;
+      args[cc] = u64(base + cond);
+      cc = cc + 1;
+      if chain != 0 {
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      if gate % 2 == 1 {
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      ops[cc] = 69;
+      cc = cc + 1;
+    }
+    if cc > 49100 { return err(code_buf_full(loc)); }
+    let cast: bool = tag == 9 and 1 <= op <= 4;
+    if tag >= 1 and tag <= 8 or tag == 13 or cast or tag == 24 or tag == 33 or tag == 34 or tag == 9 and op == 5 {
+      let mut flag: bool = tag == 2 or tag == 4 and op == 1 or tag == 5 and op >= 6 or tag == 6;
+      if tag == 3 and meta.kinds[n] == 5 { flag = true; }
+      let mut yes: u32 = 0;
+      let mut no: u32 = 0;
+      if tag == 13 {
+        if a >= n or d >= n or e >= n { return err(unsupported_vc(loc)); }
+        yes = d;
+        no = e;
+        if not body {
+          let yt: u32 = ast.lefts[d];
+          let nt: u32 = ast.lefts[e];
+          if yt >= n or nt >= n { return err(unsupported_vc(loc)); }
+          yes = ast.lefts[yt];
+          no = ast.lefts[nt];
+          if yes >= n or no >= n { return err(unsupported_vc(loc)); }
+        }
+        flag = flags[yes] == 1;
+      }
+      if (tag == 7 or tag == 8) and meta.elems[n] == 5 { flag = true; }
+      if flag { flags[n] = 1; }
+      if macro {
+        lets = lets + 1;
+        ops[cc] = 62;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+      } else {
+        let expr_sort: u8 = if meta.kinds[n] > 5 {
+          87
         } else {
-          ln = mt.d_lines[j];
+          if flag {
+            9
+          } else {
+            8
+          }
+        };
+        ops[cc] = 34;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = expr_sort;
+        cc = cc + 1;
+      }
+      if tag == 7 or tag == 8 or tag == 24 or tag == 34 {
+        if a >= n { return err(unsupported_vc(loc)); }
+        let write: bool = tag == 24 or tag == 34;
+        let boolean: bool = meta.elems[n] == 5;
+        if boolean and not write {
+          ops[cc] = 40;
+          cc = cc + 1;
+        }
+        ops[cc] = if write { 84 } else { 83 };
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        if tag == 7 or tag == 34 {
+          ops[cc] = 51;
+          args[cc] = u64(meta.slots[n]);
+          cc = cc + 1;
+        } else {
+          if d >= n { return err(unsupported_vc(loc)); }
+          ops[cc] = 53;
+          args[cc] = u64(base + d);
+          cc = cc + 1;
+        }
+        if write {
+          if e >= n { return err(unsupported_vc(loc)); }
+          ops[cc] = 12;
+          cc = cc + 1;
+          if boolean {
+            ops[cc] = 54;
+            cc = cc + 1;
+          }
+          ops[cc] = 53;
+          args[cc] = u64(base + e);
+          cc = cc + 1;
+          if boolean {
+            ops[cc] = 88;
+            cc = cc + 1;
+          }
+        }
+        ops[cc] = 13;
+        cc = cc + 1;
+        if boolean and not write {
+          ops[cc] = 89;
+          cc = cc + 1;
         }
       }
-      j = j + 1;
+      if tag == 33 or tag == 9 and op == 5 {
+        ops[cc] = 86;
+        cc = cc + 1;
+      }
+      if cast {
+        if a >= n or ast.tags[a] != 18 or ast.lefts[a] >= a {
+          return err(unsupported_vc(loc));
+        }
+        ops[cc] = 53;
+        args[cc] = u64(base + ast.lefts[a]);
+        cc = cc + 1;
+      }
+      if tag == 1 {
+        ops[cc] = 51;
+        args[cc] = ast.nums[n];
+        cc = cc + 1;
+      }
+      if tag == 2 {
+        let lit: u8 = if op == 1 { 14 } else { 15 };
+        ops[cc] = lit;
+        cc = cc + 1;
+      }
+      if tag == 3 {
+        if mt.d_kinds[fi] == 1 {
+          let slot: u32 = mt_find_record_field(mt, fi, name);
+          if slot >= 2048 { return err(unsupported_vc(loc)); }
+          let flag_field: bool = mt.it_tys[slot] == 5;
+          if flag_field {
+            ops[cc] = 40;
+            cc = cc + 1;
+          }
+          ops[cc] = 83;
+          cc = cc + 1;
+          ops[cc] = 52;
+          args[cc] = 0;
+          cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(slot);
+          cc = cc + 1;
+          ops[cc] = 13;
+          cc = cc + 1;
+          if flag_field {
+            ops[cc] = 89;
+            cc = cc + 1;
+          }
+        } else {
+          ops[cc] = 52;
+          args[cc] = name;
+          cc = cc + 1;
+        }
+      }
+      if tag == 4 {
+        if a >= n or op < 1 or op > 2 { return err(unsupported_vc(loc)); }
+        ops[cc] = 15 + op;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      if tag == 5 {
+        if a >= n or d >= n or op < 1 or op > 14 or body and ast.tsyms[n] == 0 and op == 14 {
+          return err(unsupported_vc(loc));
+        }
+        ops[cc] = 34 + op;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      if tag == 6 {
+        let op2: u8 = ast.tys[n];
+        if a >= n or d >= n or e >= n or op < 6 or op > 11 or op2 < 6 or op2 > 11 {
+          return err(unsupported_vc(loc));
+        }
+        ops[cc] = 46;
+        cc = cc + 1;
+        ops[cc] = 34 + op;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 34 + op2;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + e);
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      if tag == 13 {
+        ops[cc] = 54;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + yes);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + no);
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      let close: u8 = if macro { 63 } else { 11 };
+      ops[cc] = close;
+      cc = cc + 1;
+      if not macro and (tag == 8 or tag == 24) {
+        if d >= n { return err(unsupported_vc(loc)); }
+        if cc > 49100 { return err(code_buf_full(loc)); }
+        ops[cc] = 18;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 85;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(loc);
+        cc = cc + 1;
+        ops[cc] = 23;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 48;
+          cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = guard_id;
+          cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+        }
+        ops[cc] = 90;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 91;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(meta.slots[n]);
+        cc = cc + 1;
+        ops[cc] = 92;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        ops[cc] = 24;
+        cc = cc + 1;
+      }
+      # After proving the index is valid the read has its element
+      # domain. Restrict the fact to the path where the read runs.
+      if not macro and (tag == 7 or tag == 8) and meta.elems[n] != 5 {
+        let elt: u8 = meta.elems[n];
+        if elt < 1 or elt > 4 { return err(unsupported_vc(loc)); }
+        if cc > 49136 { return err(code_buf_full(loc)); }
+        ops[cc] = 10;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 48;
+          cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = guard_id;
+          cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+        }
+        ops[cc] = if elt == 3 { 26 } else { 25 };
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 27;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 27 + elt;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        ops[cc] = 11;
+        cc = cc + 1;
+      }
+      # Division must be defined, including in specification expressions.
+      if not macro and tag == 5 and (op == 4 or op == 5) {
+        if d >= n { return err(ast_full(loc)); }
+        ops[cc] = 18;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 22;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(loc);
+        cc = cc + 1;
+        ops[cc] = 23;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 48;
+          cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = guard_id;
+          cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+        }
+        ops[cc] = 32;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
+        ops[cc] = 33;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        ops[cc] = 24;
+        cc = cc + 1;
+      }
+      # Contract arithmetic is mathematical. Executable operations must fit.
+      if not macro and (cast or body and ast.tsyms[n] == 0 and (tag == 5 and op <= 5 or tag == 4 and op == 2)) {
+        let width: u8 = if cast { op } else { widths[n] };
+        if width == 0 or width > 4 { return err(unsupported_vc(loc)); }
+        let lo: u8 = if width == 3 { 26 } else { 25 };
+        ops[cc] = 18;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 21;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(loc);
+        cc = cc + 1;
+        ops[cc] = 23;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 48;
+          cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = guard_id;
+          cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+        }
+        ops[cc] = lo;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 27;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 27 + width;
+        cc = cc + 1;
+        if guarded {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        ops[cc] = 24;
+        cc = cc + 1;
+      }
+    } else {
+      if tag == 9 {
+        if not body or op != 0 { return err(unsupported_vc(loc)); }
+        let callee: u32 = mt_lookup_decl(mt, name);
+        if callee >= mt.decl_count or mt.d_kinds[callee] != 4 {
+          return err(unsupported_vc(loc));
+        }
+        let rec_edge: bool = cyclic[callee] != 0;
+        if rec_edge and (not measured or mt.d_has_meas[callee] == 0 or mt.d_plane[fi] == 1 or mt.d_plane[fi] == 3) {
+          return err(unsupported_vc(loc));
+        }
+        let ct: u8 = mt.d_ret_ty[callee];
+        if ct == 0 or ct > 7 { return err(unsupported_vc(loc)); }
+        if ct == 5 { flags[n] = 1; }
+        let cs: u8 = if ct > 5 {
+          81
+        } else {
+          if ct == 5 {
+            6
+          } else {
+            5
+          }
+        };
+        let arity: u32 = mt.d_item_cnt[callee];
+        # Give each call its own fresh result. Prove the preconditions
+        # before assuming anything about that result on this path.
+        ops[cc] = 68;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = cs;
+        cc = cc + 1;
+        let mut side: u32 = 0;
+        while side < 3
+          inv side <= 3 and cc <= 49152
+          measure 3 - side
+        {
+          if cc > 49136 { return err(code_buf_full(loc)); }
+          if side == 2 {
+            ops[cc] = 10;
+            cc = cc + 1;
+          } else {
+            ops[cc] = 18;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = u64(id);
+            cc = cc + 1;
+            ops[cc] = if side == 1 { 73 } else { 67 };
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = u64(loc);
+            cc = cc + 1;
+            ops[cc] = 23;
+            cc = cc + 1;
+          }
+          if guarded {
+            ops[cc] = 48;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = guard_id;
+            cc = cc + 1;
+            ops[cc] = 12;
+            cc = cc + 1;
+          }
+          if side == 1 {
+            ops[cc] = 42;
+            cc = cc + 1;
+          }
+          let head: u8 = if side == 2 {
+            66
+          } else {
+            if side == 1 {
+              if arity == 0 {
+                78
+              } else {
+                77
+              }
+            } else {
+              if arity == 0 {
+                64
+              } else {
+                65
+              }
+            }
+          };
+          ops[cc] = head;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(callee);
+          cc = cc + 1;
+          let mut arg: u32 = a;
+          let mut k: u32 = 0;
+          while k < arity
+            inv k <= arity and cc <= 49152
+            measure arity - k
+          {
+            if arg >= n or ast.tags[arg] != 18 or ast.lefts[arg] >= arg {
+              return err(unsupported_vc(loc));
+            }
+            if cc > 49148 { return err(code_buf_full(loc)); }
+            ops[cc] = 12;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = u64(base + ast.lefts[arg]);
+            cc = cc + 1;
+            arg = ast.rights[arg];
+            k = k + 1;
+          }
+          if cc > 49140 { return err(code_buf_full(loc)); }
+          if side == 2 {
+            ops[cc] = 12;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = u64(id);
+            cc = cc + 1;
+          }
+          if side == 2 or arity > 0 {
+            ops[cc] = 13;
+            cc = cc + 1;
+          }
+          if side == 1 {
+            ops[cc] = 12;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = u64(rank_id);
+            cc = cc + 1;
+            ops[cc] = 13;
+            cc = cc + 1;
+          }
+          if guarded {
+            ops[cc] = 13;
+            cc = cc + 1;
+          }
+          let finish: u8 = if side == 2 { 11 } else { 24 };
+          ops[cc] = finish;
+          cc = cc + 1;
+          side = if side == 0 and not rec_edge { 2 } else { side + 1 };
+        }
+      } else {
+        if tag == 21 or tag == 29 and not body and paths.arm[n] == 1 or tag == 18 {
+          # Block, branch tail and argument nodes are consumed by their parents.
+          if tag == 18 and a >= n { return err(unsupported_vc(loc)); }
+        } else {
+          if not body or a >= n { return err(unsupported_vc(loc)); }
+          if tag == 31 {
+            let ft: u8 = ast.tys[n];
+            if ft == 0 or ft > 7 { return err(unsupported_vc(loc)); }
+            ops[cc] = 68;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = u64(id);
+            cc = cc + 1;
+            if ft > 5 {
+              ops[cc] = 81;
+              cc = cc + 1;
+            } else {
+              if ft == 5 {
+                flags[n] = 1;
+                ops[cc] = 6;
+                cc = cc + 1;
+              } else {
+                ops[cc] = 5;
+                cc = cc + 1;
+                ops[cc] = 10;
+                cc = cc + 1;
+                ops[cc] = if ft == 3 { 26 } else { 25 };
+                cc = cc + 1;
+                ops[cc] = 53;
+                args[cc] = u64(id);
+                cc = cc + 1;
+                ops[cc] = 27;
+                cc = cc + 1;
+                ops[cc] = 53;
+                args[cc] = u64(id);
+                cc = cc + 1;
+                ops[cc] = 27 + ft;
+                cc = cc + 1;
+                ops[cc] = 11;
+                cc = cc + 1;
+              }
+            }
+          } else {
+            if tag == 26 or tag == 32 {
+              if tag == 26 {
+                ops[cc] = 18;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = u64(id);
+                cc = cc + 1;
+                ops[cc] = op;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = u64(loc);
+                cc = cc + 1;
+                ops[cc] = 23;
+                cc = cc + 1;
+              } else {
+                ops[cc] = 10;
+                cc = cc + 1;
+              }
+              if guarded {
+                ops[cc] = 48;
+                cc = cc + 1;
+                ops[cc] = 53;
+                args[cc] = guard_id;
+                cc = cc + 1;
+                ops[cc] = 12;
+                cc = cc + 1;
+              }
+              ops[cc] = 53;
+              args[cc] = u64(base + a);
+              cc = cc + 1;
+              if guarded {
+                ops[cc] = 13;
+                cc = cc + 1;
+              }
+              ops[cc] = if tag == 26 { 24 } else { 11 };
+              cc = cc + 1;
+            } else {
+              if tag != 29 { return err(unsupported_vc(loc)); }
+              let ty: u8 = rt;
+              let sym: u64 = mt.d_res_var[fi];
+              let sort: u8 = if ty > 5 {
+                87
+              } else {
+                if ty == 5 {
+                  9
+                } else {
+                  8
+                }
+              };
+              ops[cc] = 7;
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = sym;
+              cc = cc + 1;
+              ops[cc] = sort;
+              cc = cc + 1;
+              ops[cc] = 53;
+              args[cc] = u64(base + a);
+              cc = cc + 1;
+              ops[cc] = 11;
+              cc = cc + 1;
+              returned = true;
+            }
+          }
+        }
+      }
     }
-    if progress == 0 or progress > left { return err(unsupported_vc(ln)); }
-    left = left - progress;
+    # Fresh record values have their declared domain. Constructors
+    # must establish it after all fields have been installed.
+    if not macro and meta.kinds[n] == 7 and (tag == 3 or tag == 9 or tag == 31 or tag == 34 and op == 1) {
+      if cc > 49136 { return err(code_buf_full(loc)); }
+      if tag == 34 {
+        ops[cc] = 18;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(id);
+        cc = cc + 1;
+        ops[cc] = 93;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(loc);
+        cc = cc + 1;
+        ops[cc] = 23;
+        cc = cc + 1;
+      } else {
+        ops[cc] = 10;
+        cc = cc + 1;
+      }
+      if guarded {
+        ops[cc] = 48;
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = guard_id;
+        cc = cc + 1;
+        ops[cc] = 12;
+        cc = cc + 1;
+      }
+      ops[cc] = 65;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = u64(meta.records[n]);
+      cc = cc + 1;
+      ops[cc] = 12;
+      cc = cc + 1;
+      ops[cc] = 53;
+      args[cc] = u64(id);
+      cc = cc + 1;
+      ops[cc] = 13;
+      cc = cc + 1;
+      if guarded {
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      ops[cc] = if tag == 34 { 24 } else { 11 };
+      cc = cc + 1;
+    }
+    n = n + 1;
   }
-  ok(mt.decl_count)
+  if cc > 49140 { return err(code_buf_full(line)); }
+  let root: u32 = base + ast.root_blk;
+  if macro {
+    ops[cc] = 53;
+    args[cc] = u64(root);
+    cc = cc + 1;
+    while lets > 0
+      inv cc <= 49152
+      measure lets
+    {
+      if cc >= 49152 { return err(code_buf_full(line)); }
+      ops[cc] = 13;
+      cc = cc + 1;
+      lets = lets - 1;
+    }
+  }
+  if cc > 49140 { return err(code_buf_full(line)); }
+  if not macro and phase == 0 {
+    ops[cc] = 10;
+    cc = cc + 1;
+    ops[cc] = 53;
+    args[cc] = u64(root);
+    cc = cc + 1;
+    ops[cc] = 11;
+    cc = cc + 1;
+  }
+  if body and not returned { return err(unsupported_vc(line)); }
+  if not macro and (phase == 3 or ranking) {
+    ops[cc] = 18;
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = u64(root);
+    cc = cc + 1;
+    ops[cc] = if ranking { 72 } else { 19 };
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = u64(line);
+    cc = cc + 1;
+    ops[cc] = 23;
+    cc = cc + 1;
+    if ranking {
+      ops[cc] = 79;
+      cc = cc + 1;
+    }
+    ops[cc] = 53;
+    args[cc] = u64(root);
+    cc = cc + 1;
+    if ranking {
+      ops[cc] = 80;
+      cc = cc + 1;
+    }
+    ops[cc] = 24;
+    cc = cc + 1;
+  }
+  ok({used: cc, ops: ops, args: args})
 }
 fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => wb.used > 0 and wb.data[0] == 40
@@ -145,723 +919,313 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
     let fi: u32 = if macro { pass_i } else { pass_i - mt.decl_count };
     let ln: u32 = mt.d_lines[fi];
     let rt: u8 = mt.d_ret_ty[fi];
-    if mt.d_kinds[fi] != 4 or mt.d_err_tsym[fi] != 0 or rt == 0 or rt > 5 {
-      return err(unsupported_vc(ln));
-    }
-    let first: u32 = mt.d_first_item[fi];
-    let count: u32 = mt.d_item_cnt[fi];
-    if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
-    if cc > 49148 { return err(code_buf_full(ln)); }
-    # Function scope and parameter assumptions.
-    if not macro {
-      ops[cc] = 1;
-      cc = cc + 1;
-      ops[cc] = 51;
-      args[cc] = u64(fi);
-      cc = cc + 1;
-      ops[cc] = 2;
-      cc = cc + 1;
-    }
-    let mut bool_syms: [2048]u64 = zeros(2048);
-    let mut nb: u32 = 0;
-    let mut pi: u32 = 0;
-    while pi < count
-      inv pi <= count and first + count <= 2048 and cc <= 49152 and nb <= pi
-      measure count - pi
-    {
-      let sym: u64 = mt.it_syms[first + pi];
-      let ty: u8 = mt.it_tys[first + pi];
-      if cc > 49136 { return err(code_buf_full(ln)); }
-      if not macro {
-        ops[cc] = 4;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = sym;
-        cc = cc + 1;
+    if mt.d_kinds[fi] == 1 {
+      let start_valid: u32 = mt.d_hdr_start[fi];
+      let stop_valid: u32 = mt.d_body_start[fi];
+      if start_valid >= stop_valid or stop_valid > toks.used {
+        return err(unsupported_vc(ln));
       }
-      if ty == 5 {
-        bool_syms[nb] = sym;
-        nb = nb + 1;
-        if not macro {
-          ops[cc] = 6;
-          cc = cc + 1;
+      let mut field: u32 = 0;
+      while field < mt.d_item_cnt[fi]
+        inv field <= mt.d_item_cnt[fi] and fi < mt.decl_count
+        measure mt.d_item_cnt[fi] - field
+      {
+        if mt.d_first_item[fi] >= 2048 or field >= 2048 - mt.d_first_item[fi] {
+          return err(table_full(ln));
         }
-      } else {
-        if ty == 0 or ty > 4 { return err(unsupported_vc(ln)); }
-        if not macro {
-          let lo: u8 = if ty == 3 { 26 } else { 25 };
-          ops[cc] = 5;
-          cc = cc + 1;
-          ops[cc] = 10;
-          cc = cc + 1;
-          ops[cc] = lo;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = sym;
-          cc = cc + 1;
-          ops[cc] = 27;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = sym;
-          cc = cc + 1;
-          ops[cc] = 27 + ty;
-          cc = cc + 1;
-          ops[cc] = 11;
-          cc = cc + 1;
-        }
+        let ft: u8 = mt.it_tys[mt.d_first_item[fi] + field];
+        if ft == 0 or ft > 5 { return err(unsupported_vc(ln)); }
+        field = field + 1;
       }
-      pi = pi + 1;
-    }
-    let h: u32 = mt.d_hdr_start[fi];
-    let b: u32 = mt.d_body_start[fi];
-    let end: u32 = mt.d_body_end[fi];
-    if h > b or b >= end or end > toks.used { return err(syntax_err(ln, 1)); }
-    let mut base: u32 = 0;
-    # Visit preconditions first, then the implementation, then each postcondition.
-    let mut phase: u8 = 0;
-    while phase < 3
-      inv phase <= 3 and cc <= 49152 and base <= 49152 and nb <= 2048 and edges <= 49152
-      measure 3 - phase
-    {
-      let body: bool = phase == 1;
       if macro {
+        # A record's validity predicate takes the whole value. Fields
+        # are projected by slot, independent of literal field order.
         if cc > 49140 { return err(code_buf_full(ln)); }
-        let prefix: u8 = if phase == 0 { 55 } else { 56 };
-        ops[cc] = prefix;
+        ops[cc] = 55;
         cc = cc + 1;
         ops[cc] = 51;
         args[cc] = u64(fi);
         cc = cc + 1;
         ops[cc] = 57;
         cc = cc + 1;
-        let mut param: u32 = 0;
-        while param < count
-          inv param <= count and cc <= 49152
-          measure count - param
-        {
-          if cc > 49148 { return err(code_buf_full(ln)); }
-          let ix: u32 = first + param;
-          let pt: u8 = if mt.it_tys[ix] == 5 { 60 } else { 59 };
-          ops[cc] = 58;
-          cc = cc + 1;
-          ops[cc] = 51;
-          args[cc] = mt.it_syms[ix];
-          cc = cc + 1;
-          ops[cc] = pt;
-          cc = cc + 1;
-          param = param + 1;
-        }
-        if cc > 49148 { return err(code_buf_full(ln)); }
-        if phase == 2 {
-          let rt_sort: u8 = if rt == 5 { 60 } else { 59 };
-          ops[cc] = 58;
-          cc = cc + 1;
-          ops[cc] = 51;
-          args[cc] = mt.d_res_var[fi];
-          cc = cc + 1;
-          ops[cc] = rt_sort;
-          cc = cc + 1;
-        }
+        ops[cc] = 58;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = 0;
+        cc = cc + 1;
+        ops[cc] = 82;
+        cc = cc + 1;
         ops[cc] = 61;
         cc = cc + 1;
-        if phase == 2 and rt != 5 {
-          if cc > 49140 { return err(code_buf_full(ln)); }
-          let lower: u8 = if rt == 3 { 26 } else { 25 };
-          ops[cc] = lower;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = mt.d_res_var[fi];
-          cc = cc + 1;
-          ops[cc] = 27;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = mt.d_res_var[fi];
-          cc = cc + 1;
-          ops[cc] = 27 + rt;
-          cc = cc + 1;
-        }
-      }
-      let mut cur: u32 = if body { b } else { h };
-      let stop: u32 = if body { end } else { b };
-      while cur < stop
-        inv cur <= stop and stop <= toks.used and cc <= 49152 and base <= 49152 and nb <= 2048 and edges <= 49152
-        measure stop - cur
-      {
-        let line: u32 = toks.lines[cur];
-        let kw: u8 = toks.kws[cur];
-        let start: u32 = if body { cur } else { cur + 1 };
-        let mut last: u32 = if body { stop } else { cur + 1 };
-        while last < stop and toks.lines[last] == line
-          inv cur < last and last <= stop
-          measure stop - last
-        {
-          last = last + 1;
-        }
-        if not body and kw != 18 and kw != 19 { return err(unsupported_vc(line)); }
-        if body or phase == 0 and kw == 18 or phase == 2 and kw == 19 {
-          if start >= last { return err(syntax_err(line, 1)); }
-          let ast: FnAst = try parse_token_slice_ast(toks, start, last, body);
-          if ast.root_blk >= ast.used or base > 49152 - ast.used {
-            return err(ast_full(line));
-          }
-          let paths: VcPaths = try vc_paths(ast);
-          # Use the same per-expression widths as Wasm code generation.
-          let mut widths: [12288]u8 = zeros(12288);
-          if body {
-            let annotations: AstTypes = try annotate_fn_ast_types(mt, fi, ast);
-            widths = annotations.ty_c;
-          }
-          let mut flags: [12288]u8 = zeros(12288);
-          let mut lets: u32 = 0;
-          let mut returned: bool = false;
-          let mut n: u32 = 0;
-          while n < ast.used
-            inv n <= ast.used and cc <= 49152 and nb <= 2048 and edges <= 49152 and lets <= n
-            measure ast.used - n
-          {
-            let tag: u8 = ast.tags[n];
-            let op: u8 = ast.ops[n];
-            let a: u32 = ast.lefts[n];
-            let d: u32 = ast.rights[n];
-            let loc: u32 = ast.lines[n];
-            let name: u64 = ast.syms[n];
-            let id: u32 = base + n;
-            if cc > 49100 { return err(code_buf_full(loc)); }
-            if returned and tag != 21 { return err(unsupported_vc(loc)); }
-            let e: u32 = ast.extras[n];
-            let gate: u32 = paths.gate[n];
-            let guarded: bool = not macro and gate != 0;
-            # Path names occupy the disjoint range above all u32 node ids.
-            let guard_id: u64 = 4294967296 + u64(id);
-            if guarded {
-              if gate < 2 { return err(unsupported_vc(loc)); }
-              let cond: u32 = gate / 2 - 1;
-              if cond >= n { return err(unsupported_vc(loc)); }
-              # Give each path a name so nested conditions stay linear.
-              ops[cc] = 34;
-              cc = cc + 1;
-              ops[cc] = 51;
-              args[cc] = guard_id;
-              cc = cc + 1;
-              ops[cc] = 9;
-              cc = cc + 1;
-              ops[cc] = 46;
-              cc = cc + 1;
-              if paths.gate[cond] == 0 {
-                ops[cc] = 14;
-                cc = cc + 1;
-              } else {
-                ops[cc] = 53;
-                args[cc] = 4294967296 + u64(base + cond);
-                cc = cc + 1;
-              }
-              ops[cc] = 12;
-              cc = cc + 1;
-              if gate % 2 == 1 {
-                ops[cc] = 16;
-                cc = cc + 1;
-              }
-              let chain: u32 = paths.chain[cond];
-              if chain != 0 {
-                if chain > ast.used { return err(unsupported_vc(loc)); }
-                let left: u32 = ast.lefts[chain - 1];
-                let cmp: u8 = ast.ops[chain - 1];
-                if left >= cond or cmp < 6 or cmp > 11 {
-                  return err(unsupported_vc(loc));
-                }
-                ops[cc] = 34 + cmp;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + left);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-              }
-              ops[cc] = 53;
-              args[cc] = u64(base + cond);
-              cc = cc + 1;
-              if chain != 0 {
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              if gate % 2 == 1 {
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              ops[cc] = 69;
-              cc = cc + 1;
-            }
-            if cc > 49100 { return err(code_buf_full(loc)); }
-            let cast: bool = tag == 9 and 1 <= op <= 4;
-            if tag >= 1 and tag <= 6 or tag == 13 or cast {
-              let mut flag: bool = tag == 2 or tag == 4 and op == 1 or tag == 5 and op >= 6 or tag == 6;
-              if tag == 3 {
-                let mut j: u32 = 0;
-                while j < nb
-                  inv j <= nb
-                  measure nb - j
-                {
-                  if bool_syms[j] == name { flag = true; }
-                  j = j + 1;
-                }
-              }
-              let mut yes: u32 = 0;
-              let mut no: u32 = 0;
-              if tag == 13 {
-                if a >= n or d >= n or e >= n { return err(unsupported_vc(loc)); }
-                let yt: u32 = ast.lefts[d];
-                let nt: u32 = ast.lefts[e];
-                if yt >= n or nt >= n { return err(unsupported_vc(loc)); }
-                yes = ast.lefts[yt];
-                no = ast.lefts[nt];
-                if yes >= n or no >= n { return err(unsupported_vc(loc)); }
-                flag = flags[yes] == 1;
-              }
-              if flag { flags[n] = 1; }
-              if macro {
-                lets = lets + 1;
-                ops[cc] = 62;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-              } else {
-                let expr_sort: u8 = if flag { 9 } else { 8 };
-                ops[cc] = 34;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = expr_sort;
-                cc = cc + 1;
-              }
-              if cast {
-                if a >= n or ast.tags[a] != 18 or ast.lefts[a] >= a {
-                  return err(unsupported_vc(loc));
-                }
-                ops[cc] = 53;
-                args[cc] = u64(base + ast.lefts[a]);
-                cc = cc + 1;
-              }
-              if tag == 1 {
-                ops[cc] = 51;
-                args[cc] = ast.nums[n];
-                cc = cc + 1;
-              }
-              if tag == 2 {
-                let lit: u8 = if op == 1 { 14 } else { 15 };
-                ops[cc] = lit;
-                cc = cc + 1;
-              }
-              if tag == 3 {
-                ops[cc] = 52;
-                args[cc] = name;
-                cc = cc + 1;
-              }
-              if tag == 4 {
-                if a >= n or op < 1 or op > 2 { return err(unsupported_vc(loc)); }
-                ops[cc] = 15 + op;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + a);
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              if tag == 5 {
-                if a >= n or d >= n or op < 1 or op > 14 or body and op == 14 {
-                  return err(unsupported_vc(loc));
-                }
-                ops[cc] = 34 + op;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + a);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + d);
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              if tag == 6 {
-                let op2: u8 = ast.tys[n];
-                if a >= n or d >= n or e >= n or op < 6 or op > 11 or op2 < 6 or op2 > 11 {
-                  return err(unsupported_vc(loc));
-                }
-                ops[cc] = 46;
-                cc = cc + 1;
-                ops[cc] = 34 + op;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + a);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + d);
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 34 + op2;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + d);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + e);
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              if tag == 13 {
-                ops[cc] = 54;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + a);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + yes);
-                cc = cc + 1;
-                ops[cc] = 12;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + no);
-                cc = cc + 1;
-                ops[cc] = 13;
-                cc = cc + 1;
-              }
-              let close: u8 = if macro { 63 } else { 11 };
-              ops[cc] = close;
-              cc = cc + 1;
-              # Division must be defined, including in specification expressions.
-              if not macro and tag == 5 and (op == 4 or op == 5) {
-                if d >= n { return err(ast_full(loc)); }
-                ops[cc] = 18;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 22;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(loc);
-                cc = cc + 1;
-                ops[cc] = 23;
-                cc = cc + 1;
-                if guarded {
-                  ops[cc] = 48;
-                  cc = cc + 1;
-                  ops[cc] = 53;
-                  args[cc] = guard_id;
-                  cc = cc + 1;
-                  ops[cc] = 12;
-                  cc = cc + 1;
-                }
-                ops[cc] = 32;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(base + d);
-                cc = cc + 1;
-                ops[cc] = 33;
-                cc = cc + 1;
-                if guarded {
-                  ops[cc] = 13;
-                  cc = cc + 1;
-                }
-                ops[cc] = 24;
-                cc = cc + 1;
-              }
-              # Contract arithmetic is mathematical. Executable operations must fit.
-              if not macro and (cast or body and (tag == 5 and op <= 5 or tag == 4 and op == 2)) {
-                let width: u8 = if cast { op } else { widths[n] };
-                if width == 0 or width > 4 { return err(unsupported_vc(loc)); }
-                let lo: u8 = if width == 3 { 26 } else { 25 };
-                ops[cc] = 18;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 21;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(loc);
-                cc = cc + 1;
-                ops[cc] = 23;
-                cc = cc + 1;
-                if guarded {
-                  ops[cc] = 48;
-                  cc = cc + 1;
-                  ops[cc] = 53;
-                  args[cc] = guard_id;
-                  cc = cc + 1;
-                  ops[cc] = 12;
-                  cc = cc + 1;
-                }
-                ops[cc] = lo;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 27;
-                cc = cc + 1;
-                ops[cc] = 53;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 27 + width;
-                cc = cc + 1;
-                if guarded {
-                  ops[cc] = 13;
-                  cc = cc + 1;
-                }
-                ops[cc] = 24;
-                cc = cc + 1;
-              }
-            } else {
-              if tag == 9 {
-                if not body or op != 0 { return err(unsupported_vc(loc)); }
-                let callee: u32 = mt_lookup_decl(mt, name);
-                if callee >= mt.decl_count or mt.d_kinds[callee] != 4 {
-                  return err(unsupported_vc(loc));
-                }
-                if edges == 49152 { return err(code_buf_full(loc)); }
-                callers[edges] = fi;
-                callees[edges] = callee;
-                edges = edges + 1;
-                let ct: u8 = mt.d_ret_ty[callee];
-                if ct == 0 or ct > 5 { return err(unsupported_vc(loc)); }
-                if ct == 5 { flags[n] = 1; }
-                let cs: u8 = if ct == 5 { 6 } else { 5 };
-                let arity: u32 = mt.d_item_cnt[callee];
-                # Give each call its own fresh result. Prove the preconditions
-                # before assuming anything about that result on this path.
-                ops[cc] = 68;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = cs;
-                cc = cc + 1;
-                ops[cc] = 18;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(id);
-                cc = cc + 1;
-                ops[cc] = 67;
-                cc = cc + 1;
-                ops[cc] = 51;
-                args[cc] = u64(loc);
-                cc = cc + 1;
-                ops[cc] = 23;
-                cc = cc + 1;
-                let mut side: u32 = 0;
-                while side < 2
-                  inv side <= 2 and cc <= 49152
-                  measure 2 - side
-                {
-                  if cc > 49140 { return err(code_buf_full(loc)); }
-                  if side == 1 {
-                    ops[cc] = 10;
-                    cc = cc + 1;
-                  }
-                  if guarded {
-                    ops[cc] = 48;
-                    cc = cc + 1;
-                    ops[cc] = 53;
-                    args[cc] = guard_id;
-                    cc = cc + 1;
-                    ops[cc] = 12;
-                    cc = cc + 1;
-                  }
-                  let head: u8 = if side == 1 {
-                    66
-                  } else {
-                    if arity == 0 {
-                      64
-                    } else {
-                      65
-                    }
-                  };
-                  ops[cc] = head;
-                  cc = cc + 1;
-                  ops[cc] = 51;
-                  args[cc] = u64(callee);
-                  cc = cc + 1;
-                  let mut arg: u32 = a;
-                  let mut k: u32 = 0;
-                  while k < arity
-                    inv k <= arity and cc <= 49152
-                    measure arity - k
-                  {
-                    if arg >= n or ast.tags[arg] != 18 or ast.lefts[arg] >= arg {
-                      return err(unsupported_vc(loc));
-                    }
-                    if cc > 49148 { return err(code_buf_full(loc)); }
-                    ops[cc] = 12;
-                    cc = cc + 1;
-                    ops[cc] = 53;
-                    args[cc] = u64(base + ast.lefts[arg]);
-                    cc = cc + 1;
-                    arg = ast.rights[arg];
-                    k = k + 1;
-                  }
-                  if cc > 49140 { return err(code_buf_full(loc)); }
-                  if side == 1 {
-                    ops[cc] = 12;
-                    cc = cc + 1;
-                    ops[cc] = 53;
-                    args[cc] = u64(id);
-                    cc = cc + 1;
-                  }
-                  if side == 1 or arity > 0 {
-                    ops[cc] = 13;
-                    cc = cc + 1;
-                  }
-                  if guarded {
-                    ops[cc] = 13;
-                    cc = cc + 1;
-                  }
-                  let finish: u8 = if side == 0 { 24 } else { 11 };
-                  ops[cc] = finish;
-                  cc = cc + 1;
-                  side = side + 1;
-                }
-              } else {
-                if tag == 21 or tag == 29 and paths.arm[n] == 1 or tag == 18 {
-                  # Block, branch tail and argument nodes are consumed by their parents.
-                  if tag == 18 and a >= n { return err(unsupported_vc(loc)); }
-                } else {
-                  if not body or a >= n { return err(unsupported_vc(loc)); }
-                  if tag == 26 {
-                    ops[cc] = 18;
-                    cc = cc + 1;
-                    ops[cc] = 51;
-                    args[cc] = u64(id);
-                    cc = cc + 1;
-                    ops[cc] = 20;
-                    cc = cc + 1;
-                    ops[cc] = 51;
-                    args[cc] = u64(loc);
-                    cc = cc + 1;
-                    ops[cc] = 23;
-                    cc = cc + 1;
-                    ops[cc] = 53;
-                    args[cc] = u64(base + a);
-                    cc = cc + 1;
-                    ops[cc] = 24;
-                    cc = cc + 1;
-                  } else {
-                    if tag == 22 or tag == 25 or tag == 29 {
-                      if tag == 22 and op != 0 { return err(unsupported_vc(loc)); }
-                      let ty: u8 = if tag == 22 { ast.tys[n] } else { rt };
-                      let sym: u64 = if tag == 22 { name } else { mt.d_res_var[fi] };
-                      if ty == 5 {
-                        if nb >= 2048 { return err(table_full(loc)); }
-                        bool_syms[nb] = sym;
-                        nb = nb + 1;
-                      } else {
-                        if ty == 0 or ty > 4 { return err(unsupported_vc(loc)); }
-                      }
-                      let sort: u8 = if ty == 5 { 9 } else { 8 };
-                      ops[cc] = 7;
-                      cc = cc + 1;
-                      ops[cc] = 51;
-                      args[cc] = sym;
-                      cc = cc + 1;
-                      ops[cc] = sort;
-                      cc = cc + 1;
-                      ops[cc] = 53;
-                      args[cc] = u64(base + a);
-                      cc = cc + 1;
-                      ops[cc] = 11;
-                      cc = cc + 1;
-                      if tag != 22 { returned = true; }
-                    } else {
-                      return err(unsupported_vc(loc));
-                    }
-                  }
-                }
-              }
-            }
-            n = n + 1;
-          }
-          if cc > 49140 { return err(code_buf_full(line)); }
-          let root: u32 = base + ast.root_blk;
-          if macro {
-            ops[cc] = 53;
-            args[cc] = u64(root);
-            cc = cc + 1;
-            while lets > 0
-              inv cc <= 49152
-              measure lets
-            {
-              if cc >= 49152 { return err(code_buf_full(line)); }
-              ops[cc] = 13;
-              cc = cc + 1;
-              lets = lets - 1;
-            }
-          }
-          if cc > 49140 { return err(code_buf_full(line)); }
-          if not macro and phase == 0 {
-            ops[cc] = 10;
-            cc = cc + 1;
-            ops[cc] = 53;
-            args[cc] = u64(root);
-            cc = cc + 1;
-            ops[cc] = 11;
-            cc = cc + 1;
-          }
-          if body and not returned { return err(unsupported_vc(line)); }
-          if not macro and phase == 2 {
-            ops[cc] = 18;
-            cc = cc + 1;
-            ops[cc] = 51;
-            args[cc] = u64(root);
-            cc = cc + 1;
-            ops[cc] = 19;
-            cc = cc + 1;
-            ops[cc] = 51;
-            args[cc] = u64(line);
-            cc = cc + 1;
-            ops[cc] = 23;
-            cc = cc + 1;
-            ops[cc] = 53;
-            args[cc] = u64(root);
-            cc = cc + 1;
-            ops[cc] = 24;
-            cc = cc + 1;
-          }
-          base = base + ast.used;
-        }
-        cur = last;
-      }
-      if macro {
+        let pred: FnAst = try parse_token_slice_ast(toks, start_valid, stop_valid, false);
+        let layout: VcLayout = try vc_layout(pred);
+        if pred.root_blk >= pred.used { return err(unsupported_vc(ln)); }
+        let batch: SmtCmdBuf = try vc_emit_tree(mt, fi, pred, layout.paths, zeros(12288), zeros(12288), zeros(256), 0, true, ln, 0, 0, {used: cc, ops: ops, args: args});
+        ops = batch.ops;
+        args = batch.args;
+        cc = batch.used;
         if cc >= 49152 { return err(code_buf_full(ln)); }
         ops[cc] = 69;
         cc = cc + 1;
       }
-      phase = if macro and phase == 0 { 2 } else { phase + 1 };
-    }
-    if cc >= 49152 { return err(code_buf_full(ln)); }
-    if not macro {
-      ops[cc] = 3;
-      cc = cc + 1;
+    } else {
+      if mt.d_kinds[fi] != 4 or mt.d_err_tsym[fi] != 0 or rt == 0 or rt > 7 {
+        return err(unsupported_vc(ln));
+      }
+      let first: u32 = mt.d_first_item[fi];
+      let count: u32 = mt.d_item_cnt[fi];
+      if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
+      if cc > 49148 { return err(code_buf_full(ln)); }
+      # Function scope and parameter assumptions.
+      if not macro {
+        ops[cc] = 1;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(fi);
+        cc = cc + 1;
+        ops[cc] = 2;
+        cc = cc + 1;
+      }
+      let mut pi: u32 = 0;
+      while pi < count
+        inv pi <= count and first + count <= 2048 and cc <= 49152
+        measure count - pi
+      {
+        let sym: u64 = mt.it_syms[first + pi];
+        let ty: u8 = mt.it_tys[first + pi];
+        if cc > 49136 { return err(code_buf_full(ln)); }
+        if not macro {
+          ops[cc] = 4;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = sym;
+          cc = cc + 1;
+        }
+        if ty == 6 or ty == 7 {
+          if not macro {
+            ops[cc] = 81;
+            cc = cc + 1;
+          }
+        } else {
+          if ty == 5 {
+            if not macro {
+              ops[cc] = 6;
+              cc = cc + 1;
+            }
+          } else {
+            if ty == 0 or ty > 4 { return err(unsupported_vc(ln)); }
+            if not macro {
+              let lo: u8 = if ty == 3 { 26 } else { 25 };
+              ops[cc] = 5;
+              cc = cc + 1;
+              ops[cc] = 10;
+              cc = cc + 1;
+              ops[cc] = lo;
+              cc = cc + 1;
+              ops[cc] = 52;
+              args[cc] = sym;
+              cc = cc + 1;
+              ops[cc] = 27;
+              cc = cc + 1;
+              ops[cc] = 52;
+              args[cc] = sym;
+              cc = cc + 1;
+              ops[cc] = 27 + ty;
+              cc = cc + 1;
+              ops[cc] = 11;
+              cc = cc + 1;
+            }
+          }
+        }
+        pi = pi + 1;
+      }
+      let h: u32 = mt.d_hdr_start[fi];
+      let b: u32 = mt.d_body_start[fi];
+      let end: u32 = mt.d_body_end[fi];
+      if h > b or b >= end or end > toks.used { return err(syntax_err(ln, 1)); }
+      let mut cyclic: [256]u8 = zeros(256);
+      if macro {
+        let scan: FnAst = try parse_token_slice_ast(toks, b, end, true);
+        let mut j: u32 = 0;
+        while j < scan.used
+          inv j <= scan.used and edges <= 49152
+          measure scan.used - j
+        {
+          if scan.tags[j] == 9 and scan.ops[j] == 0 {
+            let g: u32 = mt_lookup_decl(mt, scan.syms[j]);
+            if g >= mt.decl_count { return err(unsupported_vc(ln)); }
+            if edges >= 49152 { return err(code_buf_full(ln)); }
+            callers[edges] = fi;
+            callees[edges] = g;
+            edges = edges + 1;
+          }
+          j = j + 1;
+        }
+      } else {
+        let ancestors: VcAncestors = try vc_ancestors(fi, callers, callees, edges);
+        cyclic = ancestors.seen;
+      }
+      let mut base: u32 = 0;
+      let mut rank_id: u32 = 0;
+      let measured: bool = mt.d_has_meas[fi] == 1;
+      # Visit preconditions first, then the implementation, then each postcondition.
+      let mut phase: u8 = 0;
+      while phase < 4
+        inv phase <= 4 and cc <= 49152 and base <= 49152 and edges <= 49152
+        measure 4 - phase
+      {
+        let body: bool = phase == 2;
+        let ranking: bool = phase == 1;
+        let mut got_rank: bool = false;
+        if macro {
+          if cc > 49140 { return err(code_buf_full(ln)); }
+          let prefix: u8 = if phase == 0 {
+            55
+          } else {
+            if ranking {
+              75
+            } else {
+              56
+            }
+          };
+          ops[cc] = prefix;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(fi);
+          cc = cc + 1;
+          ops[cc] = 57;
+          cc = cc + 1;
+          let mut param: u32 = 0;
+          while param < count
+            inv param <= count and cc <= 49152
+            measure count - param
+          {
+            if cc > 49148 { return err(code_buf_full(ln)); }
+            let ix: u32 = first + param;
+            let pt: u8 = if mt.it_tys[ix] > 5 {
+              82
+            } else {
+              if mt.it_tys[ix] == 5 {
+                60
+              } else {
+                59
+              }
+            };
+            ops[cc] = 58;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = mt.it_syms[ix];
+            cc = cc + 1;
+            ops[cc] = pt;
+            cc = cc + 1;
+            param = param + 1;
+          }
+          if cc > 49148 { return err(code_buf_full(ln)); }
+          if phase == 3 {
+            let rt_sort: u8 = if rt > 5 {
+              82
+            } else {
+              if rt == 5 {
+                60
+              } else {
+                59
+              }
+            };
+            ops[cc] = 58;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = mt.d_res_var[fi];
+            cc = cc + 1;
+            ops[cc] = rt_sort;
+            cc = cc + 1;
+          }
+          ops[cc] = if ranking { 76 } else { 61 };
+          cc = cc + 1;
+          if phase == 3 and rt < 5 {
+            if cc > 49140 { return err(code_buf_full(ln)); }
+            let lower: u8 = if rt == 3 { 26 } else { 25 };
+            ops[cc] = lower;
+            cc = cc + 1;
+            ops[cc] = 52;
+            args[cc] = mt.d_res_var[fi];
+            cc = cc + 1;
+            ops[cc] = 27;
+            cc = cc + 1;
+            ops[cc] = 52;
+            args[cc] = mt.d_res_var[fi];
+            cc = cc + 1;
+            ops[cc] = 27 + rt;
+            cc = cc + 1;
+          }
+        }
+        let mut cur: u32 = if body { b } else { h };
+        let stop: u32 = if body { end } else { b };
+        while cur < stop
+          inv cur <= stop and stop <= toks.used and cc <= 49152 and base <= 49152 and edges <= 49152
+          measure stop - cur
+        {
+          let line: u32 = toks.lines[cur];
+          let kw: u8 = toks.kws[cur];
+          let start: u32 = if body { cur } else { cur + 1 };
+          let mut last: u32 = if body { stop } else { cur + 1 };
+          while last < stop and toks.lines[last] == line
+            inv cur < last and last <= stop
+            measure stop - last
+          {
+            last = last + 1;
+          }
+          if not body and kw != 16 and kw != 18 and kw != 19 {
+            return err(unsupported_vc(line));
+          }
+          if body or ranking and kw == 16 or phase == 0 and kw == 18 or phase == 3 and kw == 19 {
+            if ranking {
+              if got_rank { return err(unsupported_vc(line)); }
+              got_rank = true;
+            }
+            if start >= last { return err(syntax_err(line, 1)); }
+            let raw: FnAst = try parse_token_slice_ast(toks, start, last, body);
+            let layout: VcLayout = try vc_layout(raw);
+            let paths: VcPaths = layout.paths;
+            let mut ast: FnAst = raw;
+            let mut widths: [12288]u8 = zeros(12288);
+            let mut guards: [12288]u32 = zeros(12288);
+            if body {
+              let annotations: AstTypes = try annotate_fn_ast_types(mt, fi, raw);
+              let lowered: VcBody = try vc_lower(mt, raw, layout, annotations);
+              ast = lowered.tree;
+              widths = lowered.widths;
+              guards = lowered.guards;
+            }
+            if ast.root_blk >= ast.used or base > 49152 - ast.used {
+              return err(ast_full(line));
+            }
+            let emitted: SmtCmdBuf = try vc_emit_tree(mt, fi, ast, paths, widths, guards, cyclic, phase, macro, line, base, rank_id, {used: cc, ops: ops, args: args});
+            ops = emitted.ops;
+            args = emitted.args;
+            cc = emitted.used;
+            if ranking { rank_id = base + ast.root_blk; }
+            base = base + ast.used;
+          }
+          cur = last;
+        }
+        if macro {
+          if cc >= 49152 { return err(code_buf_full(ln)); }
+          ops[cc] = if ranking { 11 } else { 69 };
+          cc = cc + 1;
+        }
+        if ranking and not got_rank { return err(unsupported_vc(ln)); }
+        phase = phase + 1;
+        if phase == 1 and not measured { phase = 2; }
+        if phase == 2 and macro { phase = 3; }
+      }
+      if cc >= 49152 { return err(code_buf_full(ln)); }
+      if not macro {
+        ops[cc] = 3;
+        cc = cc + 1;
+      }
     }
     pass_i = pass_i + 1;
   }
-  let checked: u32 = try vc_check_calls(mt, callers, callees, edges);
-  if checked != summary.fn_count { return err(unsupported_vc(1)); }
   let result: WasmBin = try serialize_smt_cmds({used: cc, ops: ops, args: args});
   if result.used == 0 or result.data[0] != 40 { return err(code_buf_full(1)); }
   ok(result)

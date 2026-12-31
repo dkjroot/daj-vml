@@ -1,0 +1,13 @@
+type Interval = {lo: u32, hi: u32} valid lo <= hi
+fn width(p: Interval) -> r: u32
+  post r == p.hi - p.lo
+{
+  p.hi - p.lo
+}
+fn distance(x: u32, y: u32) -> r: u32
+  post x <= y => (r == y - x)
+  post y < x => (r == x - y)
+{
+  let p: Interval = if x <= y { {lo: x, hi: y} } else { {lo: y, hi: x} };
+  width(p)
+}
