@@ -1,0 +1,412 @@
+# Self-hosted DAJ compiler Module 6c: Top-level binary `.wasm` module assembler (`sh_wasm.daj`).
+# Assembles standalone, import-free WebAssembly modules matching `CanonicalWasmCompiler.compile_module` bit-for-bit.
+use sh_wasm_fn;
+type WasmBin = {used: u32, data: [262144]u8} valid used <= 262144
+@guaranteed
+fn unpack7_byte(w: u64, jb: u32) -> r: u8
+  post true
+{
+  if jb <= 2 {
+    if jb == 0 { return u8(w % 256); }
+    if jb == 1 { return u8(w / 256 % 256); }
+    return u8(w / 65536 % 256);
+  }
+  if jb <= 4 {
+    if jb == 3 { return u8(w / 16777216 % 256); }
+    return u8(w / 4294967296 % 256);
+  }
+  if jb == 5 { return u8(w / 1099511627776 % 256); }
+  u8(w / 281474976710656 % 256)
+}
+@shared
+@guaranteed
+fn prelude_func_type_idx(idx: u32) -> r: u8
+  post r <= 8
+{
+  if idx == 0 { return 0; }
+  if idx == 1 { return 1; }
+  if idx == 3 { return 3; }
+  if idx == 4 { return 4; }
+  if idx == 6 or idx == 7 or idx >= 14 { return 8; }
+  if idx == 8 or idx == 9 { return 5; }
+  2
+}
+@guaranteed
+fn type_sec_chunk(idx: u32) -> r: u64
+  post idx == 0 => r == 35748834189614593
+{
+  if idx <= 11 {
+    if idx <= 5 {
+      if idx <= 2 {
+        if idx == 0 { return 35748834189614593; }
+        if idx == 1 { return 387030206996480; }
+        return 27021599383093630;
+      }
+      if idx == 3 { return 35604400034480384; }
+      if idx == 4 { return 35466948196106622; }
+      return 669044260602208;
+    }
+    if idx <= 8 {
+      if idx == 6 { return 35469560031313534; }
+      if idx == 7 { return 35470659542941310; }
+      return 1513469190766206;
+    }
+    if idx == 9 { return 35467489865268862; }
+    if idx == 10 { return 35604928818710112; }
+    return 35604417214284158;
+  }
+  if idx <= 17 {
+    if idx <= 14 {
+      if idx == 12 { return 35467489865268862; }
+      if idx == 13 { return 35604928818710624; }
+      return 2639369097608830;
+    }
+    if idx == 15 { return 35604928818740862; }
+    if idx == 16 { return 35477256612707966; }
+    return 35604928818740862;
+  }
+  if idx <= 20 {
+    if idx == 18 { return 35478356124335742; }
+    if idx == 19 { return 35604928818740862; }
+    return 3483794027740798;
+  }
+  if idx == 21 { return 35604928818740862; }
+  35467489865268862
+}
+@guaranteed
+fn mem_glob_exp_chunk(idx: u32) -> r: u64
+  post idx == 0 => r == 36169538819130885
+{
+  if idx <= 8 {
+    if idx <= 4 {
+      if idx <= 1 {
+        if idx == 0 { return 36169538819130885; }
+        return 18297518527415809;
+      }
+      if idx == 2 { return 3096503941794568; }
+      if idx == 3 { return 420060690710911; }
+      return 3100472123883586;
+    }
+    if idx <= 6 {
+      if idx == 5 { return 30792291388510215; }
+      return 28434470247428719;
+    }
+    if idx == 7 { return 1127014223278706; }
+    return 1409588677145204;
+  }
+  if idx <= 12 {
+    if idx <= 10 {
+      if idx == 9 { return 563377024560225; }
+      return 26868101864059403;
+    }
+    if idx == 11 { return 844843394101857; }
+    return 26847249563803914;
+  }
+  if idx <= 14 {
+    if idx == 13 { return 3100624474698613; }
+    return 27689428393421921;
+  }
+  if idx == 15 { return 849924424299641; }
+  73021683058
+}
+@guaranteed
+fn prelude_code_chunk(idx: u32) -> r: u64
+  post idx == 0 => r == 2353644175367
+{
+  if idx <= 28 {
+    if idx <= 14 {
+      if idx <= 7 {
+        if idx <= 3 {
+          if idx <= 1 {
+            if idx == 0 { return 2353644175367; }
+            return 35197844198667;
+          }
+          if idx == 2 { return 72581239743613; }
+          return 17614755595347;
+        }
+        if idx <= 5 {
+          if idx == 4 { return 9146850137869067; }
+          return 24216196001841664;
+        }
+        if idx == 6 { return 9288824739872772; }
+        return 18479492464975873;
+      }
+      if idx <= 11 {
+        if idx <= 9 {
+          if idx == 8 { return 598143476069379; }
+          return 4575523216817985;
+        }
+        if idx == 10 { return 69282654527862; }
+        return 69282658518091;
+      }
+      if idx == 12 { return 1203412272169067; }
+      if idx == 13 { return 10135435809062976; }
+      return 6647216939008;
+    }
+    if idx <= 21 {
+      if idx <= 18 {
+        if idx <= 16 {
+          if idx == 15 { return 4445293512769; }
+          return 35184574136355;
+        }
+        if idx == 17 { return 4653147209074498; }
+        return 9145742033685250;
+      }
+      if idx == 19 { return 580546971373569; }
+      if idx == 20 { return 35901667279393; }
+      return 32654677808062631;
+    }
+    if idx <= 25 {
+      if idx <= 23 {
+        if idx == 22 { return 3098561206029052; }
+        return 4504838691946781;
+      }
+      if idx == 24 { return 599255580483585; }
+      return 9190818244395552;
+    }
+    if idx == 26 { return 9007199439070977; }
+    if idx == 27 { return 9008436206832386; }
+    return 4506078897527298;
+  }
+  if idx <= 43 {
+    if idx <= 36 {
+      if idx <= 32 {
+        if idx <= 30 {
+          if idx == 29 { return 18578585415584512; }
+          return 22040287151619;
+        }
+        if idx == 31 { return 18019183138701600; }
+        return 35231617778241;
+      }
+      if idx <= 34 {
+        if idx == 33 { return 15443217350944; }
+        return 916168136196128;
+      }
+      if idx == 35 { return 4797169769578512; }
+      return 24209043832709120;
+    }
+    if idx <= 40 {
+      if idx <= 38 {
+        if idx == 37 { return 3096293534679044; }
+        return 35184708354080;
+      }
+      if idx == 39 { return 24224440183160642; }
+      return 3096293534679044;
+    }
+    if idx == 41 { return 35184876126240; }
+    if idx == 42 { return 23494916374036546; }
+    return 72057594025476128;
+  }
+  if idx <= 50 {
+    if idx <= 47 {
+      if idx <= 45 {
+        if idx == 44 { return 1197643115156743; }
+        return 7048969583263760;
+      }
+      if idx == 46 { return 316659893928193; }
+      return 35193499033980;
+    }
+    if idx == 48 { return 17610460628052; }
+    if idx == 49 { return 9007281043808267; }
+    return 18366260819599360;
+  }
+  if idx <= 54 {
+    if idx <= 52 {
+      if idx == 51 { return 9007336878247940; }
+      return 35466951460093185;
+    }
+    if idx == 53 { return 599775021891616; }
+    return 9077586341658912;
+  }
+  if idx == 55 { return 23081087676784642; }
+  if idx == 56 { return 3096293534679044; }
+  184688651
+}
+fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => 8 <= wb.used and wb.used <= 262144
+{
+  let toks: TokStream = try lex_source_128k(src);
+  let mt: ModTable = try parse_module_table(toks);
+  let chk_s: CheckSummary = try check_and_verify_module(toks, mt);
+  if chk_s.fn_count == 0 { return err(entry_not_found(1)); }
+  let lp: LinkPlan = try collect_linked_fns(toks, mt, entry_sym);
+  let mut out: [262144]u8 = zeros(262144);
+  # 1. Wasm binary magic + version (`\0asm\1\0\0\0`)
+  out[0] = 0;
+  out[1] = 97;
+  out[2] = 115;
+  out[3] = 109;
+  out[4] = 1;
+  out[5] = 0;
+  out[6] = 0;
+  out[7] = 0;
+  let mut pos: u32 = 8;
+  # 2. Fixed Type Section (161 bytes = 23 chunks of 7 bytes)
+  let mut tc_i: u32 = 0;
+  let mut tc_rem: u32 = 161;
+  while tc_i < 23 and tc_rem > 0
+    inv tc_i <= 23 and tc_rem <= 161 and pos == 8 + (161 - tc_rem)
+    measure 23 - tc_i
+  {
+    let cw: u64 = type_sec_chunk(tc_i);
+    let mut jb: u32 = 0;
+    while jb < 7 and tc_rem > 0
+      inv jb <= 7 and tc_rem <= 161 and pos == 8 + (161 - tc_rem)
+      measure 7 - jb
+    {
+      out[pos] = unpack7_byte(cw, jb);
+      pos = pos + 1;
+      tc_rem = tc_rem - 1;
+      jb = jb + 1;
+    }
+    tc_i = tc_i + 1;
+  }
+  # 3. Function Section (Section 3): 17 prelude funcs + lp.cnt user funcs
+  let total_fns: u32 = 17 + lp.cnt;
+  let cnt_leb: LebBytes = encode_leb128(u64(total_fns), 0);
+  let fsec_pay_len: u32 = u32(cnt_leb.nbytes) + total_fns;
+  let fsec_len_leb: LebBytes = encode_leb128(u64(fsec_pay_len), 0);
+  let zseg: EmitSeg = seg_none();
+  let fs_hdr0: EmitSeg = seg_with_leb(1, 3, 0, 0, 0, 0, 0, 0, fsec_len_leb);
+  let fs_hdr1: EmitSeg = seg_with_leb(0, 0, 0, 0, 0, 0, 0, 0, cnt_leb);
+  let fs_hdr_len: u32 = seg_len(fs_hdr0) + seg_len(fs_hdr1);
+  let base_fhi: u32 = pos;
+  let mut fhi: u32 = 0;
+  while fhi < fs_hdr_len
+    inv fhi <= fs_hdr_len and fs_hdr_len <= 34 and 8 <= base_fhi and base_fhi <= 169 and pos == base_fhi + fhi
+    measure fs_hdr_len - fhi
+  {
+    out[pos] = seg4_byte_at(fs_hdr0, fs_hdr1, zseg, zseg, fhi);
+    pos = pos + 1;
+    fhi = fhi + 1;
+  }
+  let base_pfi: u32 = pos;
+  let mut pfi: u32 = 0;
+  while pfi < 17
+    inv pfi <= 17 and 8 <= base_pfi and base_pfi <= 203 and pos == base_pfi + pfi
+    measure 17 - pfi
+  {
+    out[pos] = prelude_func_type_idx(pfi);
+    pos = pos + 1;
+    pfi = pfi + 1;
+  }
+  let base_ufi: u32 = pos;
+  let mut ufi: u32 = 0;
+  while ufi < lp.cnt
+    inv ufi <= lp.cnt and lp.cnt <= 128 and 8 <= base_ufi and base_ufi <= 220 and pos == base_ufi + ufi
+    measure lp.cnt - ufi
+  {
+    let fd: u32 = lp.decl_ids[ufi];
+    if fd >= mt.decl_count or mt.d_item_cnt[fd] > 12 { return err(code_buf_full(1)); }
+    out[pos] = u8(6 + mt.d_item_cnt[fd]);
+    pos = pos + 1;
+    ufi = ufi + 1;
+  }
+  # 4. Fixed Memory + Global + Export Sections (117 bytes = 17 chunks of 7 bytes)
+  let base_after_fsec: u32 = pos;
+  let mut mg_i: u32 = 0;
+  let mut mg_rem: u32 = 117;
+  while mg_i < 17 and mg_rem > 0
+    inv mg_i <= 17 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 348
+    inv pos == base_after_fsec + (117 - mg_rem)
+    measure 17 - mg_i
+  {
+    let cw: u64 = mem_glob_exp_chunk(mg_i);
+    let mut jb: u32 = 0;
+    while jb < 7 and mg_rem > 0
+      inv jb <= 7 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 348
+      inv pos == base_after_fsec + (117 - mg_rem)
+      measure 7 - jb
+    {
+      out[pos] = unpack7_byte(cw, jb);
+      pos = pos + 1;
+      mg_rem = mg_rem - 1;
+      jb = jb + 1;
+    }
+    mg_i = mg_i + 1;
+  }
+  # 5. Code Section Payload: uleb128(17 + lp.cnt) + PRELUDE_CODE_BYTES (403) + compiled user functions
+  let mut code_pay: [258000]u8 = zeros(258000);
+  let mut c_used: u32 = 0;
+  let cnt_len: u32 = u32(cnt_leb.nbytes);
+  let mut cli: u32 = 0;
+  while cli < cnt_len
+    inv cli <= cnt_len and cnt_len <= 10 and c_used == cli
+    measure cnt_len - cli
+  {
+    code_pay[c_used] = leb_byte_at(cnt_leb, cli);
+    c_used = c_used + 1;
+    cli = cli + 1;
+  }
+  let base_after_cnt: u32 = c_used;
+  let mut pc_i: u32 = 0;
+  let mut pc_rem: u32 = 403;
+  while pc_i < 58 and pc_rem > 0
+    inv pc_i <= 58 and pc_rem <= 403 and base_after_cnt <= 10
+    inv c_used == base_after_cnt + (403 - pc_rem)
+    measure 58 - pc_i
+  {
+    let cw: u64 = prelude_code_chunk(pc_i);
+    let mut jb: u32 = 0;
+    while jb < 7 and pc_rem > 0
+      inv jb <= 7 and pc_rem <= 403 and base_after_cnt <= 10
+      inv c_used == base_after_cnt + (403 - pc_rem)
+      measure 7 - jb
+    {
+      code_pay[c_used] = unpack7_byte(cw, jb);
+      c_used = c_used + 1;
+      pc_rem = pc_rem - 1;
+      jb = jb + 1;
+    }
+    pc_i = pc_i + 1;
+  }
+  let mut cfi: u32 = 0;
+  while cfi < lp.cnt
+    inv cfi <= lp.cnt and c_used <= 258000
+    measure lp.cnt - cfi
+  {
+    let fd: u32 = lp.decl_ids[cfi];
+    if fd >= mt.decl_count { return err(code_buf_full(1)); }
+    let b_s: u32 = mt.d_body_start[fd];
+    let b_e: u32 = mt.d_body_end[fd];
+    if b_s >= b_e or b_e > toks.used { return err(syntax_err(mt.d_lines[fd], 1)); }
+    let f_ast: FnAst = try parse_token_slice_ast(toks, b_s, b_e, true);
+    let f_aty: AstTypes = try annotate_fn_ast_types(mt, fd, f_ast);
+    let fc: FnCode = try emit_fn_code(mt, lp, fd, cfi == 0, f_ast, f_aty);
+    if fc.used > 258000 - c_used { return err(code_buf_full(mt.d_lines[fd])); }
+    let mut fbi: u32 = 0;
+    while fbi < fc.used
+      inv fbi <= fc.used and c_used + (fc.used - fbi) <= 258000
+      measure fc.used - fbi
+    {
+      code_pay[c_used] = fc.data[fbi];
+      c_used = c_used + 1;
+      fbi = fbi + 1;
+    }
+    cfi = cfi + 1;
+  }
+  # 6. Append Code Section header (Section 10 + uleb128(c_used)) + code_pay[0..c_used]
+  let csec_hdr: EmitSeg = seg_with_leb(1, 10, 0, 0, 0, 0, 0, 0, encode_leb128(u64(c_used), 0));
+  let csec_hlen: u32 = seg_len(csec_hdr);
+  if pos > 262144 - csec_hlen { return err(code_buf_full(1)); }
+  let mut chi: u32 = 0;
+  while chi < csec_hlen
+    inv chi <= csec_hlen and 8 <= pos and pos + (csec_hlen - chi) <= 262144
+    measure csec_hlen - chi
+  {
+    out[pos] = seg_byte_at(csec_hdr, chi);
+    pos = pos + 1;
+    chi = chi + 1;
+  }
+  if c_used > 262144 - pos { return err(code_buf_full(1)); }
+  let mut cpi: u32 = 0;
+  while cpi < c_used
+    inv cpi <= c_used and 8 <= pos and pos + (c_used - cpi) <= 262144
+    measure c_used - cpi
+  {
+    out[pos] = code_pay[cpi];
+    pos = pos + 1;
+    cpi = cpi + 1;
+  }
+  ok({used: pos, data: out})
+}

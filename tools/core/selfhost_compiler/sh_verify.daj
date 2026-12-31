@@ -1,0 +1,92 @@
+# Self-hosted DAJ compiler Module 5b: Module-wide contract, VC obligation & function body driver (`sh_verify.daj`).
+use sh_check;
+type CheckSummary = {decl_count: u32, fn_count: u32, vc_count: u32, host_fns: u32, shared_fns: u32} valid true
+fn check_and_verify_module(toks: TokStream, mt: ModTable) -> r: CheckSummary ! ShCheckErr
+  post r is ok(s) => s.decl_count == mt.decl_count and s.fn_count <= mt.decl_count
+{
+  let mut fn_cnt: u32 = 0;
+  let mut vc_total: u32 = 0;
+  let mut host_cnt: u32 = 0;
+  let mut shared_cnt: u32 = 0;
+  let mut d_i: u32 = 0;
+  while d_i < mt.decl_count
+    inv d_i <= mt.decl_count and fn_cnt <= d_i and host_cnt <= d_i and shared_cnt <= d_i
+    inv vc_total <= 100000000
+    measure mt.decl_count - d_i
+  {
+    let dk: u8 = mt.d_kinds[d_i];
+    if dk == 1 or dk == 6 {
+      let f0: u32 = mt.d_first_item[d_i];
+      let fc: u32 = mt.d_item_cnt[d_i];
+      if f0 > 2048 or fc > 2048 - f0 { return err(table_full(mt.d_lines[d_i])); }
+      let mut fi: u32 = 0;
+      while fi < fc
+        inv fi <= fc and f0 + fc <= 2048
+        measure fc - fi
+      {
+        if not mt_type_ref_valid(mt, mt.it_tys[f0 + fi], mt.it_tsyms[f0 + fi]) {
+          return err(unknown_type(mt.d_lines[d_i]));
+        }
+        fi = fi + 1;
+      }
+    }
+    if dk == 4 {
+      let fn_ln: u32 = mt.d_lines[d_i];
+      if mt.d_has_post[d_i] == 0 { return err(missing_contract(fn_ln)); }
+      let h_start: u32 = mt.d_hdr_start[d_i];
+      let b_start: u32 = mt.d_body_start[d_i];
+      let b_end: u32 = mt.d_body_end[d_i];
+      if h_start > b_start or b_start >= b_end or b_end > toks.used {
+        return err(syntax_err(fn_ln, 1));
+      }
+      let mut c_cur: u32 = h_start;
+      while c_cur < b_start
+        inv h_start <= c_cur and c_cur <= b_start
+        inv vc_total <= 100000000
+        measure b_start - c_cur
+      {
+        let c_kw: u8 = toks.kws[c_cur];
+        let c_ln: u32 = toks.lines[c_cur];
+        let c_s: u32 = c_cur + 1;
+        let mut c_e: u32 = c_s;
+        while c_e < b_start and toks.lines[c_e] == c_ln
+          inv c_s <= c_e and c_e <= b_start
+          measure b_start - c_e
+        {
+          c_e = c_e + 1;
+        }
+        if c_s >= c_e { return err(syntax_err(c_ln, 1)); }
+        if c_kw == 18 or c_kw == 19 {
+          let c_ast: FnAst = try parse_token_slice_ast(toks, c_s, c_e, false);
+          let c_vcs: u32 = try check_ast_tree(mt, d_i, c_ast, true, c_kw == 19, 5, 0, 0);
+          if vc_total <= 99000000 { vc_total = vc_total + c_vcs; }
+        }
+        if c_kw == 16 {
+          let m_ast: FnAst = try parse_token_slice_ast(toks, c_s, c_e, false);
+          let m_vcs: u32 = try check_ast_tree(mt, d_i, m_ast, true, false, 0, 0, 0);
+          if vc_total <= 99000000 { vc_total = vc_total + m_vcs; }
+        }
+        c_cur = c_e;
+      }
+      let body_ast: FnAst = try parse_token_slice_ast(toks, b_start, b_end, true);
+      let b_vcs: u32 = try check_ast_tree(mt, d_i, body_ast, false, false, 0, 0, 0);
+      if vc_total <= 99000000 { vc_total = vc_total + b_vcs; }
+      fn_cnt = fn_cnt + 1;
+      if mt.d_plane[d_i] == 1 {
+        shared_cnt = shared_cnt + 1;
+      } else {
+        host_cnt = host_cnt + 1;
+      }
+    }
+    d_i = d_i + 1;
+  }
+  ok({decl_count: mt.decl_count, fn_count: fn_cnt, vc_count: vc_total, host_fns: host_cnt, shared_fns: shared_cnt})
+}
+fn check_daj_source_256k(src: SrcBuf) -> r: CheckSummary ! ShCheckErr
+  post r is ok(s) => s.fn_count <= s.decl_count and s.decl_count <= 256
+{
+  let toks: TokStream = try lex_source_128k(src);
+  let mt: ModTable = try parse_module_table(toks);
+  let res: CheckSummary = try check_and_verify_module(toks, mt);
+  ok(res)
+}

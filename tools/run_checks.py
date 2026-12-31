@@ -123,6 +123,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_m69_real_tools"], TOOLS / "core"))
         checks.append(("packed-byte Wasm ABI and self-hosted DAJ front-end in Wasmtime",
                        [sys.executable, "-m", "unittest", "-q", "test_m70_packed_wasm_selfhost"], TOOLS / "core"))
+        checks.append(("multi-module DAJ-builds-DAJ 3-stage Wasm bootstrap and Python parity",
+                       [sys.executable, "-m", "unittest", "-q", "test_m71_selfhost_bootstrap"], TOOLS / "core"))
         checks.append(("stock reservations", [sys.executable, "-m", "unittest", "-q", "test_stock"],
                        TOOLS / "core"))
         checks.append(("declarative persistence", [sys.executable, "-m", "unittest", "-q", "test_storage"],

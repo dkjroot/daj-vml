@@ -1,0 +1,677 @@
+# Self-hosted DAJ compiler Module 3: Pass-1 module symbol, type & signature table (`sh_modtable.daj`).
+# Decomposes declaration header scanning into pure `@guaranteed` scalar-record helpers so Z3 verifies in ~2s with zero array copies.
+use sh_fmt;
+type ShParseErr = ShFmtErr | syntax_err(line: u32, col: u32) | dup_decl(line: u32) | unknown_type(line: u32) | table_full(line: u32) | ast_full(line: u32) valid true
+type TypeSpec = {code: u8, sym: u64, acap: u32, err_sym: u64, next_pos: u32} valid code <= 10
+type DeclScan = {err_code: u8, err_ln: u32, err_cl: u32, d_kind: u8, sym: u64, line: u32, plane: u8, has_meas: u8, has_post: u8, ret_ty: u8, ret_tsym: u64, ret_cap: u32, res_var: u64, err_tsym: u64, items_start: u32, items_end: u32, hdr_start: u32, body_start: u32, body_end: u32, next_pos: u32} valid err_code <= 4 and d_kind <= 7 and plane <= 3
+type ModTable = {decl_count: u32, item_count: u32, d_kinds: [256]u8, d_syms: [256]u64, d_lines: [256]u32, d_first_item: [256]u32, d_item_cnt: [256]u32, d_total_words: [256]u32, d_ret_ty: [256]u8, d_ret_tsym: [256]u64, d_ret_cap: [256]u32, d_res_var: [256]u64, d_err_tsym: [256]u64, d_hdr_start: [256]u32, d_body_start: [256]u32, d_body_end: [256]u32, d_plane: [256]u8, d_has_meas: [256]u8, d_has_post: [256]u8, it_kinds: [2048]u8, it_syms: [2048]u64, it_tys: [2048]u8, it_tsyms: [2048]u64, it_caps: [2048]u32} valid decl_count <= 256 and item_count <= 2048
+@guaranteed
+fn mt_lookup_decl(mt: ModTable, sym: u64) -> r: u32
+  post r <= 256
+  post r < 256 => r < mt.decl_count
+{
+  let mut i: u32 = 0;
+  while i < mt.decl_count
+    inv i <= mt.decl_count
+    measure mt.decl_count - i
+  {
+    if mt.d_syms[i] == sym { return i; }
+    i = i + 1;
+  }
+  256
+}
+@guaranteed
+fn sh_parse_type_spec_total(toks: TokStream, pos: u32, end_pos: u32, allow_loan: bool, allow_err: bool) -> r: TypeSpec
+  pre pos < end_pos and end_pos <= toks.used
+  post r.code <= 10
+  post r.code > 0 => pos < r.next_pos and r.next_pos <= end_pos
+{
+  let k0: u8 = toks.kinds[pos];
+  let kw0: u8 = toks.kws[pos];
+  let mut code: u8 = 0;
+  let mut sym: u64 = 0;
+  let mut acap: u32 = 0;
+  let mut cur: u32 = pos;
+  if k0 == 20 {
+    if not allow_loan or pos + 1 >= end_pos {
+      return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+    }
+    if toks.kinds[pos + 1] == 3 and toks.kws[pos + 1] == 30 {
+      if pos + 2 >= end_pos or toks.kinds[pos + 2] != 2 {
+        return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+      }
+      code = 10;
+      sym = toks.syms[pos + 2];
+      cur = pos + 3;
+    } else {
+      if toks.kinds[pos + 1] != 2 {
+        return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+      }
+      code = 9;
+      sym = toks.syms[pos + 1];
+      cur = pos + 2;
+    }
+  } else {
+    if k0 == 14 {
+      if pos + 3 >= end_pos or toks.kinds[pos + 1] != 4 or toks.kinds[pos + 2] != 15 {
+        return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+      }
+      let cap64: u64 = toks.nums[pos + 1];
+      if cap64 == 0 or cap64 > 16777216 {
+        return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+      }
+      acap = u32(cap64);
+      let ek: u8 = toks.kinds[pos + 3];
+      let ekw: u8 = toks.kws[pos + 3];
+      if ek == 3 and 31 <= ekw <= 35 {
+        code = 6;
+        sym = u64(ekw - 30);
+        cur = pos + 4;
+      } else {
+        if ek == 2 {
+          code = 8;
+          sym = toks.syms[pos + 3];
+          cur = pos + 4;
+        } else {
+          return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+        }
+      }
+    } else {
+      if k0 == 3 and 31 <= kw0 <= 35 {
+        code = kw0 - 30;
+        cur = pos + 1;
+      } else {
+        if k0 == 2 {
+          code = 7;
+          sym = toks.syms[pos];
+          cur = pos + 1;
+        } else {
+          return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+        }
+      }
+    }
+  }
+  let mut err_sym: u64 = 0;
+  if allow_err and cur < end_pos and toks.kinds[cur] == 21 {
+    if cur + 1 >= end_pos or toks.kinds[cur + 1] != 2 {
+      return {code: 0, sym: 0, acap: 0, err_sym: 0, next_pos: pos};
+    }
+    err_sym = toks.syms[cur + 1];
+    cur = cur + 2;
+  }
+  {code: code, sym: sym, acap: acap, err_sym: err_sym, next_pos: cur}
+}
+@guaranteed
+fn sh_make_scan_err(ec: u8, ln: u32, cl: u32, p: u32) -> r: DeclScan
+  pre ec <= 4
+  post r.err_code == ec and r.next_pos == p
+{
+  {err_code: ec, err_ln: ln, err_cl: cl, d_kind: 0, sym: 0, line: ln, plane: 0, has_meas: 0, has_post: 0, ret_ty: 0, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: 0, items_end: 0, hdr_start: 0, body_start: 0, body_end: 0, next_pos: p}
+}
+@guaranteed
+fn scan_one_top_decl(toks: TokStream, start_pos: u32) -> r: DeclScan
+  pre start_pos < toks.used
+  post r.err_code == 0 => start_pos < r.next_pos and r.next_pos <= toks.used and r.items_start <= r.items_end and r.items_end <= toks.used
+{
+  let mut plane: u8 = 0;
+  let mut pos: u32 = start_pos;
+  while pos < toks.used and toks.kinds[pos] == 6
+    inv start_pos <= pos and pos <= toks.used and plane <= 3
+    measure toks.used - pos
+  {
+    let akw: u8 = toks.kws[pos];
+    if akw == 1 { plane = 1; }
+    if akw == 2 { plane = 2; }
+    if akw == 3 { plane = 3; }
+    pos = pos + 1;
+    if pos < toks.used and toks.kinds[pos] == 10 {
+      let mut p_d: u32 = 1;
+      let p_s: u32 = pos + 1;
+      let mut par_p: u32 = p_s;
+      while par_p < toks.used and p_d > 0
+        inv p_s <= par_p and par_p <= toks.used and p_d <= 512
+        measure toks.used - par_p
+      {
+        if toks.kinds[par_p] == 10 and p_d < 512 { p_d = p_d + 1; }
+        if toks.kinds[par_p] == 11 { p_d = p_d - 1; }
+        par_p = par_p + 1;
+      }
+      pos = par_p;
+    }
+  }
+  if pos >= toks.used { return sh_make_scan_err(1, 1, 1, start_pos); }
+  let tk_k: u8 = toks.kinds[pos];
+  let tk_kw: u8 = toks.kws[pos];
+  let tk_ln: u32 = toks.lines[pos];
+  let tk_cl: u32 = toks.cols[pos];
+  if tk_k != 3 { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+  if tk_kw == 7 {
+    # `use a[::b];` -> d_kind = 7 (skip)
+    if pos + 2 >= toks.used or toks.kinds[pos + 1] != 1 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let u_s: u32 = pos + 2;
+    let mut u_p: u32 = u_s;
+    while u_p + 1 < toks.used and toks.kinds[u_p] == 38 and toks.kinds[u_p + 1] == 1
+      inv u_s <= u_p and u_p <= toks.used
+      measure toks.used - u_p
+    {
+      u_p = u_p + 2;
+    }
+    if u_p >= toks.used or toks.kinds[u_p] != 18 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 7, sym: 0, line: tk_ln, plane: 0, has_meas: 0, has_post: 0, ret_ty: 0, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: 0, items_end: 0, hdr_start: 0, body_start: 0, body_end: 0, next_pos: u_p + 1};
+  }
+  if tk_kw == 6 {
+    # `grant Name ["scope"] [;]` -> d_kind = 7 (skip)
+    if pos + 1 >= toks.used or toks.kinds[pos + 1] != 2 and toks.kinds[pos + 1] != 1 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let mut g_p: u32 = pos + 2;
+    if g_p < toks.used and toks.kinds[g_p] == 5 { g_p = g_p + 1; }
+    if g_p < toks.used and toks.kinds[g_p] == 18 { g_p = g_p + 1; }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 7, sym: 0, line: tk_ln, plane: 0, has_meas: 0, has_post: 0, ret_ty: 0, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: 0, items_end: 0, hdr_start: 0, body_start: 0, body_end: 0, next_pos: g_p};
+  }
+  if tk_kw == 4 {
+    # `cap CapName model m: T` -> d_kind = 5
+    if pos + 5 >= toks.used or toks.kinds[pos + 1] != 2 or toks.kinds[pos + 2] != 3 or toks.kws[pos + 2] != 9 or toks.kinds[pos + 3] != 1 or toks.kinds[pos + 4] != 17 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let mts: TypeSpec = sh_parse_type_spec_total(toks, pos + 5, toks.used, false, false);
+    if mts.code == 0 { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 5, sym: toks.syms[pos + 1], line: tk_ln, plane: plane, has_meas: 0, has_post: 0, ret_ty: mts.code, ret_tsym: mts.sym, ret_cap: mts.acap, res_var: 0, err_tsym: 0, items_start: 0, items_end: 0, hdr_start: 0, body_start: 0, body_end: 0, next_pos: mts.next_pos};
+  }
+  if tk_kw == 5 {
+    # `bundle BundleName { f1: Cap1, ... }` -> d_kind = 6
+    if pos + 3 >= toks.used or toks.kinds[pos + 1] != 2 or toks.kinds[pos + 2] != 12 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let it_s: u32 = pos + 3;
+    let mut b_p: u32 = it_s;
+    while b_p < toks.used and toks.kinds[b_p] != 13
+      inv it_s <= b_p and b_p <= toks.used
+      measure toks.used - b_p
+    {
+      b_p = b_p + 1;
+    }
+    if b_p >= toks.used { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 6, sym: toks.syms[pos + 1], line: tk_ln, plane: plane, has_meas: 0, has_post: 0, ret_ty: 0, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: it_s, items_end: b_p, hdr_start: 0, body_start: 0, body_end: 0, next_pos: b_p + 1};
+  }
+  if tk_kw == 3 {
+    # `type Name = ... valid expr`
+    if pos + 3 >= toks.used or toks.kinds[pos + 1] != 2 or toks.kinds[pos + 2] != 23 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let t_sym: u64 = toks.syms[pos + 1];
+    let rhs_p: u32 = pos + 3;
+    let rhs_k: u8 = toks.kinds[rhs_p];
+    let rhs_kw: u8 = toks.kws[rhs_p];
+    let mut d_k: u8 = 3;
+    let mut r_ty: u8 = 0;
+    let mut it_s: u32 = rhs_p;
+    let mut it_e: u32 = rhs_p;
+    let mut after_def: u32 = rhs_p;
+    if rhs_k == 12 {
+      d_k = 1;
+      it_s = rhs_p + 1;
+      let mut f_p: u32 = it_s;
+      while f_p < toks.used and toks.kinds[f_p] != 13
+        inv it_s <= f_p and f_p <= toks.used
+        measure toks.used - f_p
+      {
+        f_p = f_p + 1;
+      }
+      if f_p >= toks.used { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+      it_e = f_p;
+      after_def = f_p + 1;
+    } else {
+      if rhs_k == 3 and 31 <= rhs_kw <= 35 and rhs_p + 1 < toks.used and toks.kinds[rhs_p + 1] == 3 and toks.kws[rhs_p + 1] == 8 {
+        d_k = 2;
+        r_ty = rhs_kw - 30;
+        after_def = rhs_p + 1;
+      } else {
+        d_k = 3;
+        it_s = rhs_p;
+        let mut v_p: u32 = rhs_p;
+        while v_p < toks.used and not (toks.kinds[v_p] == 3 and toks.kws[v_p] == 8)
+          inv rhs_p <= v_p and v_p <= toks.used
+          measure toks.used - v_p
+        {
+          v_p = v_p + 1;
+        }
+        it_e = v_p;
+        after_def = v_p;
+      }
+    }
+    if after_def >= toks.used or toks.kinds[after_def] != 3 or toks.kws[after_def] != 8 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let val_ln: u32 = toks.lines[after_def];
+    let val_s: u32 = after_def + 1;
+    let mut val_e: u32 = val_s;
+    while val_e < toks.used and toks.lines[val_e] == val_ln
+      inv after_def < val_e and val_e <= toks.used
+      measure toks.used - val_e
+    {
+      val_e = val_e + 1;
+    }
+    if val_e == val_s { return sh_make_scan_err(1, val_ln, 1, start_pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: d_k, sym: t_sym, line: tk_ln, plane: plane, has_meas: 0, has_post: 0, ret_ty: r_ty, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: it_s, items_end: it_e, hdr_start: val_s, body_start: val_e, body_end: val_e, next_pos: val_e};
+  }
+  if tk_kw == 1 or tk_kw == 2 {
+    if pos + 3 >= toks.used or toks.kinds[pos + 1] != 1 or toks.kinds[pos + 2] != 10 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let fn_sym: u64 = toks.syms[pos + 1];
+    let p_s: u32 = pos + 3;
+    let mut p_p: u32 = p_s;
+    while p_p < toks.used and toks.kinds[p_p] != 11
+      inv p_s <= p_p and p_p <= toks.used
+      measure toks.used - p_p
+    {
+      p_p = p_p + 1;
+    }
+    if p_p + 4 >= toks.used or toks.kinds[p_p + 1] != 31 or toks.kinds[p_p + 2] != 1 or toks.kinds[p_p + 3] != 17 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let res_var: u64 = toks.syms[p_p + 2];
+    let rts: TypeSpec = sh_parse_type_spec_total(toks, p_p + 4, toks.used, false, true);
+    if rts.code == 0 { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+    let hdr_s: u32 = rts.next_pos;
+    let mut c_p: u32 = hdr_s;
+    let mut has_meas: u8 = 0;
+    let mut has_post: u8 = 0;
+    while c_p < toks.used and toks.kinds[c_p] == 3 and 16 <= toks.kws[c_p] <= 19
+      inv hdr_s <= c_p and c_p <= toks.used
+      measure toks.used - c_p
+    {
+      let c_kw: u8 = toks.kws[c_p];
+      if c_kw == 16 { has_meas = 1; }
+      if c_kw == 19 { has_post = 1; }
+      let c_ln: u32 = toks.lines[c_p];
+      let cl_s: u32 = c_p + 1;
+      let mut cl_e: u32 = cl_s;
+      while cl_e < toks.used and toks.lines[cl_e] == c_ln
+        inv cl_s <= cl_e and cl_e <= toks.used
+        measure toks.used - cl_e
+      {
+        cl_e = cl_e + 1;
+      }
+      if cl_e == cl_s { return sh_make_scan_err(1, c_ln, 1, start_pos); }
+      c_p = cl_e;
+    }
+    if c_p >= toks.used or toks.kinds[c_p] != 12 {
+      return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
+    }
+    let body_s: u32 = c_p;
+    let mut b_d: u32 = 1;
+    let mut bd_p: u32 = body_s + 1;
+    while bd_p < toks.used and b_d > 0
+      inv body_s < bd_p and bd_p <= toks.used and b_d <= 1024
+      measure toks.used - bd_p
+    {
+      let bk: u8 = toks.kinds[bd_p];
+      if bk == 12 {
+        if b_d >= 1024 { return sh_make_scan_err(4, toks.lines[bd_p], 1, start_pos); }
+        b_d = b_d + 1;
+      } else {
+        if bk == 13 { b_d = b_d - 1; }
+      }
+      bd_p = bd_p + 1;
+    }
+    if b_d != 0 { return sh_make_scan_err(1, tk_ln, tk_cl, start_pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 4, sym: fn_sym, line: tk_ln, plane: plane, has_meas: has_meas, has_post: has_post, ret_ty: rts.code, ret_tsym: rts.sym, ret_cap: rts.acap, res_var: res_var, err_tsym: rts.err_sym, items_start: p_s, items_end: p_p, hdr_start: hdr_s, body_start: body_s, body_end: bd_p, next_pos: bd_p};
+  }
+  sh_make_scan_err(1, tk_ln, tk_cl, start_pos)
+}
+fn parse_module_table(toks: TokStream) -> r: ModTable ! ShParseErr
+  post r is ok(mt) => mt.decl_count <= 256 and mt.item_count <= 2048
+{
+  let mut d_kinds: [256]u8 = zeros(256);
+  let mut d_syms: [256]u64 = zeros(256);
+  let mut d_lines: [256]u32 = zeros(256);
+  let mut d_first_item: [256]u32 = zeros(256);
+  let mut d_item_cnt: [256]u32 = zeros(256);
+  let mut d_total_words: [256]u32 = zeros(256);
+  let mut d_ret_ty: [256]u8 = zeros(256);
+  let mut d_ret_tsym: [256]u64 = zeros(256);
+  let mut d_ret_cap: [256]u32 = zeros(256);
+  let mut d_res_var: [256]u64 = zeros(256);
+  let mut d_err_tsym: [256]u64 = zeros(256);
+  let mut d_hdr_start: [256]u32 = zeros(256);
+  let mut d_body_start: [256]u32 = zeros(256);
+  let mut d_body_end: [256]u32 = zeros(256);
+  let mut d_plane: [256]u8 = zeros(256);
+  let mut d_has_meas: [256]u8 = zeros(256);
+  let mut d_has_post: [256]u8 = zeros(256);
+  let mut it_kinds: [2048]u8 = zeros(2048);
+  let mut it_syms: [2048]u64 = zeros(2048);
+  let mut it_tys: [2048]u8 = zeros(2048);
+  let mut it_tsyms: [2048]u64 = zeros(2048);
+  let mut it_caps: [2048]u32 = zeros(2048);
+  let mut d_cnt: u32 = 0;
+  let mut it_cnt: u32 = 0;
+  let mut pos: u32 = 0;
+  let mut ok_flag: u32 = 1;
+  let mut err_kind: u8 = 0;
+  let mut err_ln: u32 = 1;
+  let mut err_cl: u32 = 1;
+  while ok_flag == 1 and pos < toks.used
+    inv pos <= toks.used and ok_flag <= 1
+    inv d_cnt <= 256 and it_cnt <= 2048
+    measure toks.used - pos + ok_flag
+  {
+    let sc: DeclScan = scan_one_top_decl(toks, pos);
+    if sc.err_code > 0 {
+      ok_flag = 0;
+      err_kind = sc.err_code;
+      err_ln = sc.err_ln;
+      err_cl = sc.err_cl;
+    } else {
+      if sc.d_kind == 7 {
+        pos = sc.next_pos;
+      } else {
+        if d_cnt >= 256 {
+          ok_flag = 0;
+          err_kind = 4;
+          err_ln = sc.line;
+        } else {
+          let mut dup_i: u32 = 0;
+          while dup_i < d_cnt
+            inv dup_i <= d_cnt and d_cnt < 256
+            measure d_cnt - dup_i
+          {
+            if d_syms[dup_i] == sc.sym { err_kind = 2; }
+            dup_i = dup_i + 1;
+          }
+          if err_kind > 0 {
+            ok_flag = 0;
+            err_ln = sc.line;
+          } else {
+            let first_it: u32 = it_cnt;
+            let mut sub_cnt: u32 = 0;
+            let mut t_words: u32 = u32(sc.ret_ty);
+            if sc.d_kind == 1 or sc.d_kind == 4 or sc.d_kind == 6 {
+              # Parse comma-separated `name: Type` items in `[sc.items_start .. sc.items_end)`
+              let allow_l: bool = sc.d_kind == 4;
+              let ikind: u8 = if sc.d_kind == 4 { 2 } else { 1 };
+              let mut ip: u32 = sc.items_start;
+              let mut ip_ok: u32 = 1;
+              while ip_ok == 1 and ip < sc.items_end
+                inv sc.items_start <= ip and ip <= sc.items_end and sc.items_end <= toks.used and ip_ok <= 1
+                inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
+                measure sc.items_end - ip + ip_ok
+              {
+                if ip + 2 >= sc.items_end or toks.kinds[ip] != 1 or toks.kinds[ip + 1] != 17 {
+                  ip_ok = 0;
+                  err_kind = 1;
+                  err_ln = toks.lines[ip];
+                  err_cl = toks.cols[ip];
+                } else {
+                  let ts: TypeSpec = sh_parse_type_spec_total(toks, ip + 2, sc.items_end, allow_l, false);
+                  if ts.code == 0 or it_cnt >= 2048 or sc.d_kind == 4 and sub_cnt >= 12 {
+                    ip_ok = 0;
+                    err_kind = if ts.code == 0 { 1 } else { 4 };
+                    err_ln = toks.lines[ip];
+                    err_cl = toks.cols[ip];
+                  } else {
+                    it_kinds[it_cnt] = ikind;
+                    it_syms[it_cnt] = toks.syms[ip];
+                    it_tys[it_cnt] = ts.code;
+                    it_tsyms[it_cnt] = ts.sym;
+                    it_caps[it_cnt] = ts.acap;
+                    it_cnt = it_cnt + 1;
+                    sub_cnt = sub_cnt + 1;
+                    ip = ts.next_pos;
+                    if ip < sc.items_end {
+                      if toks.kinds[ip] == 16 {
+                        ip = ip + 1;
+                      } else {
+                        ip_ok = 0;
+                        err_kind = 1;
+                        err_ln = sc.line;
+                        err_cl = 1;
+                      }
+                    }
+                  }
+                }
+              }
+              if ip_ok == 0 { ok_flag = 0; }
+              t_words = sub_cnt;
+            } else {
+              if sc.d_kind == 3 {
+                # Parse `| `-separated ADT variants in `[sc.items_start .. sc.items_end)`
+                let mut vp: u32 = sc.items_start;
+                let mut v_idx: u32 = 0;
+                let mut w_off: u32 = 1;
+                let mut more_v: u32 = 1;
+                let mut v_ok: u32 = 1;
+                while v_ok == 1 and more_v == 1 and vp < sc.items_end
+                  inv sc.items_start <= vp and vp <= sc.items_end and sc.items_end <= toks.used
+                  inv v_ok <= 1 and more_v <= 1
+                  inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
+                  inv v_idx <= 256 and 1 <= w_off and w_off <= 4096
+                  measure sc.items_end - vp + more_v + v_ok
+                {
+                  if toks.kinds[vp] == 2 {
+                    let inc_sym: u64 = toks.syms[vp];
+                    let mut inc_i: u32 = 0;
+                    let mut inc_idx: u32 = 256;
+                    while inc_i < d_cnt
+                      inv inc_i <= d_cnt and d_cnt < 256 and inc_idx <= 256
+                      measure d_cnt - inc_i
+                    {
+                      if d_syms[inc_i] == inc_sym { inc_idx = inc_i; }
+                      inc_i = inc_i + 1;
+                    }
+                    if inc_idx >= d_cnt or d_kinds[inc_idx] != 3 {
+                      v_ok = 0;
+                      err_kind = 3;
+                      err_ln = toks.lines[vp];
+                    } else {
+                      let sf: u32 = d_first_item[inc_idx];
+                      let s_cnt: u32 = d_item_cnt[inc_idx];
+                      if sf > 2048 or s_cnt > 2048 - sf {
+                        v_ok = 0;
+                        err_kind = 4;
+                        err_ln = sc.line;
+                      } else {
+                        let mut cpi: u32 = 0;
+                        let mut cp_ok: u32 = 1;
+                        while cp_ok == 1 and cpi < s_cnt
+                          inv cpi <= s_cnt and sf + s_cnt <= 2048 and cp_ok <= 1
+                          inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
+                          inv v_idx <= 256 and 1 <= w_off and w_off <= 4096
+                          measure s_cnt - cpi + cp_ok
+                        {
+                          let sk: u8 = it_kinds[sf + cpi];
+                          let v_ar: u32 = if sk == 3 { u32(it_tys[sf + cpi]) } else { 0 };
+                          if it_cnt >= 2048 or sk == 3 and (v_idx >= 255 or v_ar > 32 or w_off + v_ar > 4096) {
+                            cp_ok = 0;
+                            err_kind = 4;
+                            err_ln = sc.line;
+                          } else {
+                            it_kinds[it_cnt] = sk;
+                            it_syms[it_cnt] = it_syms[sf + cpi];
+                            it_tys[it_cnt] = it_tys[sf + cpi];
+                            it_tsyms[it_cnt] = if sk == 3 {
+                              u64(v_idx)
+                            } else {
+                              it_tsyms[sf + cpi]
+                            };
+                            it_caps[it_cnt] = if sk == 3 {
+                              w_off
+                            } else {
+                              it_caps[sf + cpi]
+                            };
+                            if sk == 3 {
+                              v_idx = v_idx + 1;
+                              w_off = w_off + v_ar;
+                            }
+                            it_cnt = it_cnt + 1;
+                            sub_cnt = sub_cnt + 1;
+                            cpi = cpi + 1;
+                          }
+                        }
+                        if cp_ok == 0 {
+                          v_ok = 0;
+                        } else {
+                          vp = vp + 1;
+                        }
+                      }
+                    }
+                  } else {
+                    if toks.kinds[vp] != 1 or it_cnt >= 2048 or v_idx >= 255 {
+                      v_ok = 0;
+                      err_kind = if toks.kinds[vp] != 1 { 1 } else { 4 };
+                      err_ln = toks.lines[vp];
+                      err_cl = toks.cols[vp];
+                    } else {
+                      let v_slot: u32 = it_cnt;
+                      it_kinds[v_slot] = 3;
+                      it_syms[v_slot] = toks.syms[vp];
+                      it_tys[v_slot] = 0;
+                      it_tsyms[v_slot] = u64(v_idx);
+                      it_caps[v_slot] = w_off;
+                      it_cnt = it_cnt + 1;
+                      sub_cnt = sub_cnt + 1;
+                      vp = vp + 1;
+                      let mut arity: u32 = 0;
+                      if vp < sc.items_end and toks.kinds[vp] == 10 {
+                        let vps: u32 = vp + 1;
+                        let mut vpa: u32 = vps;
+                        let mut vp_ok: u32 = 1;
+                        while vp_ok == 1 and vpa < sc.items_end and toks.kinds[vpa] != 11
+                          inv vps <= vpa and vpa <= sc.items_end and vp_ok <= 1
+                          inv first_it <= it_cnt and it_cnt <= 2048 and sub_cnt == it_cnt - first_it
+                          inv v_slot < it_cnt and arity <= 32
+                          measure sc.items_end - vpa + vp_ok
+                        {
+                          if vpa + 2 >= sc.items_end or toks.kinds[vpa] != 1 or toks.kinds[vpa + 1] != 17 {
+                            vp_ok = 0;
+                            err_kind = 1;
+                            err_ln = toks.lines[vpa];
+                            err_cl = toks.cols[vpa];
+                          } else {
+                            let vfts: TypeSpec = sh_parse_type_spec_total(toks, vpa + 2, sc.items_end, false, false);
+                            if vfts.code == 0 or it_cnt >= 2048 or arity >= 32 {
+                              vp_ok = 0;
+                              err_kind = if vfts.code == 0 { 1 } else { 4 };
+                              err_ln = toks.lines[vpa];
+                              err_cl = toks.cols[vpa];
+                            } else {
+                              it_kinds[it_cnt] = 4;
+                              it_syms[it_cnt] = toks.syms[vpa];
+                              it_tys[it_cnt] = vfts.code;
+                              it_tsyms[it_cnt] = vfts.sym;
+                              it_caps[it_cnt] = vfts.acap;
+                              it_cnt = it_cnt + 1;
+                              sub_cnt = sub_cnt + 1;
+                              arity = arity + 1;
+                              vpa = vfts.next_pos;
+                              if vpa < sc.items_end and toks.kinds[vpa] == 16 {
+                                vpa = vpa + 1;
+                              } else {
+                                if vpa >= sc.items_end or toks.kinds[vpa] != 11 {
+                                  vp_ok = 0;
+                                  err_kind = 1;
+                                  err_ln = sc.line;
+                                  err_cl = 1;
+                                }
+                              }
+                            }
+                          }
+                        }
+                        if vp_ok == 0 or vpa >= sc.items_end or toks.kinds[vpa] != 11 {
+                          v_ok = 0;
+                          if err_kind == 0 {
+                            err_kind = 1;
+                            err_ln = sc.line;
+                          }
+                        } else {
+                          vp = vpa + 1;
+                        }
+                      }
+                      if v_ok == 1 {
+                        if w_off + arity > 4096 {
+                          v_ok = 0;
+                          err_kind = 4;
+                          err_ln = sc.line;
+                        } else {
+                          it_tys[v_slot] = u8(arity);
+                          v_idx = v_idx + 1;
+                          w_off = w_off + arity;
+                        }
+                      }
+                    }
+                  }
+                  if v_ok == 1 {
+                    if vp < sc.items_end {
+                      if toks.kinds[vp] == 39 {
+                        vp = vp + 1;
+                      } else {
+                        v_ok = 0;
+                        err_kind = 1;
+                        err_ln = toks.lines[vp];
+                        err_cl = toks.cols[vp];
+                      }
+                    } else {
+                      more_v = 0;
+                    }
+                  }
+                }
+                if v_ok == 0 or vp != sc.items_end {
+                  ok_flag = 0;
+                  if err_kind == 0 {
+                    err_kind = 1;
+                    err_ln = sc.line;
+                  }
+                }
+                t_words = w_off;
+              }
+            }
+            if ok_flag == 1 {
+              d_kinds[d_cnt] = sc.d_kind;
+              d_syms[d_cnt] = sc.sym;
+              d_lines[d_cnt] = sc.line;
+              d_first_item[d_cnt] = first_it;
+              d_item_cnt[d_cnt] = sub_cnt;
+              d_total_words[d_cnt] = t_words;
+              d_ret_ty[d_cnt] = sc.ret_ty;
+              d_ret_tsym[d_cnt] = sc.ret_tsym;
+              d_ret_cap[d_cnt] = sc.ret_cap;
+              d_res_var[d_cnt] = sc.res_var;
+              d_err_tsym[d_cnt] = sc.err_tsym;
+              d_hdr_start[d_cnt] = sc.hdr_start;
+              d_body_start[d_cnt] = sc.body_start;
+              d_body_end[d_cnt] = sc.body_end;
+              d_plane[d_cnt] = sc.plane;
+              d_has_meas[d_cnt] = sc.has_meas;
+              d_has_post[d_cnt] = sc.has_post;
+              d_cnt = d_cnt + 1;
+              pos = sc.next_pos;
+            }
+          }
+        }
+      }
+    }
+  }
+  if ok_flag == 0 or err_kind > 0 {
+    let e_val: ShParseErr = if err_kind == 2 {
+      dup_decl(err_ln)
+    } else {
+      if err_kind == 3 {
+        unknown_type(err_ln)
+      } else {
+        if err_kind == 4 {
+          table_full(err_ln)
+        } else {
+          syntax_err(err_ln, err_cl)
+        }
+      }
+    };
+    return err(e_val);
+  }
+  ok({decl_count: d_cnt, item_count: it_cnt, d_kinds: d_kinds, d_syms: d_syms, d_lines: d_lines, d_first_item: d_first_item, d_item_cnt: d_item_cnt, d_total_words: d_total_words, d_ret_ty: d_ret_ty, d_ret_tsym: d_ret_tsym, d_ret_cap: d_ret_cap, d_res_var: d_res_var, d_err_tsym: d_err_tsym, d_hdr_start: d_hdr_start, d_body_start: d_body_start, d_body_end: d_body_end, d_plane: d_plane, d_has_meas: d_has_meas, d_has_post: d_has_post, it_kinds: it_kinds, it_syms: it_syms, it_tys: it_tys, it_tsyms: it_tsyms, it_caps: it_caps})
+}

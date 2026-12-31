@@ -1,0 +1,1494 @@
+# Self-hosted DAJ compiler Module 5a: AST typechecker, plane/capability/recursion checker & VC obligation counter (`sh_check.daj`).
+# Decomposes expression planning (`plan_eval_expr`) from the SoA work-stack loop so file size is ~28 KB and Z3 verifies in ~2s.
+use sh_parser;
+type ShCheckErr = ShParseErr | unknown_ident(line: u32) | type_mismatch(line: u32) | immut_assign(line: u32) | plane_violation(line: u32) | missing_measure(line: u32) | missing_contract(line: u32) | cap_violation(line: u32) valid true
+type WkSlot = {k: u8, c1: u8, c2: u8, n0: u32, n1: u32, n2: u32, n3: u32, s0: u64, ln: u32} valid true
+type ExprPlan = {err_code: u8, err_ln: u32, add_vc: u8, bind_ok: u8, push_v: u8, vc: u8, vs: u64, vk: u32, w_cnt: u8, w0: WkSlot, w1: WkSlot, w2: WkSlot, w3: WkSlot, w4: WkSlot} valid w_cnt <= 5 and add_vc <= 1
+@guaranteed
+fn ws0() -> r: WkSlot
+  post r.k == 0
+{
+  {k: 0, c1: 0, c2: 0, n0: 0, n1: 0, n2: 0, n3: 0, s0: 0, ln: 0}
+}
+@guaranteed
+fn ws(k: u8, c1: u8, c2: u8, n0: u32, n1: u32, n2: u32, n3: u32, s0: u64, ln: u32) -> r: WkSlot
+  post r.k == k
+{
+  {k: k, c1: c1, c2: c2, n0: n0, n1: n1, n2: n2, n3: n3, s0: s0, ln: ln}
+}
+@guaranteed
+fn ep_err(ec: u8, ln: u32) -> r: ExprPlan
+  post r.err_code == ec and r.w_cnt == 0
+{
+  let z: WkSlot = ws0();
+  {err_code: ec, err_ln: ln, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 0, w0: z, w1: z, w2: z, w3: z, w4: z}
+}
+@guaranteed
+fn ep_val(vc: u8, vs: u64, vk: u32) -> r: ExprPlan
+  post r.err_code == 0 and r.push_v == 1 and r.w_cnt == 0
+{
+  let z: WkSlot = ws0();
+  {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 1, vc: vc, vs: vs, vk: vk, w_cnt: 0, w0: z, w1: z, w2: z, w3: z, w4: z}
+}
+@guaranteed
+fn mt_base_prim_code(mt: ModTable, ty_code: u8, ty_sym: u64) -> r: u8
+  post r <= 5
+  post 1 <= ty_code <= 5 => r == ty_code
+{
+  if 1 <= ty_code <= 5 { return ty_code; }
+  if ty_code == 7 {
+    let idx: u32 = mt_lookup_decl(mt, ty_sym);
+    if idx < mt.decl_count and mt.d_kinds[idx] == 2 {
+      let bc: u8 = mt.d_ret_ty[idx];
+      if 1 <= bc <= 5 { return bc; }
+    }
+  }
+  0
+}
+@guaranteed
+fn sh_types_eq(c1: u8, s1: u64, k1: u32, c2: u8, s2: u64, k2: u32) -> r: bool
+  post r == (c1 == c2 and s1 == s2 and k1 == k2)
+{
+  c1 == c2 and s1 == s2 and k1 == k2
+}
+@guaranteed
+fn mt_type_ref_valid(mt: ModTable, ty_code: u8, ty_sym: u64) -> r: bool
+  post 1 <= ty_code <= 6 => r
+{
+  if 1 <= ty_code <= 6 { return true; }
+  if ty_code == 7 or ty_code == 8 {
+    let idx: u32 = mt_lookup_decl(mt, ty_sym);
+    if idx >= mt.decl_count { return false; }
+    let dk: u8 = mt.d_kinds[idx];
+    return 1 <= dk <= 3 or dk == 6;
+  }
+  if ty_code == 9 or ty_code == 10 {
+    let idx: u32 = mt_lookup_decl(mt, ty_sym);
+    if idx >= mt.decl_count { return false; }
+    let dk: u8 = mt.d_kinds[idx];
+    return dk == 5 or dk == 6;
+  }
+  false
+}
+@guaranteed
+fn mt_err_widens(mt: ModTable, dst_err: u64, src_err: u64) -> r: bool
+  post dst_err == src_err and dst_err > 0 => r
+{
+  if dst_err == 0 or src_err == 0 { return false; }
+  if dst_err == src_err { return true; }
+  let d_idx: u32 = mt_lookup_decl(mt, dst_err);
+  let s_idx: u32 = mt_lookup_decl(mt, src_err);
+  if d_idx >= mt.decl_count or s_idx >= mt.decl_count { return false; }
+  if mt.d_kinds[d_idx] != 3 or mt.d_kinds[s_idx] != 3 { return false; }
+  let df: u32 = mt.d_first_item[d_idx];
+  let dc: u32 = mt.d_item_cnt[d_idx];
+  let sf: u32 = mt.d_first_item[s_idx];
+  let sc: u32 = mt.d_item_cnt[s_idx];
+  if sc > dc or df > 2048 or dc > 2048 - df or sf > 2048 or sc > 2048 - sf {
+    return false;
+  }
+  let mut i: u32 = 0;
+  while i < sc
+    inv i <= sc and df + sc <= 2048 and sf + sc <= 2048
+    measure sc - i
+  {
+    if mt.it_kinds[df + i] != mt.it_kinds[sf + i] or mt.it_syms[df + i] != mt.it_syms[sf + i] or mt.it_tys[df + i] != mt.it_tys[sf + i] {
+      return false;
+    }
+    i = i + 1;
+  }
+  true
+}
+@guaranteed
+fn mt_find_record_field(mt: ModTable, rec_idx: u32, f_sym: u64) -> r: u32
+  pre rec_idx < mt.decl_count
+  post r <= 2048
+  post r < 2048 => mt.it_kinds[r] == 1 and mt.it_syms[r] == f_sym
+{
+  let first: u32 = mt.d_first_item[rec_idx];
+  let cnt: u32 = mt.d_item_cnt[rec_idx];
+  if first > 2048 or cnt > 2048 - first { return 2048; }
+  let mut i: u32 = 0;
+  while i < cnt
+    inv i <= cnt and first + cnt <= 2048
+    measure cnt - i
+  {
+    if mt.it_kinds[first + i] == 1 and mt.it_syms[first + i] == f_sym {
+      return first + i;
+    }
+    i = i + 1;
+  }
+  2048
+}
+@guaranteed
+fn mt_find_adt_variant(mt: ModTable, adt_idx: u32, v_sym: u64) -> r: u32
+  pre adt_idx < mt.decl_count
+  post r <= 2048
+  post r < 2048 => mt.it_kinds[r] == 3 and mt.it_syms[r] == v_sym
+{
+  let first: u32 = mt.d_first_item[adt_idx];
+  let cnt: u32 = mt.d_item_cnt[adt_idx];
+  if first > 2048 or cnt > 2048 - first { return 2048; }
+  let mut i: u32 = 0;
+  while i < cnt
+    inv i <= cnt and first + cnt <= 2048
+    measure cnt - i
+  {
+    if mt.it_kinds[first + i] == 3 and mt.it_syms[first + i] == v_sym {
+      return first + i;
+    }
+    i = i + 1;
+  }
+  2048
+}
+@guaranteed
+fn plan_eval_expr(mt: ModTable, ast: FnAst, fn_idx: u32, n: u32, exp_c: u8, exp_s: u64, exp_k: u32, has_local: bool, loc_c: u8, loc_s: u64, loc_k: u32) -> r: ExprPlan
+  pre fn_idx < mt.decl_count and n < ast.used
+  post r.w_cnt <= 5 and r.add_vc <= 1
+{
+  let z: WkSlot = ws0();
+  let ntag: u8 = ast.tags[n];
+  let nop: u8 = ast.ops[n];
+  let nln: u32 = ast.lines[n];
+  let fn_ret_c: u8 = mt.d_ret_ty[fn_idx];
+  let fn_ret_s: u64 = mt.d_ret_tsym[fn_idx];
+  let fn_ret_k: u32 = mt.d_ret_cap[fn_idx];
+  let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
+  let fn_plane: u8 = mt.d_plane[fn_idx];
+  let fn_has_meas: bool = mt.d_has_meas[fn_idx] == 1;
+  if ntag == 1 {
+    let v64: u64 = ast.nums[n];
+    let out_c: u8 = if 1 <= exp_c <= 4 { exp_c } else { 2 };
+    if out_c == 1 and v64 > 255 or out_c == 2 and v64 > 4294967295 or out_c == 3 and v64 > 2147483647 {
+      return ep_err(2, nln);
+    }
+    return ep_val(out_c, 0, 0);
+  }
+  if ntag == 2 { return ep_val(5, 0, 0); }
+  if ntag == 3 {
+    if has_local { return ep_val(loc_c, loc_s, loc_k); }
+    if exp_c == 7 {
+      let adt_d: u32 = mt_lookup_decl(mt, exp_s);
+      if adt_d < mt.decl_count and mt.d_kinds[adt_d] == 3 {
+        let v_slot: u32 = mt_find_adt_variant(mt, adt_d, ast.syms[n]);
+        if v_slot < 2048 and mt.it_tys[v_slot] == 0 { return ep_val(7, exp_s, 0); }
+      }
+    }
+    return ep_err(1, nln);
+  }
+  if ntag == 4 {
+    let sub: u32 = ast.lefts[n];
+    if sub >= ast.used { return ep_err(9, nln); }
+    if nop == 2 and ast.tags[sub] == 1 and ast.nums[sub] == 2147483648 {
+      return ep_val(3, 0, 0);
+    }
+    let sub_c: u8 = if nop == 1 {
+      5
+    } else {
+      if nop == 2 {
+        3
+      } else {
+        0
+      }
+    };
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(4, exp_c, 0, n, exp_k, 0, 0, exp_s, nln), w1: ws(1, sub_c, 0, sub, 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+  }
+  if ntag == 5 {
+    if nop == 12 or nop == 13 or nop == 14 {
+      return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 5, w0: ws(19, 5, 0, 0, 0, 0, 0, 0, nln), w1: ws(2, 5, 0, 0, 0, 0, 0, 0, nln), w2: ws(1, 5, 0, ast.rights[n], 0, 0, 0, 0, nln), w3: ws(2, 5, 0, 0, 0, 0, 0, 0, nln), w4: ws(1, 5, 0, ast.lefts[n], 0, 0, 0, 0, nln)};
+    }
+    let lhs_id: u32 = ast.lefts[n];
+    let rhs_id: u32 = ast.rights[n];
+    if lhs_id >= ast.used or rhs_id >= ast.used { return ep_err(9, nln); }
+    let hint_c: u8 = if 1 <= nop <= 5 and 1 <= exp_c <= 4 { exp_c } else { 0 };
+    let anchor_first: u32 = if hint_c == 0 and ast.tags[lhs_id] == 1 and ast.tags[rhs_id] != 1 {
+      rhs_id
+    } else {
+      lhs_id
+    };
+    let other_second: u32 = if anchor_first == lhs_id { rhs_id } else { lhs_id };
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(5, hint_c, 0, n, other_second, 0, 0, 0, nln), w1: ws(1, hint_c, 0, anchor_first, 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+  }
+  if ntag == 6 {
+    let e0: u32 = ast.lefts[n];
+    let e1: u32 = ast.rights[n];
+    let e2: u32 = ast.extras[n];
+    if e0 >= ast.used or e1 >= ast.used or e2 >= ast.used { return ep_err(9, nln); }
+    let anchor: u32 = if ast.tags[e1] != 1 {
+      e1
+    } else {
+      if ast.tags[e0] != 1 {
+        e0
+      } else {
+        e2
+      }
+    };
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(7, 0, 0, n, 0, 0, 0, 0, nln), w1: ws(1, 0, 0, anchor, 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+  }
+  if ntag == 7 {
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(9, 0, 0, n, 0, 0, 0, 0, nln), w1: ws(1, 0, 0, ast.lefts[n], 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+  }
+  if ntag == 8 {
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 4, w0: ws(10, 0, 0, n, 0, 0, 0, 0, nln), w1: ws(2, 2, 0, 0, 0, 0, 0, 0, nln), w2: ws(1, 2, 0, ast.rights[n], 0, 0, 0, 0, nln), w3: ws(1, 0, 0, ast.lefts[n], 0, 0, 0, 0, nln), w4: z};
+  }
+  if ntag == 9 {
+    let a_head: u32 = ast.lefts[n];
+    if 1 <= nop <= 4 {
+      if a_head >= ast.used or ast.rights[a_head] != 12288 { return ep_err(2, nln); }
+      return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(18, nop, 0, 0, 0, 0, 0, 0, nln), w1: ws(1, 0, 0, ast.lefts[a_head], 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+    }
+    if nop == 5 {
+      if exp_c != 6 or ast.nums[n] != u64(exp_k) { return ep_err(2, nln); }
+      return ep_val(exp_c, exp_s, exp_k);
+    }
+    if nop == 6 or nop == 7 {
+      if fn_err_s == 0 or a_head >= ast.used or ast.rights[a_head] != 12288 {
+        return ep_err(2, nln);
+      }
+      let tc_w: u8 = if nop == 6 { fn_ret_c } else { 7 };
+      let ts_w: u64 = if nop == 6 { fn_ret_s } else { fn_err_s };
+      let tk_w: u32 = if nop == 6 { fn_ret_k } else { 0 };
+      return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 3, w0: ws(19, 11, 0, 0, 0, 0, 0, fn_err_s, nln), w1: ws(2, tc_w, 0, tk_w, 0, 0, 0, ts_w, nln), w2: ws(1, tc_w, 0, ast.lefts[a_head], tk_w, 0, 0, ts_w, nln), w3: z, w4: z};
+    }
+    if nop == 8 {
+      let td_i: u32 = mt_lookup_decl(mt, ast.syms[n]);
+      if td_i >= mt.decl_count or mt.d_kinds[td_i] != 2 or a_head >= ast.used or ast.rights[a_head] != 12288 {
+        return ep_err(7, nln);
+      }
+      let bc: u8 = mt.d_ret_ty[td_i];
+      return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 3, w0: ws(19, 7, 0, 0, 0, 0, 0, ast.syms[n], nln), w1: ws(2, bc, 0, 0, 0, 0, 0, 0, nln), w2: ws(1, bc, 0, ast.lefts[a_head], 0, 0, 0, 0, nln), w3: z, w4: z};
+    }
+    let callee_idx: u32 = mt_lookup_decl(mt, ast.syms[n]);
+    if callee_idx < mt.decl_count and mt.d_kinds[callee_idx] == 4 {
+      let c_plane: u8 = mt.d_plane[callee_idx];
+      if fn_plane == 1 and c_plane != 1 or fn_plane == 3 and c_plane == 2 or callee_idx == fn_idx and (fn_plane == 1 or fn_plane == 3) {
+        return ep_err(4, nln);
+      }
+      if callee_idx == fn_idx and not fn_has_meas { return ep_err(5, nln); }
+      let cf: u32 = mt.d_first_item[callee_idx];
+      let cc: u32 = mt.d_item_cnt[callee_idx];
+      if cf > 2048 or cc > 2048 - cf { return ep_err(9, nln); }
+      let c_err: u64 = mt.d_err_tsym[callee_idx];
+      return {err_code: 0, err_ln: 0, add_vc: 1, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 1, w0: ws(11, if c_err > 0 { 12 } else { mt.d_ret_ty[callee_idx] }, 0, a_head, cf, cf + cc, if c_err > 0 { 0 } else { mt.d_ret_cap[callee_idx] }, if c_err > 0 { u64(callee_idx) } else { mt.d_ret_tsym[callee_idx] }, nln), w1: z, w2: z, w3: z, w4: z};
+    }
+    if exp_c == 7 {
+      let adt_d: u32 = mt_lookup_decl(mt, exp_s);
+      if adt_d < mt.decl_count and mt.d_kinds[adt_d] == 3 {
+        let v_sl: u32 = mt_find_adt_variant(mt, adt_d, ast.syms[n]);
+        if v_sl < 2048 {
+          let v_ar: u32 = u32(mt.it_tys[v_sl]);
+          return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 1, w0: ws(11, 7, 0, a_head, v_sl + 1, v_sl + 1 + v_ar, 0, exp_s, nln), w1: z, w2: z, w3: z, w4: z};
+        }
+      }
+    }
+    return ep_err(1, nln);
+  }
+  if ntag == 10 {
+    let adt_d: u32 = mt_lookup_decl(mt, ast.tsyms[n]);
+    if adt_d >= mt.decl_count or mt.d_kinds[adt_d] != 3 { return ep_err(7, nln); }
+    let v_sl: u32 = mt_find_adt_variant(mt, adt_d, ast.syms[n]);
+    if v_sl >= 2048 { return ep_err(1, nln); }
+    let v_ar: u32 = u32(mt.it_tys[v_sl]);
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 1, w0: ws(11, 7, 0, ast.lefts[n], v_sl + 1, v_sl + 1 + v_ar, 0, ast.tsyms[n], nln), w1: z, w2: z, w3: z, w4: z};
+  }
+  if ntag == 11 or ntag == 12 {
+    let r_sym: u64 = if ntag == 12 { loc_s } else { exp_s };
+    if ntag == 12 and (not has_local or loc_c != 7) or ntag == 11 and exp_c != 7 {
+      return ep_err(2, nln);
+    }
+    let rec_d: u32 = mt_lookup_decl(mt, r_sym);
+    if rec_d >= mt.decl_count or mt.d_kinds[rec_d] != 1 { return ep_err(2, nln); }
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 1, w0: ws(12, 0, 0, ast.lefts[n], rec_d, 0, if ntag == 11 { mt.d_item_cnt[rec_d] } else { 0 }, r_sym, nln), w1: z, w2: z, w3: z, w4: z};
+  }
+  if ntag == 13 {
+    if ast.extras[n] >= ast.used { return ep_err(2, nln); }
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 3, w0: ws(13, 1, exp_c, n, exp_k, 0, 0, exp_s, nln), w1: ws(2, 5, 0, 0, 0, 0, 0, 0, nln), w2: ws(1, 5, 0, ast.lefts[n], 0, 0, 0, 0, nln), w3: z, w4: z};
+  }
+  if ntag == 14 {
+    return {err_code: 0, err_ln: 0, add_vc: 0, bind_ok: if nop == 1 { 1 } else { 0 }, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 2, w0: ws(19, 5, 0, 0, 0, 0, 0, 0, nln), w1: ws(1, 0, 0, ast.lefts[n], 0, 0, 0, 0, nln), w2: z, w3: z, w4: z};
+  }
+  ep_err(2, nln)
+}
+fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, include_res_var: bool, root_exp_c: u8, root_exp_s: u64, root_exp_k: u32) -> r: u32 ! ShCheckErr
+  pre fn_idx < mt.decl_count and ast.root_blk < ast.used
+  post r is ok(vcs) => vcs <= 1000000
+{
+  let mut sc_syms: [256]u64 = zeros(256);
+  let mut sc_tys: [256]u8 = zeros(256);
+  let mut sc_tsyms: [256]u64 = zeros(256);
+  let mut sc_caps: [256]u32 = zeros(256);
+  let mut sc_muts: [256]u8 = zeros(256);
+  let mut sc_cnt: u32 = 0;
+  let mut err_kind: u8 = 0;
+  let mut err_ln: u32 = mt.d_lines[fn_idx];
+  let p_first: u32 = mt.d_first_item[fn_idx];
+  let p_cnt: u32 = mt.d_item_cnt[fn_idx];
+  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 64 {
+    err_kind = 8;
+  } else {
+    let mut pi: u32 = 0;
+    let mut p_ok: u32 = 1;
+    while p_ok == 1 and pi < p_cnt
+      inv pi <= p_cnt and p_cnt <= 64 and sc_cnt == pi and p_first + p_cnt <= 2048 and p_ok <= 1
+      measure p_cnt - pi + p_ok
+    {
+      let it_i: u32 = p_first + pi;
+      if not mt_type_ref_valid(mt, mt.it_tys[it_i], mt.it_tsyms[it_i]) {
+        err_kind = 7;
+        p_ok = 0;
+      } else {
+        sc_syms[sc_cnt] = mt.it_syms[it_i];
+        sc_tys[sc_cnt] = mt.it_tys[it_i];
+        sc_tsyms[sc_cnt] = mt.it_tsyms[it_i];
+        sc_caps[sc_cnt] = mt.it_caps[it_i];
+        sc_muts[sc_cnt] = 0;
+        sc_cnt = sc_cnt + 1;
+        pi = pi + 1;
+      }
+    }
+  }
+  let fn_ret_c: u8 = mt.d_ret_ty[fn_idx];
+  let fn_ret_s: u64 = mt.d_ret_tsym[fn_idx];
+  let fn_ret_k: u32 = mt.d_ret_cap[fn_idx];
+  let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
+  if err_kind == 0 and not mt_type_ref_valid(mt, fn_ret_c, fn_ret_s) { err_kind = 7; }
+  if err_kind == 0 and fn_err_s > 0 {
+    let err_d: u32 = mt_lookup_decl(mt, fn_err_s);
+    if err_d >= mt.decl_count or mt.d_kinds[err_d] != 3 { err_kind = 7; }
+  }
+  if err_kind == 0 and include_res_var and sc_cnt < 256 {
+    sc_syms[sc_cnt] = mt.d_res_var[fn_idx];
+    sc_tys[sc_cnt] = if fn_err_s > 0 { 11 } else { fn_ret_c };
+    sc_tsyms[sc_cnt] = if fn_err_s > 0 { fn_err_s } else { fn_ret_s };
+    sc_caps[sc_cnt] = if fn_err_s > 0 { 0 } else { fn_ret_k };
+    sc_muts[sc_cnt] = 0;
+    sc_cnt = sc_cnt + 1;
+  }
+  let mut wk_kind: [2048]u8 = zeros(2048);
+  let mut wk_c1: [2048]u8 = zeros(2048);
+  let mut wk_c2: [2048]u8 = zeros(2048);
+  let mut wk_n0: [2048]u32 = zeros(2048);
+  let mut wk_n1: [2048]u32 = zeros(2048);
+  let mut wk_n2: [2048]u32 = zeros(2048);
+  let mut wk_n3: [2048]u32 = zeros(2048);
+  let mut wk_s0: [2048]u64 = zeros(2048);
+  let mut wk_s1: [2048]u64 = zeros(2048);
+  let mut wk_ln: [2048]u32 = zeros(2048);
+  let mut wsp: u32 = 0;
+  let mut vs_c: [2048]u8 = zeros(2048);
+  let mut vs_s: [2048]u64 = zeros(2048);
+  let mut vs_k: [2048]u32 = zeros(2048);
+  let mut vsp: u32 = 0;
+  if err_kind == 0 {
+    if is_contract {
+      wk_kind[0] = 2;
+      wk_c1[0] = root_exp_c;
+      wk_s0[0] = root_exp_s;
+      wk_n0[0] = root_exp_k;
+      wk_ln[0] = ast.lines[ast.root_blk];
+      wk_kind[1] = 1;
+      wk_n0[1] = ast.root_blk;
+      wk_c1[1] = root_exp_c;
+      wk_s0[1] = root_exp_s;
+      wk_n1[1] = root_exp_k;
+      wsp = 2;
+    } else {
+      wk_kind[0] = 15;
+      wk_n0[0] = ast.lefts[ast.root_blk];
+      wk_n1[0] = sc_cnt;
+      wk_c1[0] = 1;
+      wk_c2[0] = if fn_err_s > 0 { 11 } else { fn_ret_c };
+      wk_s0[0] = if fn_err_s > 0 { fn_err_s } else { fn_ret_s };
+      wk_n2[0] = if fn_err_s > 0 { 0 } else { fn_ret_k };
+      wsp = 1;
+    }
+  }
+  let mut vcs: u32 = 1;
+  let mut steps: u32 = 0;
+  while err_kind == 0 and wsp > 0 and steps < 524288
+    inv wsp <= 2048 and vsp <= 2048 and sc_cnt <= 256
+    inv vcs <= 1000000 and steps <= 524288
+    measure 524288 - steps
+  {
+    steps = steps + 1;
+    wsp = wsp - 1;
+    let fk: u8 = wk_kind[wsp];
+    let fc1: u8 = wk_c1[wsp];
+    let fc2: u8 = wk_c2[wsp];
+    let fn0: u32 = wk_n0[wsp];
+    let fn1: u32 = wk_n1[wsp];
+    let fn2: u32 = wk_n2[wsp];
+    let fn3: u32 = wk_n3[wsp];
+    let fs0: u64 = wk_s0[wsp];
+    let fs1: u64 = wk_s1[wsp];
+    let fln: u32 = wk_ln[wsp];
+    if fk == 1 {
+      if fn0 >= ast.used {
+        err_kind = 9;
+      } else {
+        let ntag: u8 = ast.tags[fn0];
+        let mut has_loc: bool = false;
+        let mut loc_c: u8 = 0;
+        let mut loc_s: u64 = 0;
+        let mut loc_k: u32 = 0;
+        if ntag == 3 or ntag == 12 {
+          let lsym: u64 = ast.syms[fn0];
+          let mut si: u32 = sc_cnt;
+          while si > 0 and not has_loc
+            inv si <= sc_cnt
+            measure si
+          {
+            si = si - 1;
+            if sc_syms[si] == lsym {
+              has_loc = true;
+              loc_c = sc_tys[si];
+              loc_s = sc_tsyms[si];
+              loc_k = sc_caps[si];
+            }
+          }
+        }
+        let pl: ExprPlan = plan_eval_expr(mt, ast, fn_idx, fn0, fc1, fs0, fn1, has_loc, loc_c, loc_s, loc_k);
+        if pl.err_code > 0 {
+          err_kind = pl.err_code;
+          err_ln = pl.err_ln;
+        } else {
+          if pl.add_vc == 1 and vcs < 1000000 { vcs = vcs + 1; }
+          if pl.bind_ok == 1 and sc_cnt < 256 {
+            sc_syms[sc_cnt] = ast.syms[fn0];
+            sc_tys[sc_cnt] = fn_ret_c;
+            sc_tsyms[sc_cnt] = fn_ret_s;
+            sc_caps[sc_cnt] = fn_ret_k;
+            sc_muts[sc_cnt] = 0;
+            sc_cnt = sc_cnt + 1;
+          }
+          if pl.push_v == 1 {
+            if vsp >= 2048 {
+              err_kind = 9;
+            } else {
+              vs_c[vsp] = pl.vc;
+              vs_s[vsp] = pl.vs;
+              vs_k[vsp] = pl.vk;
+              vsp = vsp + 1;
+            }
+          } else {
+            if wsp + u32(pl.w_cnt) > 2048 {
+              err_kind = 9;
+            } else {
+              if pl.w_cnt >= 1 {
+                wk_kind[wsp] = pl.w0.k;
+                wk_c1[wsp] = pl.w0.c1;
+                wk_c2[wsp] = pl.w0.c2;
+                wk_n0[wsp] = pl.w0.n0;
+                wk_n1[wsp] = pl.w0.n1;
+                wk_n2[wsp] = pl.w0.n2;
+                wk_n3[wsp] = pl.w0.n3;
+                wk_s0[wsp] = pl.w0.s0;
+                wk_ln[wsp] = pl.w0.ln;
+                wsp = wsp + 1;
+              }
+              if pl.w_cnt >= 2 {
+                wk_kind[wsp] = pl.w1.k;
+                wk_c1[wsp] = pl.w1.c1;
+                wk_c2[wsp] = pl.w1.c2;
+                wk_n0[wsp] = pl.w1.n0;
+                wk_n1[wsp] = pl.w1.n1;
+                wk_n2[wsp] = pl.w1.n2;
+                wk_n3[wsp] = pl.w1.n3;
+                wk_s0[wsp] = pl.w1.s0;
+                wk_ln[wsp] = pl.w1.ln;
+                wsp = wsp + 1;
+              }
+              if pl.w_cnt >= 3 {
+                wk_kind[wsp] = pl.w2.k;
+                wk_c1[wsp] = pl.w2.c1;
+                wk_c2[wsp] = pl.w2.c2;
+                wk_n0[wsp] = pl.w2.n0;
+                wk_n1[wsp] = pl.w2.n1;
+                wk_n2[wsp] = pl.w2.n2;
+                wk_n3[wsp] = pl.w2.n3;
+                wk_s0[wsp] = pl.w2.s0;
+                wk_ln[wsp] = pl.w2.ln;
+                wsp = wsp + 1;
+              }
+              if pl.w_cnt >= 4 {
+                wk_kind[wsp] = pl.w3.k;
+                wk_c1[wsp] = pl.w3.c1;
+                wk_c2[wsp] = pl.w3.c2;
+                wk_n0[wsp] = pl.w3.n0;
+                wk_n1[wsp] = pl.w3.n1;
+                wk_n2[wsp] = pl.w3.n2;
+                wk_n3[wsp] = pl.w3.n3;
+                wk_s0[wsp] = pl.w3.s0;
+                wk_ln[wsp] = pl.w3.ln;
+                wsp = wsp + 1;
+              }
+              if pl.w_cnt == 5 {
+                wk_kind[wsp] = pl.w4.k;
+                wk_c1[wsp] = pl.w4.c1;
+                wk_c2[wsp] = pl.w4.c2;
+                wk_n0[wsp] = pl.w4.n0;
+                wk_n1[wsp] = pl.w4.n1;
+                wk_n2[wsp] = pl.w4.n2;
+                wk_n3[wsp] = pl.w4.n3;
+                wk_s0[wsp] = pl.w4.s0;
+                wk_ln[wsp] = pl.w4.ln;
+                wsp = wsp + 1;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      if fk <= 10 {
+        if fk <= 4 {
+          if fk == 2 {
+            if vsp == 0 {
+              err_kind = 2;
+              err_ln = fln;
+            } else {
+              vsp = vsp - 1;
+              if fc1 > 0 and not sh_types_eq(vs_c[vsp], vs_s[vsp], vs_k[vsp], fc1, fs0, fn0) {
+                err_kind = 2;
+                err_ln = fln;
+              }
+            }
+          } else {
+            if fk == 3 {
+              if vsp == 0 {
+                err_kind = 2;
+                err_ln = fln;
+              } else {
+                vsp = vsp - 1;
+                if vs_c[vsp] < 1 or vs_c[vsp] > 4 {
+                  err_kind = 2;
+                  err_ln = fln;
+                }
+              }
+            } else {
+              if fn0 >= ast.used or vsp == 0 {
+                err_kind = 2;
+              } else {
+                let uop: u8 = ast.ops[fn0];
+                let nln: u32 = ast.lines[fn0];
+                let sc: u8 = vs_c[vsp - 1];
+                let ss: u64 = vs_s[vsp - 1];
+                if uop == 1 {
+                  if sc != 5 {
+                    err_kind = 2;
+                    err_ln = nln;
+                  }
+                } else {
+                  if uop == 2 {
+                    if sc != 3 {
+                      err_kind = 2;
+                      err_ln = nln;
+                    } else {
+                      if vcs < 1000000 { vcs = vcs + 1; }
+                    }
+                  } else {
+                    if uop == 3 {
+                      if sc != 12 or ss >= u64(mt.decl_count) {
+                        err_kind = 2;
+                        err_ln = nln;
+                      } else {
+                        let c_idx: u32 = u32(ss);
+                        if not mt_err_widens(mt, fn_err_s, mt.d_err_tsym[c_idx]) {
+                          err_kind = 2;
+                          err_ln = nln;
+                        } else {
+                          vs_c[vsp - 1] = mt.d_ret_ty[c_idx];
+                          vs_s[vsp - 1] = mt.d_ret_tsym[c_idx];
+                          vs_k[vsp - 1] = mt.d_ret_cap[c_idx];
+                        }
+                      }
+                    } else {
+                      if uop == 5 and sc != 9 {
+                        err_kind = 6;
+                        err_ln = nln;
+                      }
+                      if uop == 6 {
+                        if sc != 9 and sc != 10 {
+                          err_kind = 6;
+                          err_ln = nln;
+                        } else {
+                          vs_c[vsp - 1] = 10;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          if fk <= 7 {
+            if fk == 5 {
+              if fn0 >= ast.used or vsp == 0 or wsp + 2 > 2048 {
+                err_kind = 2;
+              } else {
+                wk_kind[wsp] = 6;
+                wk_n0[wsp] = fn0;
+                wsp = wsp + 1;
+                wk_kind[wsp] = 1;
+                wk_n0[wsp] = fn1;
+                wk_c1[wsp] = vs_c[vsp - 1];
+                wk_s0[wsp] = vs_s[vsp - 1];
+                wk_n1[wsp] = vs_k[vsp - 1];
+                wsp = wsp + 1;
+              }
+            } else {
+              if fk == 6 {
+                if fn0 >= ast.used or vsp < 2 {
+                  err_kind = 2;
+                } else {
+                  let bop: u8 = ast.ops[fn0];
+                  let nln: u32 = ast.lines[fn0];
+                  let c2: u8 = vs_c[vsp - 1];
+                  let s2: u64 = vs_s[vsp - 1];
+                  let k2: u32 = vs_k[vsp - 1];
+                  vsp = vsp - 1;
+                  let c1: u8 = vs_c[vsp - 1];
+                  let s1: u64 = vs_s[vsp - 1];
+                  let k1: u32 = vs_k[vsp - 1];
+                  if not sh_types_eq(c1, s1, k1, c2, s2, k2) {
+                    err_kind = 2;
+                    err_ln = nln;
+                  } else {
+                    if 1 <= bop <= 5 {
+                      if c1 < 1 or c1 > 4 {
+                        err_kind = 2;
+                        err_ln = nln;
+                      } else {
+                        if vcs < 1000000 { vcs = vcs + 1; }
+                      }
+                    } else {
+                      let bp: u8 = mt_base_prim_code(mt, c1, s1);
+                      if (bop == 6 or bop == 7) and bp == 0 or bop >= 8 and (bp < 1 or bp > 4) {
+                        err_kind = 2;
+                        err_ln = nln;
+                      } else {
+                        vs_c[vsp - 1] = 5;
+                        vs_s[vsp - 1] = 0;
+                        vs_k[vsp - 1] = 0;
+                      }
+                    }
+                  }
+                }
+              } else {
+                if fn0 >= ast.used or vsp == 0 or wsp + 7 > 2048 {
+                  err_kind = 2;
+                } else {
+                  let nln: u32 = ast.lines[fn0];
+                  vsp = vsp - 1;
+                  let ac: u8 = vs_c[vsp];
+                  let as0: u64 = vs_s[vsp];
+                  let ak: u32 = vs_k[vsp];
+                  let bp: u8 = mt_base_prim_code(mt, ac, as0);
+                  if bp < 1 or bp > 4 {
+                    err_kind = 2;
+                    err_ln = nln;
+                  } else {
+                    wk_kind[wsp] = 19;
+                    wk_c1[wsp] = 5;
+                    wk_s0[wsp] = 0;
+                    wk_n0[wsp] = 0;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 2;
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n0[wsp] = ak;
+                    wk_ln[wsp] = nln;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 1;
+                    wk_n0[wsp] = ast.extras[fn0];
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n1[wsp] = ak;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 2;
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n0[wsp] = ak;
+                    wk_ln[wsp] = nln;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 1;
+                    wk_n0[wsp] = ast.rights[fn0];
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n1[wsp] = ak;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 2;
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n0[wsp] = ak;
+                    wk_ln[wsp] = nln;
+                    wsp = wsp + 1;
+                    wk_kind[wsp] = 1;
+                    wk_n0[wsp] = ast.lefts[fn0];
+                    wk_c1[wsp] = ac;
+                    wk_s0[wsp] = as0;
+                    wk_n1[wsp] = ak;
+                    wsp = wsp + 1;
+                  }
+                }
+              }
+            }
+          } else {
+            if fk == 9 {
+              if fn0 >= ast.used or vsp == 0 {
+                err_kind = 2;
+              } else {
+                let nln: u32 = ast.lines[fn0];
+                let bc: u8 = vs_c[vsp - 1];
+                let bs: u64 = vs_s[vsp - 1];
+                if bc != 7 and bc != 9 and bc != 10 {
+                  err_kind = 2;
+                  err_ln = nln;
+                } else {
+                  let rd: u32 = mt_lookup_decl(mt, bs);
+                  if rd >= mt.decl_count or mt.d_kinds[rd] != 1 and mt.d_kinds[rd] != 6 {
+                    err_kind = 2;
+                    err_ln = nln;
+                  } else {
+                    let fi: u32 = mt_find_record_field(mt, rd, ast.syms[fn0]);
+                    if fi >= 2048 {
+                      err_kind = 1;
+                      err_ln = nln;
+                    } else {
+                      let mut out_fc: u8 = mt.it_tys[fi];
+                      if bc == 9 and out_fc == 7 { out_fc = 9; }
+                      if bc == 10 and out_fc == 7 { out_fc = 10; }
+                      vs_c[vsp - 1] = out_fc;
+                      vs_s[vsp - 1] = mt.it_tsyms[fi];
+                      vs_k[vsp - 1] = mt.it_caps[fi];
+                    }
+                  }
+                }
+              }
+            } else {
+              if fk == 10 and fn0 < ast.used and vsp > 0 {
+                let bc: u8 = vs_c[vsp - 1];
+                let bs: u64 = vs_s[vsp - 1];
+                if bc == 6 and 1 <= bs <= 5 {
+                  vs_c[vsp - 1] = u8(bs);
+                  vs_s[vsp - 1] = 0;
+                  vs_k[vsp - 1] = 0;
+                  if vcs < 1000000 { vcs = vcs + 1; }
+                } else {
+                  if bc == 8 {
+                    vs_c[vsp - 1] = 7;
+                    vs_s[vsp - 1] = bs;
+                    vs_k[vsp - 1] = 0;
+                    if vcs < 1000000 { vcs = vcs + 1; }
+                  } else {
+                    err_kind = 2;
+                    err_ln = ast.lines[fn0];
+                  }
+                }
+              } else {
+                err_kind = 2;
+              }
+            }
+          }
+        }
+      } else {
+        if fk <= 15 {
+          if fk <= 13 {
+            if fk == 11 {
+              if fn0 == 12288 {
+                if fn1 != fn2 or vsp >= 2048 {
+                  err_kind = if vsp >= 2048 { 9 } else { 2 };
+                  err_ln = fln;
+                } else {
+                  vs_c[vsp] = fc1;
+                  vs_s[vsp] = fs0;
+                  vs_k[vsp] = fn3;
+                  vsp = vsp + 1;
+                }
+              } else {
+                if fn1 >= fn2 or fn1 >= 2048 or fn0 >= ast.used or wsp + 3 > 2048 {
+                  err_kind = 2;
+                  err_ln = fln;
+                } else {
+                  let arg_e: u32 = ast.lefts[fn0];
+                  if arg_e >= ast.used {
+                    err_kind = 9;
+                    err_ln = fln;
+                  } else {
+                    let pt_c: u8 = mt.it_tys[fn1];
+                    let pt_s: u64 = mt.it_tsyms[fn1];
+                    let pt_k: u32 = mt.it_caps[fn1];
+                    let mut next_mask: u8 = fc2;
+                    if pt_c == 9 and (ast.tags[arg_e] != 4 or ast.ops[arg_e] != 5 or next_mask > 0) {
+                      err_kind = 6;
+                      err_ln = fln;
+                    } else {
+                      if pt_c == 9 { next_mask = 1; }
+                      wk_kind[wsp] = 11;
+                      wk_n0[wsp] = ast.rights[fn0];
+                      wk_n1[wsp] = fn1 + 1;
+                      wk_n2[wsp] = fn2;
+                      wk_n3[wsp] = fn3;
+                      wk_c1[wsp] = fc1;
+                      wk_c2[wsp] = next_mask;
+                      wk_s0[wsp] = fs0;
+                      wk_ln[wsp] = fln;
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 2;
+                      wk_c1[wsp] = pt_c;
+                      wk_s0[wsp] = pt_s;
+                      wk_n0[wsp] = pt_k;
+                      wk_ln[wsp] = fln;
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 1;
+                      wk_n0[wsp] = arg_e;
+                      wk_c1[wsp] = pt_c;
+                      wk_s0[wsp] = pt_s;
+                      wk_n1[wsp] = pt_k;
+                      wsp = wsp + 1;
+                    }
+                  }
+                }
+              }
+            } else {
+              if fk == 12 {
+                if fn0 == 12288 {
+                  if fn3 > 0 and fn2 != fn3 or vsp >= 2048 {
+                    err_kind = if vsp >= 2048 { 9 } else { 2 };
+                    err_ln = fln;
+                  } else {
+                    vs_c[vsp] = 7;
+                    vs_s[vsp] = fs0;
+                    vs_k[vsp] = 0;
+                    vsp = vsp + 1;
+                  }
+                } else {
+                  if fn1 >= mt.decl_count or fn0 >= ast.used or wsp + 3 > 2048 {
+                    err_kind = 2;
+                    err_ln = fln;
+                  } else {
+                    let fld_slot: u32 = mt_find_record_field(mt, fn1, ast.syms[fn0]);
+                    if fld_slot >= 2048 {
+                      err_kind = 1;
+                      err_ln = ast.lines[fn0];
+                    } else {
+                      let fc_t: u8 = mt.it_tys[fld_slot];
+                      let fs_t: u64 = mt.it_tsyms[fld_slot];
+                      let fk_t: u32 = mt.it_caps[fld_slot];
+                      wk_kind[wsp] = 12;
+                      wk_n0[wsp] = ast.rights[fn0];
+                      wk_n1[wsp] = fn1;
+                      wk_n2[wsp] = if fn2 < 1000 { fn2 + 1 } else { 1000 };
+                      wk_n3[wsp] = fn3;
+                      wk_s0[wsp] = fs0;
+                      wk_ln[wsp] = fln;
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 2;
+                      wk_c1[wsp] = fc_t;
+                      wk_s0[wsp] = fs_t;
+                      wk_n0[wsp] = fk_t;
+                      wk_ln[wsp] = ast.lines[fn0];
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 1;
+                      wk_n0[wsp] = ast.lefts[fn0];
+                      wk_c1[wsp] = fc_t;
+                      wk_s0[wsp] = fs_t;
+                      wk_n1[wsp] = fk_t;
+                      wsp = wsp + 1;
+                    }
+                  }
+                }
+              } else {
+                if fn0 >= ast.used or ast.rights[fn0] >= ast.used {
+                  err_kind = 9;
+                } else {
+                  let y_blk: u32 = ast.rights[fn0];
+                  let n_blk: u32 = ast.extras[fn0];
+                  if fc1 == 1 {
+                    if n_blk >= ast.used or wsp + 3 > 2048 {
+                      err_kind = 2;
+                      err_ln = ast.lines[fn0];
+                    } else {
+                      wk_kind[wsp] = 14;
+                      wk_c1[wsp] = 1;
+                      wk_ln[wsp] = ast.lines[fn0];
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 15;
+                      wk_n0[wsp] = ast.lefts[n_blk];
+                      wk_n1[wsp] = sc_cnt;
+                      wk_c1[wsp] = 1;
+                      wk_c2[wsp] = fc2;
+                      wk_s0[wsp] = fs0;
+                      wk_n2[wsp] = fn1;
+                      wsp = wsp + 1;
+                      wk_kind[wsp] = 15;
+                      wk_n0[wsp] = ast.lefts[y_blk];
+                      wk_n1[wsp] = sc_cnt;
+                      wk_c1[wsp] = 1;
+                      wk_c2[wsp] = fc2;
+                      wk_s0[wsp] = fs0;
+                      wk_n2[wsp] = fn1;
+                      wsp = wsp + 1;
+                    }
+                  } else {
+                    if n_blk < ast.used {
+                      if wsp + 2 > 2048 {
+                        err_kind = 9;
+                      } else {
+                        wk_kind[wsp] = 15;
+                        wk_n0[wsp] = ast.lefts[n_blk];
+                        wk_n1[wsp] = sc_cnt;
+                        wk_c1[wsp] = 0;
+                        wsp = wsp + 1;
+                        wk_kind[wsp] = 15;
+                        wk_n0[wsp] = ast.lefts[y_blk];
+                        wk_n1[wsp] = sc_cnt;
+                        wk_c1[wsp] = 0;
+                        wsp = wsp + 1;
+                      }
+                    } else {
+                      if wsp + 1 > 2048 {
+                        err_kind = 9;
+                      } else {
+                        wk_kind[wsp] = 15;
+                        wk_n0[wsp] = ast.lefts[y_blk];
+                        wk_n1[wsp] = sc_cnt;
+                        wk_c1[wsp] = 0;
+                        wsp = wsp + 1;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            if fk == 14 {
+              if vsp < 2 {
+                err_kind = 2;
+                err_ln = fln;
+              } else {
+                let rc: u8 = vs_c[vsp - 1];
+                let rs: u64 = vs_s[vsp - 1];
+                let rk: u32 = vs_k[vsp - 1];
+                vsp = vsp - 1;
+                let lc: u8 = vs_c[vsp - 1];
+                let ls: u64 = vs_s[vsp - 1];
+                let lk: u32 = vs_k[vsp - 1];
+                if lc == 99 {
+                  vs_c[vsp - 1] = rc;
+                  vs_s[vsp - 1] = rs;
+                  vs_k[vsp - 1] = rk;
+                } else {
+                  if rc != 99 and not sh_types_eq(lc, ls, lk, rc, rs, rk) {
+                    err_kind = 2;
+                    err_ln = fln;
+                  }
+                }
+              }
+            } else {
+              if fn0 == 12288 {
+                if fn1 <= sc_cnt { sc_cnt = fn1; }
+                if fc1 == 1 {
+                  if vsp >= 2048 {
+                    err_kind = 9;
+                  } else {
+                    vs_c[vsp] = 99;
+                    vs_s[vsp] = 0;
+                    vs_k[vsp] = 0;
+                    vsp = vsp + 1;
+                  }
+                }
+              } else {
+                if fn0 >= ast.used {
+                  err_kind = 9;
+                } else {
+                  let st_cur: u32 = fn0;
+                  let st_tag: u8 = ast.tags[st_cur];
+                  let st_ln: u32 = ast.lines[st_cur];
+                  let st_next: u32 = ast.extras[st_cur];
+                  if st_tag <= 25 {
+                    if st_tag <= 23 {
+                      if st_tag == 22 {
+                        let tc: u8 = ast.tys[st_cur];
+                        let ts: u64 = ast.tsyms[st_cur];
+                        if not mt_type_ref_valid(mt, tc, ts) or ast.nums[st_cur] > 16777216 or wsp + 4 > 2048 {
+                          err_kind = if not mt_type_ref_valid(mt, tc, ts) { 7 } else { 9 };
+                          err_ln = st_ln;
+                        } else {
+                          let tk: u32 = u32(ast.nums[st_cur]);
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 16;
+                          wk_c1[wsp] = ast.ops[st_cur];
+                          wk_c2[wsp] = tc;
+                          wk_n2[wsp] = tk;
+                          wk_s0[wsp] = ast.syms[st_cur];
+                          wk_s1[wsp] = ts;
+                          wk_ln[wsp] = st_ln;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 2;
+                          wk_c1[wsp] = tc;
+                          wk_s0[wsp] = ts;
+                          wk_n0[wsp] = tk;
+                          wk_ln[wsp] = st_ln;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 1;
+                          wk_n0[wsp] = ast.lefts[st_cur];
+                          wk_c1[wsp] = tc;
+                          wk_s0[wsp] = ts;
+                          wk_n1[wsp] = tk;
+                          wsp = wsp + 1;
+                        }
+                      } else {
+                        let vsym: u64 = ast.syms[st_cur];
+                        let mut f_i: u32 = 256;
+                        let mut si: u32 = sc_cnt;
+                        while si > 0 and f_i == 256
+                          inv si <= sc_cnt and f_i <= 256
+                          measure si
+                        {
+                          si = si - 1;
+                          if sc_syms[si] == vsym { f_i = si; }
+                        }
+                        if f_i >= sc_cnt or sc_muts[f_i] == 0 or wsp + 3 > 2048 {
+                          err_kind = if f_i >= sc_cnt {
+                            1
+                          } else {
+                            if sc_muts[f_i] == 0 {
+                              3
+                            } else {
+                              9
+                            }
+                          };
+                          err_ln = st_ln;
+                        } else {
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 2;
+                          wk_c1[wsp] = sc_tys[f_i];
+                          wk_s0[wsp] = sc_tsyms[f_i];
+                          wk_n0[wsp] = sc_caps[f_i];
+                          wk_ln[wsp] = st_ln;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 1;
+                          wk_n0[wsp] = ast.lefts[st_cur];
+                          wk_c1[wsp] = sc_tys[f_i];
+                          wk_s0[wsp] = sc_tsyms[f_i];
+                          wk_n1[wsp] = sc_caps[f_i];
+                          wsp = wsp + 1;
+                        }
+                      }
+                    } else {
+                      if st_tag == 24 {
+                        let asym: u64 = ast.syms[st_cur];
+                        let mut f_i: u32 = 256;
+                        let mut si: u32 = sc_cnt;
+                        while si > 0 and f_i == 256
+                          inv si <= sc_cnt and f_i <= 256
+                          measure si
+                        {
+                          si = si - 1;
+                          if sc_syms[si] == asym { f_i = si; }
+                        }
+                        if f_i >= sc_cnt or sc_muts[f_i] == 0 {
+                          err_kind = if f_i >= sc_cnt { 1 } else { 3 };
+                          err_ln = st_ln;
+                        } else {
+                          let ac: u8 = sc_tys[f_i];
+                          let as0: u64 = sc_tsyms[f_i];
+                          let el_c: u8 = if ac == 6 and 1 <= as0 <= 5 {
+                            u8(as0)
+                          } else {
+                            if ac == 8 {
+                              7
+                            } else {
+                              0
+                            }
+                          };
+                          let el_s: u64 = if ac == 8 { as0 } else { 0 };
+                          if el_c == 0 or wsp + 5 > 2048 {
+                            err_kind = 2;
+                            err_ln = st_ln;
+                          } else {
+                            if vcs < 1000000 { vcs = vcs + 1; }
+                            wk_kind[wsp] = 15;
+                            wk_n0[wsp] = st_next;
+                            wk_n1[wsp] = fn1;
+                            wk_c1[wsp] = fc1;
+                            wk_c2[wsp] = fc2;
+                            wk_s0[wsp] = fs0;
+                            wk_n2[wsp] = fn2;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 2;
+                            wk_c1[wsp] = el_c;
+                            wk_s0[wsp] = el_s;
+                            wk_n0[wsp] = 0;
+                            wk_ln[wsp] = st_ln;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = ast.rights[st_cur];
+                            wk_c1[wsp] = el_c;
+                            wk_s0[wsp] = el_s;
+                            wk_n1[wsp] = 0;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 2;
+                            wk_c1[wsp] = 2;
+                            wk_s0[wsp] = 0;
+                            wk_n0[wsp] = 0;
+                            wk_ln[wsp] = st_ln;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = ast.lefts[st_cur];
+                            wk_c1[wsp] = 2;
+                            wk_s0[wsp] = 0;
+                            wk_n1[wsp] = 0;
+                            wsp = wsp + 1;
+                          }
+                        }
+                      } else {
+                        let ret_ec: u8 = if fn_err_s > 0 { 11 } else { fn_ret_c };
+                        let ret_es: u64 = if fn_err_s > 0 { fn_err_s } else { fn_ret_s };
+                        let ret_ek: u32 = if fn_err_s > 0 { 0 } else { fn_ret_k };
+                        if wsp + 3 > 2048 {
+                          err_kind = 9;
+                          err_ln = st_ln;
+                        } else {
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 2;
+                          wk_c1[wsp] = ret_ec;
+                          wk_s0[wsp] = ret_es;
+                          wk_n0[wsp] = ret_ek;
+                          wk_ln[wsp] = st_ln;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 1;
+                          wk_n0[wsp] = ast.lefts[st_cur];
+                          wk_c1[wsp] = ret_ec;
+                          wk_s0[wsp] = ret_es;
+                          wk_n1[wsp] = ret_ek;
+                          wsp = wsp + 1;
+                        }
+                      }
+                    }
+                  } else {
+                    if st_tag <= 27 {
+                      if st_tag == 26 {
+                        if wsp + 3 > 2048 {
+                          err_kind = 9;
+                          err_ln = st_ln;
+                        } else {
+                          if vcs < 1000000 { vcs = vcs + 1; }
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 2;
+                          wk_c1[wsp] = 5;
+                          wk_s0[wsp] = 0;
+                          wk_n0[wsp] = 0;
+                          wk_ln[wsp] = st_ln;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 1;
+                          wk_n0[wsp] = ast.lefts[st_cur];
+                          wk_c1[wsp] = 5;
+                          wk_s0[wsp] = 0;
+                          wk_n1[wsp] = 0;
+                          wsp = wsp + 1;
+                        }
+                      } else {
+                        let body_blk: u32 = ast.rights[st_cur];
+                        if body_blk >= ast.used or wsp + 4 > 2048 or ast.nums[st_cur] > 12288 {
+                          err_kind = 9;
+                          err_ln = st_ln;
+                        } else {
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = ast.lefts[body_blk];
+                          wk_n1[wsp] = sc_cnt;
+                          wk_c1[wsp] = 0;
+                          wsp = wsp + 1;
+                          let mut cl_cur: u32 = u32(ast.nums[st_cur]);
+                          let mut cl_guard: u32 = 0;
+                          let mut cl_ok: u32 = 1;
+                          while cl_ok == 1 and cl_cur < ast.used and cl_guard < 32
+                            inv wsp <= 2048 and cl_guard <= 32 and cl_ok <= 1 and vcs <= 1000000
+                            measure 32 - cl_guard + cl_ok
+                          {
+                            if wsp + 2 > 2048 {
+                              cl_ok = 0;
+                            } else {
+                              if ast.ops[cl_cur] == 2 {
+                                wk_kind[wsp] = 3;
+                                wk_ln[wsp] = ast.lines[cl_cur];
+                                wsp = wsp + 1;
+                                wk_kind[wsp] = 1;
+                                wk_n0[wsp] = ast.lefts[cl_cur];
+                                wk_c1[wsp] = 0;
+                                wk_s0[wsp] = 0;
+                                wk_n1[wsp] = 0;
+                                wsp = wsp + 1;
+                              } else {
+                                wk_kind[wsp] = 2;
+                                wk_c1[wsp] = 5;
+                                wk_s0[wsp] = 0;
+                                wk_n0[wsp] = 0;
+                                wk_ln[wsp] = ast.lines[cl_cur];
+                                wsp = wsp + 1;
+                                wk_kind[wsp] = 1;
+                                wk_n0[wsp] = ast.lefts[cl_cur];
+                                wk_c1[wsp] = 5;
+                                wk_s0[wsp] = 0;
+                                wk_n1[wsp] = 0;
+                                wsp = wsp + 1;
+                              }
+                              if vcs < 1000000 { vcs = vcs + 1; }
+                              cl_cur = ast.rights[cl_cur];
+                              cl_guard = cl_guard + 1;
+                            }
+                          }
+                          if cl_ok == 0 or wsp + 2 > 2048 {
+                            err_kind = 9;
+                          } else {
+                            wk_kind[wsp] = 2;
+                            wk_c1[wsp] = 5;
+                            wk_s0[wsp] = 0;
+                            wk_n0[wsp] = 0;
+                            wk_ln[wsp] = st_ln;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = ast.lefts[st_cur];
+                            wk_c1[wsp] = 5;
+                            wk_s0[wsp] = 0;
+                            wk_n1[wsp] = 0;
+                            wsp = wsp + 1;
+                          }
+                        }
+                      }
+                    } else {
+                      if st_tag == 28 {
+                        let inner: u32 = ast.lefts[st_cur];
+                        if inner >= ast.used or wsp + 4 > 2048 {
+                          err_kind = 9;
+                          err_ln = st_ln;
+                        } else {
+                          wk_kind[wsp] = 15;
+                          wk_n0[wsp] = st_next;
+                          wk_n1[wsp] = fn1;
+                          wk_c1[wsp] = fc1;
+                          wk_c2[wsp] = fc2;
+                          wk_s0[wsp] = fs0;
+                          wk_n2[wsp] = fn2;
+                          wsp = wsp + 1;
+                          if ast.tags[inner] == 13 {
+                            wk_kind[wsp] = 13;
+                            wk_n0[wsp] = inner;
+                            wk_c1[wsp] = 0;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 2;
+                            wk_c1[wsp] = 5;
+                            wk_s0[wsp] = 0;
+                            wk_n0[wsp] = 0;
+                            wk_ln[wsp] = st_ln;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = ast.lefts[inner];
+                            wk_c1[wsp] = 5;
+                            wk_s0[wsp] = 0;
+                            wk_n1[wsp] = 0;
+                            wsp = wsp + 1;
+                          } else {
+                            wk_kind[wsp] = 2;
+                            wk_c1[wsp] = 0;
+                            wsp = wsp + 1;
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = inner;
+                            wk_c1[wsp] = 0;
+                            wk_s0[wsp] = 0;
+                            wk_n1[wsp] = 0;
+                            wsp = wsp + 1;
+                          }
+                        }
+                      } else {
+                        if st_tag == 29 and ast.lefts[st_cur] < ast.used and wsp + 4 <= 2048 {
+                          let inner: u32 = ast.lefts[st_cur];
+                          wk_kind[wsp] = 17;
+                          wk_n0[wsp] = fn1;
+                          wsp = wsp + 1;
+                          if fc1 == 0 {
+                            if ast.tags[inner] == 13 {
+                              wk_kind[wsp] = 13;
+                              wk_n0[wsp] = inner;
+                              wk_c1[wsp] = 0;
+                              wsp = wsp + 1;
+                              wk_kind[wsp] = 2;
+                              wk_c1[wsp] = 5;
+                              wk_s0[wsp] = 0;
+                              wk_n0[wsp] = 0;
+                              wk_ln[wsp] = st_ln;
+                              wsp = wsp + 1;
+                              wk_kind[wsp] = 1;
+                              wk_n0[wsp] = ast.lefts[inner];
+                              wk_c1[wsp] = 5;
+                              wk_s0[wsp] = 0;
+                              wk_n1[wsp] = 0;
+                              wsp = wsp + 1;
+                            } else {
+                              wk_kind[wsp] = 2;
+                              wk_c1[wsp] = 0;
+                              wsp = wsp + 1;
+                              wk_kind[wsp] = 1;
+                              wk_n0[wsp] = inner;
+                              wk_c1[wsp] = 0;
+                              wk_s0[wsp] = 0;
+                              wk_n1[wsp] = 0;
+                              wsp = wsp + 1;
+                            }
+                          } else {
+                            wk_kind[wsp] = 1;
+                            wk_n0[wsp] = inner;
+                            wk_c1[wsp] = fc2;
+                            wk_s0[wsp] = fs0;
+                            wk_n1[wsp] = fn2;
+                            wsp = wsp + 1;
+                          }
+                        } else {
+                          err_kind = 2;
+                          err_ln = st_ln;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          if fk <= 17 {
+            if fk == 16 {
+              if sc_cnt >= 256 {
+                err_kind = 8;
+                err_ln = fln;
+              } else {
+                sc_syms[sc_cnt] = fs0;
+                sc_tys[sc_cnt] = fc2;
+                sc_tsyms[sc_cnt] = fs1;
+                sc_caps[sc_cnt] = fn2;
+                sc_muts[sc_cnt] = fc1;
+                sc_cnt = sc_cnt + 1;
+              }
+            } else {
+              if fn0 <= sc_cnt { sc_cnt = fn0; }
+            }
+          } else {
+            if fk == 18 {
+              if vsp == 0 {
+                err_kind = 2;
+                err_ln = fln;
+              } else {
+                let src_p: u8 = mt_base_prim_code(mt, vs_c[vsp - 1], vs_s[vsp - 1]);
+                if src_p < 1 or src_p > 4 {
+                  err_kind = 2;
+                  err_ln = fln;
+                } else {
+                  vs_c[vsp - 1] = fc1;
+                  vs_s[vsp - 1] = 0;
+                  vs_k[vsp - 1] = 0;
+                  if vcs < 1000000 { vcs = vcs + 1; }
+                }
+              }
+            } else {
+              if fk == 19 and vsp < 2048 {
+                vs_c[vsp] = fc1;
+                vs_s[vsp] = fs0;
+                vs_k[vsp] = fn0;
+                vsp = vsp + 1;
+              } else {
+                err_kind = 9;
+                err_ln = fln;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if err_kind == 0 and wsp > 0 { err_kind = 9; }
+  if err_kind == 0 and not is_contract {
+    if vsp != 1 {
+      err_kind = 2;
+    } else {
+      let exp_root_c: u8 = if fn_err_s > 0 { 11 } else { fn_ret_c };
+      let exp_root_s: u64 = if fn_err_s > 0 { fn_err_s } else { fn_ret_s };
+      let exp_root_k: u32 = if fn_err_s > 0 { 0 } else { fn_ret_k };
+      if vs_c[0] != 99 and not sh_types_eq(vs_c[0], vs_s[0], vs_k[0], exp_root_c, exp_root_s, exp_root_k) {
+        err_kind = 2;
+      }
+    }
+  }
+  if err_kind > 0 {
+    let e_out: ShCheckErr = if err_kind <= 4 {
+      if err_kind <= 2 {
+        if err_kind == 1 {
+          unknown_ident(err_ln)
+        } else {
+          type_mismatch(err_ln)
+        }
+      } else {
+        if err_kind == 3 {
+          immut_assign(err_ln)
+        } else {
+          plane_violation(err_ln)
+        }
+      }
+    } else {
+      if err_kind <= 6 {
+        if err_kind == 5 {
+          missing_measure(err_ln)
+        } else {
+          cap_violation(err_ln)
+        }
+      } else {
+        if err_kind == 7 {
+          unknown_type(err_ln)
+        } else {
+          if err_kind == 8 {
+            table_full(err_ln)
+          } else {
+            ast_full(err_ln)
+          }
+        }
+      }
+    };
+    return err(e_out);
+  }
+  ok(vcs)
+}

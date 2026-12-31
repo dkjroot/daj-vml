@@ -1,0 +1,947 @@
+# Self-hosted DAJ compiler Module 6b: Canonical AST-to-Wasm function body emitter (`sh_wasm_fn.daj`).
+# Every frame dispatch returns immediately from `@guaranteed` scalar-record helpers so zero `z3.If` merges occur in `emit_fn_code`.
+use sh_wasm_prep;
+type FnCode = {used: u32, data: [65536]u8} valid used <= 65536
+type EmitSeg = {plen: u8, p0: u8, p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, has_leb: u8, leb: LebBytes} valid plen <= 7 and has_leb <= 1
+type EkSlot = {k: u8, c1: u8, c2: u8, c3: u8, n0: u32, n1: u32, n2: u32, n3: u32, s0: u64, s1: u64} valid true
+type WasmPlan = {err_k: u8, alloc_cnt: u8, s0: EmitSeg, s1: EmitSeg, s2: EmitSeg, s3: EmitSeg, e_cnt: u8, e0: EkSlot, e1: EkSlot, e2: EkSlot, e3: EkSlot, e4: EkSlot, e5: EkSlot} valid err_k <= 1 and alloc_cnt <= 2 and e_cnt <= 6
+@guaranteed
+fn leb_zero() -> r: LebBytes
+  post r.nbytes == 1
+{
+  {nbytes: 1, b0: 0, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0, b6: 0, b7: 0, b8: 0, b9: 0}
+}
+@guaranteed
+fn seg_none() -> r: EmitSeg
+  post r.plen == 0 and r.has_leb == 0
+{
+  {plen: 0, p0: 0, p1: 0, p2: 0, p3: 0, p4: 0, p5: 0, p6: 0, has_leb: 0, leb: leb_zero()}
+}
+@guaranteed
+fn seg_raw(n: u8, p0: u8, p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8) -> r: EmitSeg
+  pre n <= 7
+  post r.plen == n and r.has_leb == 0
+{
+  {plen: n, p0: p0, p1: p1, p2: p2, p3: p3, p4: p4, p5: p5, p6: p6, has_leb: 0, leb: leb_zero()}
+}
+@guaranteed
+fn seg_with_leb(n: u8, p0: u8, p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, lb: LebBytes) -> r: EmitSeg
+  pre n <= 7
+  post r.plen == n and r.has_leb == 1
+{
+  {plen: n, p0: p0, p1: p1, p2: p2, p3: p3, p4: p4, p5: p5, p6: p6, has_leb: 1, leb: lb}
+}
+@guaranteed
+fn seg_len(s: EmitSeg) -> r: u32
+  post r <= 17
+{
+  let lb_n: u32 = if s.has_leb == 1 { u32(s.leb.nbytes) } else { 0 };
+  u32(s.plen) + lb_n
+}
+@guaranteed
+fn leb_byte_at(lb: LebBytes, idx: u32) -> r: u8
+  post true
+{
+  if idx <= 4 {
+    if idx <= 1 {
+      if idx == 0 { return lb.b0; }
+      return lb.b1;
+    }
+    if idx == 2 { return lb.b2; }
+    if idx == 3 { return lb.b3; }
+    return lb.b4;
+  }
+  if idx <= 6 {
+    if idx == 5 { return lb.b5; }
+    return lb.b6;
+  }
+  if idx == 7 { return lb.b7; }
+  if idx == 8 { return lb.b8; }
+  lb.b9
+}
+@guaranteed
+fn seg_byte_at(s: EmitSeg, idx: u32) -> r: u8
+  post true
+{
+  let pl: u32 = u32(s.plen);
+  if idx < pl {
+    if idx <= 3 {
+      if idx <= 1 {
+        if idx == 0 { return s.p0; }
+        return s.p1;
+      }
+      if idx == 2 { return s.p2; }
+      return s.p3;
+    }
+    if idx == 4 { return s.p4; }
+    if idx == 5 { return s.p5; }
+    return s.p6;
+  }
+  leb_byte_at(s.leb, idx - pl)
+}
+@guaranteed
+fn seg4_byte_at(s0: EmitSeg, s1: EmitSeg, s2: EmitSeg, s3: EmitSeg, idx: u32) -> r: u8
+  post true
+{
+  let l0: u32 = seg_len(s0);
+  if idx < l0 { return seg_byte_at(s0, idx); }
+  let r1: u32 = idx - l0;
+  let l1: u32 = seg_len(s1);
+  if r1 < l1 { return seg_byte_at(s1, r1); }
+  let r2: u32 = r1 - l1;
+  let l2: u32 = seg_len(s2);
+  if r2 < l2 { return seg_byte_at(s2, r2); }
+  seg_byte_at(s3, r2 - l2)
+}
+@guaranteed
+fn eks0() -> r: EkSlot
+  post r.k == 0
+{
+  {k: 0, c1: 0, c2: 0, c3: 0, n0: 0, n1: 0, n2: 0, n3: 0, s0: 0, s1: 0}
+}
+@guaranteed
+fn eks(k: u8, c1: u8, c2: u8, c3: u8, n0: u32, n1: u32, n2: u32, n3: u32, s0: u64, s1: u64) -> r: EkSlot
+  post r.k == k
+{
+  {k: k, c1: c1, c2: c2, c3: c3, n0: n0, n1: n1, n2: n2, n3: n3, s0: s0, s1: s1}
+}
+@guaranteed
+fn wp_err() -> r: WasmPlan
+  post r.err_k == 1
+{
+  let z: EmitSeg = seg_none();
+  let ez: EkSlot = eks0();
+  {err_k: 1, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez}
+}
+@guaranteed
+fn wp_s1(s0: EmitSeg) -> r: WasmPlan
+  post r.err_k == 0 and r.alloc_cnt == 0 and r.e_cnt == 0
+{
+  let z: EmitSeg = seg_none();
+  let ez: EkSlot = eks0();
+  {err_k: 0, alloc_cnt: 0, s0: s0, s1: z, s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez}
+}
+@shared
+@guaranteed
+fn wasm_cmp_opcode(bop: u8, pcode: u8) -> r: u8
+  post 81 <= r <= 90
+{
+  let is_s: bool = pcode == 3;
+  if bop == 6 { return 81; }
+  if bop == 7 { return 82; }
+  if bop == 8 { return if is_s { 83 } else { 84 }; }
+  if bop == 9 { return if is_s { 87 } else { 88 }; }
+  if bop == 10 { return if is_s { 85 } else { 86 }; }
+  if is_s {
+    89
+  } else {
+    90
+  }
+}
+@guaranteed
+fn mt_is_scalar_type(mt: ModTable, tc: u8, ts: u64) -> r: bool
+  post 1 <= tc <= 5 => r
+  post tc == 6 => not r
+{
+  if 1 <= tc <= 5 { return true; }
+  if tc == 7 {
+    let d: u32 = mt_lookup_decl(mt, ts);
+    if d < mt.decl_count and mt.d_kinds[d] == 2 { return true; }
+  }
+  false
+}
+@guaranteed
+fn plan_wasm_expr(mt: ModTable, lp: LinkPlan, ast: FnAst, aty: AstTypes, fn_idx: u32, n: u32, next_loc: u32, cur_sc_cnt: u32, found_loc: bool, loc_slot: u32) -> r: WasmPlan
+  pre fn_idx < mt.decl_count and n < ast.used and next_loc <= 524300
+  post r.err_k <= 1 and r.alloc_cnt <= 2 and r.e_cnt <= 6
+{
+  let z: EmitSeg = seg_none();
+  let ez: EkSlot = eks0();
+  let fn_ret_c: u8 = mt.d_ret_ty[fn_idx];
+  let fn_ret_s: u64 = mt.d_ret_tsym[fn_idx];
+  let fn_ret_k: u32 = mt.d_ret_cap[fn_idx];
+  let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
+  let ntag: u8 = ast.tags[n];
+  let nop: u8 = ast.ops[n];
+  if ntag == 1 {
+    let v64: u64 = ast.nums[n];
+    if v64 > 9223372036854775807 { return wp_err(); }
+    return wp_s1(seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(v64, 1)));
+  }
+  if ntag == 2 {
+    return wp_s1(seg_raw(2, 66, if nop == 1 { 1 } else { 0 }, 0, 0, 0, 0, 0));
+  }
+  if ntag == 3 {
+    if found_loc {
+      return wp_s1(seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(loc_slot), 0)));
+    }
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(10, 0, 0, 0, 12288, 0, 0, 0, aty.ty_s[n], ast.syms[n]), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 4 {
+    let sub: u32 = ast.lefts[n];
+    if sub >= ast.used { return wp_err(); }
+    if nop == 2 and ast.tags[sub] == 1 {
+      let mag: u64 = ast.nums[sub];
+      if mag == 0 { return wp_s1(seg_raw(2, 66, 0, 0, 0, 0, 0, 0)); }
+      if mag > 9223372036854775807 { return wp_err(); }
+      return wp_s1(seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(mag, 2)));
+    }
+    if nop == 1 {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(2, 2, 80, 173, 0, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, sub, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    if nop == 2 {
+      return {err_k: 0, alloc_cnt: 0, s0: seg_raw(2, 66, 0, 0, 0, 0, 0, 0), s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(2, 3, 125, 16, 13, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, sub, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return {err_k: 0, alloc_cnt: 1, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(4, 0, 0, 0, next_loc, 0, 0, 0, aty.err_s[sub], 0), e1: eks(1, 0, 0, 0, sub, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 5 {
+    let lhs: u32 = ast.lefts[n];
+    let rhs: u32 = ast.rights[n];
+    if lhs >= ast.used or rhs >= ast.used { return wp_err(); }
+    if nop == 12 {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 4, e0: eks(2, 4, 5, 66, 0, 11, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, rhs, 0, 0, 0, 0, 0), e2: eks(2, 3, 167, 4, 126, 0, 0, 0, 0, 0), e3: eks(1, 0, 0, 0, lhs, 0, 0, 0, 0, 0), e4: ez, e5: ez};
+    }
+    if nop == 13 {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 4, e0: eks(2, 1, 11, 0, 0, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, rhs, 0, 0, 0, 0, 0), e2: eks(2, 6, 167, 4, 126, 66, 1, 5, 0, 0), e3: eks(1, 0, 0, 0, lhs, 0, 0, 0, 0, 0), e4: ez, e5: ez};
+    }
+    if 6 <= nop <= 11 {
+      let pcode: u8 = mt_base_prim_code(mt, aty.ty_c[lhs], aty.ty_s[lhs]);
+      let cmp_b: u8 = wasm_cmp_opcode(nop, pcode);
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: eks(2, 2, cmp_b, 173, 0, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, rhs, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, lhs, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+    }
+    let pcode: u8 = mt_base_prim_code(mt, aty.ty_c[n], aty.ty_s[n]);
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: eks(5, nop, pcode, 0, 0, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, rhs, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, lhs, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 6 {
+    let e0: u32 = ast.lefts[n];
+    let e1: u32 = ast.rights[n];
+    let e2: u32 = ast.extras[n];
+    if e0 >= ast.used or e1 >= ast.used or e2 >= ast.used { return wp_err(); }
+    let pcode: u8 = mt_base_prim_code(mt, aty.ty_c[e0], aty.ty_s[e0]);
+    let cmp1: u8 = wasm_cmp_opcode(nop, pcode);
+    let cmp2: u8 = wasm_cmp_opcode(ast.tys[n], pcode);
+    return {err_k: 0, alloc_cnt: 2, s0: z, s1: z, s2: z, s3: z, e_cnt: 6, e0: eks(2, 6, cmp2, 173, 5, 66, 0, 11, 0, 0), e1: eks(1, 0, 0, 0, e2, 0, 0, 0, 0, 0), e2: eks(6, cmp1, 0, 0, next_loc, next_loc + 1, 0, 0, 0, 0), e3: eks(1, 0, 0, 0, e1, 0, 0, 0, 0, 0), e4: eks(3, 0, 0, 0, next_loc, 0, 0, 0, 0, 0), e5: eks(1, 0, 0, 0, e0, 0, 0, 0, 0, 0)};
+  }
+  if ntag == 7 {
+    let base: u32 = ast.lefts[n];
+    if base >= ast.used { return wp_err(); }
+    let rd: u32 = mt_lookup_decl(mt, aty.ty_s[base]);
+    if rd >= mt.decl_count { return wp_err(); }
+    let f_slot: u32 = mt_find_record_field(mt, rd, ast.syms[n]);
+    if f_slot >= 2048 or f_slot < mt.d_first_item[rd] { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(7, 0, 0, 0, f_slot - mt.d_first_item[rd], 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, base, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 8 {
+    let base: u32 = ast.lefts[n];
+    let idx_e: u32 = ast.rights[n];
+    if base >= ast.used or idx_e >= ast.used { return wp_err(); }
+    let bc: u8 = aty.ty_c[base];
+    let bs: u64 = aty.ty_s[base];
+    let elem_p: u8 = if bc == 6 and 1 <= bs <= 5 and mt_base_prim_code(mt, u8(bs), 0) == 1 {
+      1
+    } else {
+      0
+    };
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: eks(8, elem_p, 0, 0, aty.ty_k[base], 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, idx_e, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, base, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 9 {
+    let a_head: u32 = ast.lefts[n];
+    if 1 <= nop <= 4 {
+      if a_head >= ast.used or ast.lefts[a_head] >= ast.used { return wp_err(); }
+      let arg0: u32 = ast.lefts[a_head];
+      let src_p: u8 = mt_base_prim_code(mt, aty.ty_c[arg0], aty.ty_s[arg0]);
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(9, nop, src_p, 0, 0, 0, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, arg0, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    if nop == 5 {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(14, aty.ty_c[n], 0, 0, aty.ty_k[n], 0, 0, 0, aty.ty_s[n], 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    if nop == 6 or nop == 7 {
+      if a_head >= ast.used { return wp_err(); }
+      let arg0: u32 = ast.lefts[a_head];
+      let p_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+      let s0_o: EmitSeg = seg_with_leb(5, 66, 3, 16, 2, 33, 0, 0, p_leb);
+      let s1_o: EmitSeg = seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, p_leb);
+      let s2_o: EmitSeg = seg_with_leb(7, 167, 66, if nop == 6 { 0 } else { 1 }, 55, 3, 0, 32, p_leb);
+      let s3_o: EmitSeg = seg_raw(1, 167, 0, 0, 0, 0, 0, 0);
+      if nop == 6 {
+        return {err_k: 0, alloc_cnt: 1, s0: s0_o, s1: s1_o, s2: s2_o, s3: s3_o, e_cnt: 4, e0: eks(13, 0, 0, 0, 16, next_loc, 0, 0, 0, 0), e1: eks(14, 7, 0, 0, 0, 0, 0, 0, fn_err_s, 0), e2: eks(12, 0, 0, 0, 8, next_loc, 0, 0, 0, 0), e3: eks(1, 0, 0, 0, arg0, 0, 0, 0, 0, 0), e4: ez, e5: ez};
+      }
+      return {err_k: 0, alloc_cnt: 1, s0: s0_o, s1: s1_o, s2: s2_o, s3: s3_o, e_cnt: 4, e0: eks(13, 0, 0, 0, 16, next_loc, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, arg0, 0, 0, 0, 0, 0), e2: eks(12, 0, 0, 0, 8, next_loc, 0, 0, 0, 0), e3: eks(14, fn_ret_c, 0, 0, fn_ret_k, 0, 0, 0, fn_ret_s, 0), e4: ez, e5: ez};
+    }
+    if nop == 8 {
+      if a_head >= ast.used { return wp_err(); }
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(1, 0, 0, 0, ast.lefts[a_head], 0, 0, 0, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    let cid: u32 = mt_lookup_decl(mt, ast.syms[n]);
+    if cid < mt.decl_count and mt.d_kinds[cid] == 4 {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(16, 0, 0, 0, a_head, lp.wasm_idxs[cid], 0, 0, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(10, 0, 0, 0, a_head, 0, 0, 0, aty.ty_s[n], ast.syms[n]), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 10 {
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(10, 0, 0, 0, ast.lefts[n], 0, 0, 0, ast.tsyms[n], ast.syms[n]), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 11 or ntag == 12 {
+    let rd: u32 = mt_lookup_decl(mt, aty.ty_s[n]);
+    if rd >= mt.decl_count { return wp_err(); }
+    let w: u32 = mt.d_total_words[rd];
+    let p_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+    let e_rec: EkSlot = eks(11, 0, 0, 0, ast.lefts[n], rd, next_loc, 0, 0, 0);
+    if ntag == 11 {
+      return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(w), 1)), s1: seg_with_leb(3, 16, 2, 33, 0, 0, 0, 0, p_leb), s2: z, s3: z, e_cnt: 1, e0: e_rec, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    if not found_loc { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(loc_slot), 0)), s1: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(w), 1)), s2: seg_with_leb(3, 16, 6, 33, 0, 0, 0, 0, p_leb), s3: z, e_cnt: 1, e0: e_rec, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ntag == 13 and ast.rights[n] < ast.used and ast.extras[n] < ast.used {
+    let y_blk: u32 = ast.rights[n];
+    let n_blk: u32 = ast.extras[n];
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 6, e0: eks(2, 1, 11, 0, 0, 0, 0, 0, 0, 0), e1: eks(20, 1, 0, 0, ast.lefts[n_blk], cur_sc_cnt, 0, 0, 0, 0), e2: eks(2, 1, 5, 0, 0, 0, 0, 0, 0, 0), e3: eks(20, 1, 0, 0, ast.lefts[y_blk], cur_sc_cnt, 0, 0, 0, 0), e4: eks(2, 3, 167, 4, 126, 0, 0, 0, 0, 0), e5: eks(1, 0, 0, 0, ast.lefts[n], 0, 0, 0, 0, 0)};
+  }
+  wp_err()
+}
+@guaranteed
+fn plan_wasm_stmt(mt: ModTable, ast: FnAst, fr: EkSlot, cur_sc_cnt: u32, next_loc: u32, loc: EkSlot) -> r: WasmPlan
+  pre fr.n0 < ast.used and next_loc <= 524300
+  post r.err_k <= 1 and r.alloc_cnt <= 2 and r.e_cnt <= 6
+{
+  let st: u32 = fr.n0;
+  let saved_sc: u32 = fr.n1;
+  let val_mode: u8 = fr.c1;
+  let prod_val: u8 = fr.c2;
+  let found_loc: bool = loc.k == 1;
+  let loc_slot: u32 = loc.n0;
+  let loc_c: u8 = loc.c1;
+  let loc_s: u64 = loc.s0;
+  let loc_k: u32 = loc.n1;
+  let z: EmitSeg = seg_none();
+  let ez: EkSlot = eks0();
+  let st_tag: u8 = ast.tags[st];
+  let st_next: u32 = ast.extras[st];
+  let cont_blk: EkSlot = eks(20, val_mode, prod_val, 0, st_next, saved_sc, 0, 0, 0, 0);
+  if st_tag == 22 {
+    let is_m: u8 = ast.ops[st];
+    let tc: u8 = ast.tys[st];
+    let ts: u64 = ast.tsyms[st];
+    let tk: u32 = if ast.nums[st] <= 16777216 { u32(ast.nums[st]) } else { 0 };
+    let init_n: u32 = ast.lefts[st];
+    if init_n >= ast.used { return wp_err(); }
+    let need_cp: u8 = if is_m == 1 and (tc == 6 or tc == 8) and not (ast.tags[init_n] == 9 and ast.ops[init_n] == 5) {
+      if tc == 6 and 1 <= ts <= 5 and mt_base_prim_code(mt, u8(ts), 0) == 1 {
+        7
+      } else {
+        6
+      }
+    } else {
+      0
+    };
+    return {err_k: 0, alloc_cnt: 1, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: cont_blk, e1: eks(21, need_cp, tc, 0, next_loc, tk, 0, 0, ast.syms[st], ts), e2: eks(1, 0, 0, 0, init_n, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if st_tag == 23 {
+    let rhs: u32 = ast.lefts[st];
+    if not found_loc or rhs >= ast.used { return wp_err(); }
+    let need_cp: u8 = if (loc_c == 6 or loc_c == 8) and not (ast.tags[rhs] == 9 and ast.ops[rhs] == 5) {
+      if loc_c == 6 and 1 <= loc_s <= 5 and mt_base_prim_code(mt, u8(loc_s), 0) == 1 {
+        7
+      } else {
+        6
+      }
+    } else {
+      0
+    };
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: cont_blk, e1: eks(22, need_cp, 0, 0, loc_slot, loc_k, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, rhs, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if st_tag == 24 {
+    if not found_loc { return wp_err(); }
+    let elem_p: u8 = if loc_c == 6 and 1 <= loc_s <= 5 and mt_base_prim_code(mt, u8(loc_s), 0) == 1 {
+      1
+    } else {
+      0
+    };
+    let st_op: u8 = if elem_p == 1 { 60 } else { 55 };
+    let st_al: u8 = if elem_p == 1 { 0 } else { 3 };
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(loc_slot), 0)), s1: z, s2: z, s3: z, e_cnt: 5, e0: cont_blk, e1: eks(2, 3, st_op, st_al, 0, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.rights[st], 0, 0, 0, 0, 0), e3: eks(26, elem_p, 0, 0, loc_k, 0, 0, 0, 0, 0), e4: eks(1, 0, 0, 0, ast.lefts[st], 0, 0, 0, 0, 0), e5: ez};
+  }
+  if st_tag == 25 {
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: cont_blk, e1: eks(2, 1, 15, 0, 0, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.lefts[st], 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if st_tag == 26 {
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: cont_blk, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if st_tag == 27 {
+    let body_blk: u32 = ast.rights[st];
+    if body_blk >= ast.used { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 0, s0: seg_raw(7, 2, 64, 3, 64, 66, 1, 16), s1: seg_raw(1, 1, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 5, e0: cont_blk, e1: eks(2, 4, 12, 0, 11, 11, 0, 0, 0, 0), e2: eks(20, 0, 0, 0, ast.lefts[body_blk], cur_sc_cnt, 0, 0, 0, 0), e3: eks(2, 4, 167, 69, 13, 1, 0, 0, 0, 0), e4: eks(1, 0, 0, 0, ast.lefts[st], 0, 0, 0, 0, 0), e5: ez};
+  }
+  let ch: u32 = ast.lefts[st];
+  if ch >= ast.used { return wp_err(); }
+  if st_tag == 29 and val_mode == 1 {
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(20, 1, 1, 0, st_next, saved_sc, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, ch, 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if ast.tags[ch] == 13 and ast.rights[ch] < ast.used {
+    let y_blk: u32 = ast.rights[ch];
+    let n_blk: u32 = ast.extras[ch];
+    if n_blk < ast.used {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: cont_blk, e1: eks(27, 1, 0, 0, ch, cur_sc_cnt, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 5, e0: cont_blk, e1: eks(2, 1, 11, 0, 0, 0, 0, 0, 0, 0), e2: eks(20, 0, 0, 0, ast.lefts[y_blk], cur_sc_cnt, 0, 0, 0, 0), e3: eks(2, 3, 167, 4, 64, 0, 0, 0, 0, 0), e4: eks(1, 0, 0, 0, ast.lefts[ch], 0, 0, 0, 0, 0), e5: ez};
+  }
+  {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: cont_blk, e1: eks(2, 1, 26, 0, 0, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ch, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez}
+}
+@guaranteed
+fn plan_wasm_cont(mt: ModTable, ast: FnAst, fn_idx: u32, fr: EkSlot, next_loc: u32) -> r: WasmPlan
+  pre fn_idx < mt.decl_count and next_loc <= 524300
+  post r.err_k <= 1 and r.alloc_cnt <= 2 and r.e_cnt <= 6
+{
+  let fk: u8 = fr.k;
+  let fc1: u8 = fr.c1;
+  let fc2: u8 = fr.c2;
+  let fc3: u8 = fr.c3;
+  let fn0: u32 = fr.n0;
+  let fn1: u32 = fr.n1;
+  let fn2: u32 = fr.n2;
+  let fn3: u32 = fr.n3;
+  let fs0: u64 = fr.s0;
+  let fs1: u64 = fr.s1;
+  let z: EmitSeg = seg_none();
+  let ez: EkSlot = eks0();
+  let fn_ret_c: u8 = mt.d_ret_ty[fn_idx];
+  let fn_ret_s: u64 = mt.d_ret_tsym[fn_idx];
+  let fn_ret_k: u32 = mt.d_ret_cap[fn_idx];
+  let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
+  if fk == 2 {
+    if fc1 > 6 { return wp_err(); }
+    let b2: u8 = if fn0 <= 255 { u8(fn0) } else { 0 };
+    let b3: u8 = if fn1 <= 255 { u8(fn1) } else { 0 };
+    let b4: u8 = if fn2 <= 255 { u8(fn2) } else { 0 };
+    let b5: u8 = if fn3 <= 255 { u8(fn3) } else { 0 };
+    return wp_s1(seg_raw(fc1, fc2, fc3, b2, b3, b4, b5, 0));
+  }
+  if fk == 3 {
+    return wp_s1(seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)));
+  }
+  if fk == 4 {
+    let r_leb: LebBytes = encode_leb128(u64(fn0), 0);
+    return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, r_leb), s1: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, r_leb), s2: seg_raw(7, 167, 41, 3, 0, 167, 4, 64), s3: seg_with_leb(5, 66, 3, 16, 2, 33, 0, 0, encode_leb128(u64(next_loc), 0)), e_cnt: 3, e0: eks(17, 0, 0, 0, fn0, next_loc, 0, 0, fs0, 0), e1: eks(14, fn_ret_c, 0, 0, fn_ret_k, 0, 0, 0, fn_ret_s, 0), e2: eks(18, 0, 0, 0, next_loc, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 5 {
+    if fc2 == 4 {
+      if fc1 == 1 { return wp_s1(seg_raw(2, 16, 14, 0, 0, 0, 0, 0)); }
+      if fc1 == 2 { return wp_s1(seg_raw(2, 16, 15, 0, 0, 0, 0, 0)); }
+      if fc1 == 3 { return wp_s1(seg_raw(2, 16, 16, 0, 0, 0, 0, 0)); }
+      if fc1 == 4 { return wp_s1(seg_raw(3, 16, 10, 128, 0, 0, 0, 0)); }
+      return wp_s1(seg_raw(3, 16, 10, 130, 0, 0, 0, 0));
+    }
+    let fit_f: u8 = if fc2 == 1 {
+      11
+    } else {
+      if fc2 == 2 {
+        12
+      } else {
+        13
+      }
+    };
+    if fc1 == 1 { return wp_s1(seg_raw(3, 124, 16, fit_f, 0, 0, 0, 0)); }
+    if fc1 == 2 { return wp_s1(seg_raw(3, 125, 16, fit_f, 0, 0, 0, 0)); }
+    if fc1 == 3 { return wp_s1(seg_raw(3, 126, 16, fit_f, 0, 0, 0, 0)); }
+    if fc1 == 4 {
+      return wp_s1(seg_raw(5, 16, 10, if fc2 == 3 { 127 } else { 128 }, 16, fit_f, 0, 0));
+    }
+    return wp_s1(seg_raw(5, 16, 10, if fc2 == 3 { 129 } else { 130 }, 16, fit_f, 0, 0));
+  }
+  if fk == 6 {
+    let l0: LebBytes = encode_leb128(u64(fn0), 0);
+    let l1: LebBytes = encode_leb128(u64(fn1), 0);
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, l1), s1: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, l0), s2: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, l1), s3: seg_with_leb(4, fc1, 4, 126, 32, 0, 0, 0, l1), e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 7 {
+    return wp_s1(seg_with_leb(3, 167, 41, 3, 0, 0, 0, 0, encode_leb128(u64(fn0) * 8, 0)));
+  }
+  if fk == 8 {
+    let s1_i: EmitSeg = if fc1 == 1 {
+      seg_raw(5, 16, 9, 48, 0, 0, 0, 0)
+    } else {
+      seg_raw(5, 16, 8, 41, 3, 0, 0, 0)
+    };
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 1)), s1: s1_i, s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 9 {
+    if fc1 == 1 { return wp_s1(seg_raw(2, 16, 11, 0, 0, 0, 0, 0)); }
+    if fc1 == 2 { return wp_s1(seg_raw(2, 16, 12, 0, 0, 0, 0, 0)); }
+    if fc1 == 3 { return wp_s1(seg_raw(2, 16, 13, 0, 0, 0, 0, 0)); }
+    if fc1 == 4 and fc2 == 3 {
+      let t_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+      return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 34, 0, 0, 0, 0, 0, 0, t_leb), s1: seg_raw(6, 66, 0, 83, 4, 64, 65, 0), s2: seg_with_leb(5, 4, 16, 0, 11, 32, 0, 0, t_leb), s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return wp_s1(z);
+  }
+  if fk == 10 {
+    let adt_d: u32 = mt_lookup_decl(mt, fs0);
+    if adt_d >= mt.decl_count { return wp_err(); }
+    let v_slot: u32 = mt_find_adt_variant(mt, adt_d, fs1);
+    if v_slot >= 2048 or mt.it_tsyms[v_slot] > 255 { return wp_err(); }
+    let v_idx: u32 = u32(mt.it_tsyms[v_slot]);
+    let w_off: u32 = mt.it_caps[v_slot];
+    let tw: u32 = mt.d_total_words[adt_d];
+    let p_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+    return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(tw), 1)), s1: seg_with_leb(3, 16, 2, 34, 0, 0, 0, 0, p_leb), s2: seg_with_leb(4, 167, 65, 0, 65, 0, 0, 0, encode_leb128(u64(tw) * 8, 1)), s3: seg_with_leb(4, 252, 11, 0, 32, 0, 0, 0, p_leb), e_cnt: 1, e0: eks(25, 1, 0, 0, fn0, w_off, next_loc, v_idx, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 11 {
+    if fn0 == 12288 {
+      return wp_s1(seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn2), 0)));
+    }
+    if fn0 >= ast.used or fn1 >= mt.decl_count { return wp_err(); }
+    let f_slot: u32 = mt_find_record_field(mt, fn1, ast.syms[fn0]);
+    if f_slot >= 2048 or f_slot < mt.d_first_item[fn1] { return wp_err(); }
+    let f_idx: u32 = f_slot - mt.d_first_item[fn1];
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn2), 0)), s1: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 3, e0: eks(11, 0, 0, 0, ast.rights[fn0], fn1, fn2, 0, 0, 0), e1: eks(23, 0, 0, 0, f_idx, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 12 or fk == 13 {
+    let off_b: u8 = if fn0 <= 127 { u8(fn0) } else { 0 };
+    let s0_st: EmitSeg = seg_with_leb(4, 55, 3, off_b, 32, 0, 0, 0, encode_leb128(u64(fn1), 0));
+    if fk == 12 {
+      return {err_k: 0, alloc_cnt: 0, s0: s0_st, s1: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return wp_s1(s0_st);
+  }
+  if fk == 14 {
+    if mt_is_scalar_type(mt, fc1, fs0) {
+      return wp_s1(seg_raw(2, 66, 0, 0, 0, 0, 0, 0));
+    }
+    if fc1 == 6 or fc1 == 8 {
+      let t_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+      let elem_p: u8 = if fc1 == 6 and 1 <= fs0 <= 5 and mt_base_prim_code(mt, u8(fs0), 0) == 1 {
+        1
+      } else {
+        0
+      };
+      return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 1)), s1: seg_with_leb(3, 16, if elem_p == 1 { 5 } else { 2 }, 34, 0, 0, 0, 0, t_leb), s2: seg_with_leb(4, 167, 65, 0, 65, 0, 0, 0, encode_leb128(if elem_p == 1 { u64(fn0) } else { u64(fn0) * 8 }, 1)), s3: seg_with_leb(4, 252, 11, 0, 32, 0, 0, 0, t_leb), e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    let d: u32 = mt_lookup_decl(mt, fs0);
+    if d >= mt.decl_count { return wp_err(); }
+    let w: u32 = mt.d_total_words[d];
+    let p_leb: LebBytes = encode_leb128(u64(next_loc), 0);
+    let s0_d: EmitSeg = seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(w), 1));
+    let s1_d: EmitSeg = seg_with_leb(3, 16, 2, 34, 0, 0, 0, 0, p_leb);
+    let s2_d: EmitSeg = seg_with_leb(4, 167, 65, 0, 65, 0, 0, 0, encode_leb128(u64(w) * 8, 1));
+    if mt.d_kinds[d] == 3 {
+      return {err_k: 0, alloc_cnt: 1, s0: s0_d, s1: s1_d, s2: s2_d, s3: seg_with_leb(4, 252, 11, 0, 32, 0, 0, 0, p_leb), e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    let f0: u32 = mt.d_first_item[d];
+    let fc_d: u32 = mt.d_item_cnt[d];
+    if f0 > 2048 or fc_d > 2048 - f0 { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 1, s0: s0_d, s1: s1_d, s2: s2_d, s3: seg_raw(3, 252, 11, 0, 0, 0, 0, 0), e_cnt: 1, e0: eks(15, 0, 0, 0, f0, f0 + fc_d, f0, next_loc, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 15 {
+    if fn0 >= fn1 {
+      return wp_s1(seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn3), 0)));
+    }
+    if fn0 >= 2048 or fn0 < fn2 { return wp_err(); }
+    let fc_i: u8 = mt.it_tys[fn0];
+    let fs_i: u64 = mt.it_tsyms[fn0];
+    let fk_i: u32 = mt.it_caps[fn0];
+    if mt_is_scalar_type(mt, fc_i, fs_i) {
+      return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 1, e0: eks(15, 0, 0, 0, fn0 + 1, fn1, fn2, fn3, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn3), 0)), s1: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 3, e0: eks(15, 0, 0, 0, fn0 + 1, fn1, fn2, fn3, 0, 0), e1: eks(23, 0, 0, 0, fn0 - fn2, 0, 0, 0, 0, 0), e2: eks(14, fc_i, 0, 0, fk_i, 0, 0, 0, fs_i, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 16 {
+    if fn0 == 12288 {
+      return wp_s1(seg_with_leb(1, 16, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn1), 0)));
+    }
+    if fn0 >= ast.used { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 2, e0: eks(16, 0, 0, 0, ast.rights[fn0], fn1, 0, 0, 0, 0), e1: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 17 {
+    let p_leb: LebBytes = encode_leb128(u64(fn1), 0);
+    if fs0 == fn_err_s {
+      return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(4, 55, 3, 8, 32, 0, 0, 0, p_leb), s1: seg_with_leb(2, 167, 32, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)), s2: seg_raw(7, 167, 41, 3, 16, 55, 3, 16), s3: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, p_leb), e_cnt: 1, e0: eks(19, 0, 0, 0, fn0, 0, 0, 0, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    let sd: u32 = mt_lookup_decl(mt, fs0);
+    let dd: u32 = mt_lookup_decl(mt, fn_err_s);
+    if sd >= mt.decl_count or dd >= mt.decl_count { return wp_err(); }
+    let ws_cnt: u32 = mt.d_total_words[sd];
+    let wd_cnt: u32 = mt.d_total_words[dd];
+    return {err_k: 0, alloc_cnt: 1, s0: seg_with_leb(4, 55, 3, 8, 32, 0, 0, 0, p_leb), s1: seg_with_leb(2, 167, 66, 0, 0, 0, 0, 0, encode_leb128(u64(wd_cnt), 1)), s2: seg_with_leb(3, 16, 2, 34, 0, 0, 0, 0, encode_leb128(u64(next_loc), 0)), s3: seg_with_leb(4, 167, 65, 0, 65, 0, 0, 0, encode_leb128(u64(wd_cnt) * 8, 1)), e_cnt: 2, e0: eks(19, 0, 0, 0, fn0, 0, 0, 0, 0, 0), e1: eks(24, 0, 0, 0, fn0, fn1, next_loc, ws_cnt, 0, 0), e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 18 {
+    let p_leb: LebBytes = encode_leb128(u64(fn0), 0);
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, p_leb), s1: seg_with_leb(7, 167, 66, 1, 55, 3, 0, 32, p_leb), s2: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 19 {
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(3, 15, 11, 32, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)), s1: seg_raw(4, 167, 41, 3, 8, 0, 0, 0), s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 22 {
+    let s0_c: EmitSeg = if fc1 > 0 {
+      seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn1), 1))
+    } else {
+      z
+    };
+    let s1_c: EmitSeg = if fc1 > 0 { seg_raw(2, 16, fc1, 0, 0, 0, 0, 0) } else { z };
+    return {err_k: 0, alloc_cnt: 0, s0: s0_c, s1: s1_c, s2: seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)), s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 23 {
+    return wp_s1(seg_with_leb(2, 55, 3, 0, 0, 0, 0, 0, encode_leb128(u64(fn0) * 8, 0)));
+  }
+  if fk == 24 {
+    let w_leb: LebBytes = encode_leb128(u64(fn2), 0);
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(4, 252, 11, 0, 32, 0, 0, 0, w_leb), s1: seg_with_leb(2, 167, 32, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)), s2: seg_with_leb(6, 167, 41, 3, 16, 167, 65, 0, encode_leb128(u64(fn3) * 8, 1)), s3: seg_with_leb(5, 252, 10, 0, 0, 32, 0, 0, w_leb), e_cnt: 1, e0: eks(13, 0, 0, 0, 16, fn1, 0, 0, 0, 0), e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 25 {
+    let p_leb: LebBytes = encode_leb128(u64(fn2), 0);
+    let s0_a: EmitSeg = if fc1 == 1 {
+      seg_with_leb(2, 167, 66, 0, 0, 0, 0, 0, encode_leb128(u64(fn3), 1))
+    } else {
+      z
+    };
+    let s1_a: EmitSeg = if fc1 == 1 { seg_raw(3, 55, 3, 0, 0, 0, 0, 0) } else { z };
+    if fn0 == 12288 {
+      return {err_k: 0, alloc_cnt: 0, s0: s0_a, s1: s1_a, s2: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, p_leb), s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+    }
+    if fn0 >= ast.used or fn1 > 1000000 { return wp_err(); }
+    return {err_k: 0, alloc_cnt: 0, s0: s0_a, s1: s1_a, s2: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, p_leb), s3: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), e_cnt: 3, e0: eks(25, 0, 0, 0, ast.rights[fn0], fn1 + 1, fn2, 0, 0, 0), e1: eks(23, 0, 0, 0, fn1, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 26 {
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 1)), s1: seg_raw(2, 16, if fc1 == 1 { 9 } else { 8 }, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
+  }
+  if fk == 27 and fn0 < ast.used and ast.rights[fn0] < ast.used and ast.extras[fn0] < ast.used {
+    let y_blk: u32 = ast.rights[fn0];
+    let n_blk: u32 = ast.extras[fn0];
+    return {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 6, e0: eks(2, 1, 11, 0, 0, 0, 0, 0, 0, 0), e1: eks(20, 0, 0, 0, ast.lefts[n_blk], fn1, 0, 0, 0, 0), e2: eks(2, 1, 5, 0, 0, 0, 0, 0, 0, 0), e3: eks(20, 0, 0, 0, ast.lefts[y_blk], fn1, 0, 0, 0, 0), e4: eks(2, 3, 167, 4, 64, 0, 0, 0, 0, 0), e5: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0)};
+  }
+  wp_err()
+}
+@guaranteed
+fn dispatch_wasm_plan(mt: ModTable, lp: LinkPlan, ast: FnAst, aty: AstTypes, fn_idx: u32, fr: EkSlot, next_loc: u32, cur_sc_cnt: u32, loc: EkSlot) -> r: WasmPlan
+  pre fn_idx < mt.decl_count and next_loc <= 524300
+  post r.err_k <= 1 and r.alloc_cnt <= 2 and r.e_cnt <= 6
+{
+  if fr.k == 1 {
+    if fr.n0 >= ast.used { return wp_err(); }
+    return plan_wasm_expr(mt, lp, ast, aty, fn_idx, fr.n0, next_loc, cur_sc_cnt, loc.k == 1, loc.n0);
+  }
+  if fr.k == 20 {
+    if fr.n0 >= ast.used { return wp_err(); }
+    return plan_wasm_stmt(mt, ast, fr, cur_sc_cnt, next_loc, loc);
+  }
+  plan_wasm_cont(mt, ast, fn_idx, fr, next_loc)
+}
+fn emit_fn_code(mt: ModTable, lp: LinkPlan, fn_idx: u32, is_root: bool, ast: FnAst, aty: AstTypes) -> r: FnCode ! ShCompileErr
+  pre fn_idx < mt.decl_count and ast.root_blk < ast.used
+  post r is ok(fc) => fc.used <= 65536
+{
+  let mut raw_body: [65536]u8 = zeros(65536);
+  let mut b_used: u32 = 0;
+  let mut sc_syms: [256]u64 = zeros(256);
+  let mut sc_slots: [256]u32 = zeros(256);
+  let mut sc_tys: [256]u8 = zeros(256);
+  let mut sc_tsyms: [256]u64 = zeros(256);
+  let mut sc_caps: [256]u32 = zeros(256);
+  let mut sc_cnt: u32 = 0;
+  let mut err_k: u8 = 0;
+  let fn_ln: u32 = mt.d_lines[fn_idx];
+  let p_first: u32 = mt.d_first_item[fn_idx];
+  let p_cnt: u32 = mt.d_item_cnt[fn_idx];
+  if p_first > 2048 or p_cnt > 2048 - p_first or p_cnt > 12 {
+    err_k = 1;
+  } else {
+    let mut pi: u32 = 0;
+    while pi < p_cnt
+      inv pi <= p_cnt and p_cnt <= 12 and sc_cnt == pi and p_first + p_cnt <= 2048
+      measure p_cnt - pi
+    {
+      let it_i: u32 = p_first + pi;
+      sc_syms[sc_cnt] = mt.it_syms[it_i];
+      sc_slots[sc_cnt] = pi;
+      sc_tys[sc_cnt] = mt.it_tys[it_i];
+      sc_tsyms[sc_cnt] = mt.it_tsyms[it_i];
+      sc_caps[sc_cnt] = mt.it_caps[it_i];
+      sc_cnt = sc_cnt + 1;
+      pi = pi + 1;
+    }
+  }
+  let safe_pcnt: u32 = if p_cnt <= 12 { p_cnt } else { 0 };
+  let mut next_local: u32 = safe_pcnt;
+  if is_root {
+    raw_body[0] = 65;
+    raw_body[1] = 0;
+    raw_body[2] = 36;
+    raw_body[3] = 1;
+    raw_body[4] = 65;
+    raw_body[5] = 0;
+    raw_body[6] = 36;
+    raw_body[7] = 2;
+    raw_body[8] = 66;
+    raw_body[9] = 128;
+    raw_body[10] = 148;
+    raw_body[11] = 235;
+    raw_body[12] = 220;
+    raw_body[13] = 3;
+    raw_body[14] = 36;
+    raw_body[15] = 3;
+    b_used = 16;
+  }
+  raw_body[b_used] = 66;
+  raw_body[b_used + 1] = 1;
+  raw_body[b_used + 2] = 16;
+  raw_body[b_used + 3] = 1;
+  b_used = b_used + 4;
+  let mut ek_kind: [2048]u8 = zeros(2048);
+  let mut ek_c1: [2048]u8 = zeros(2048);
+  let mut ek_c2: [2048]u8 = zeros(2048);
+  let mut ek_c3: [2048]u8 = zeros(2048);
+  let mut ek_n0: [2048]u32 = zeros(2048);
+  let mut ek_n1: [2048]u32 = zeros(2048);
+  let mut ek_n2: [2048]u32 = zeros(2048);
+  let mut ek_n3: [2048]u32 = zeros(2048);
+  let mut ek_s0: [2048]u64 = zeros(2048);
+  let mut ek_s1: [2048]u64 = zeros(2048);
+  let mut esp: u32 = 0;
+  if err_k == 0 {
+    ek_kind[0] = 20;
+    ek_n0[0] = ast.lefts[ast.root_blk];
+    ek_n1[0] = sc_cnt;
+    ek_c1[0] = 1;
+    ek_c2[0] = 0;
+    esp = 1;
+  }
+  let zseg: EmitSeg = seg_none();
+  let mut steps: u32 = 0;
+  while err_k == 0 and esp > 0 and steps < 524288
+    inv esp <= 2048 and sc_cnt <= 256 and b_used <= 65500 and steps <= 524288
+    inv safe_pcnt <= next_local and next_local <= 524300
+    measure 524288 - steps
+  {
+    steps = steps + 1;
+    esp = esp - 1;
+    let fk: u8 = ek_kind[esp];
+    let fc1: u8 = ek_c1[esp];
+    let fc2: u8 = ek_c2[esp];
+    let fc3: u8 = ek_c3[esp];
+    let fn0: u32 = ek_n0[esp];
+    let fn1: u32 = ek_n1[esp];
+    let fn2: u32 = ek_n2[esp];
+    let fn3: u32 = ek_n3[esp];
+    let fs0: u64 = ek_s0[esp];
+    let fs1: u64 = ek_s1[esp];
+    if fk == 20 and fn0 == 12288 {
+      if fn1 <= sc_cnt { sc_cnt = fn1; }
+      if fc1 == 1 and fc2 == 0 {
+        if b_used >= 65500 {
+          err_k = 1;
+        } else {
+          raw_body[b_used] = 0;
+          b_used = b_used + 1;
+        }
+      }
+    } else {
+      if fk == 21 {
+        if sc_cnt >= 256 {
+          err_k = 1;
+        } else {
+          let s_cp0: EmitSeg = if fc1 > 0 {
+            seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn1), 1))
+          } else {
+            zseg
+          };
+          let s_cp1: EmitSeg = if fc1 > 0 {
+            seg_raw(2, 16, fc1, 0, 0, 0, 0, 0)
+          } else {
+            zseg
+          };
+          let s_set: EmitSeg = seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0));
+          let add_l: u32 = seg_len(s_cp0) + seg_len(s_cp1) + seg_len(s_set);
+          if b_used > 65500 - add_l {
+            err_k = 1;
+          } else {
+            let mut bi: u32 = 0;
+            while bi < add_l
+              inv bi <= add_l and b_used + (add_l - bi) <= 65500
+              measure add_l - bi
+            {
+              raw_body[b_used] = seg4_byte_at(s_cp0, s_cp1, s_set, zseg, bi);
+              b_used = b_used + 1;
+              bi = bi + 1;
+            }
+            sc_syms[sc_cnt] = fs0;
+            sc_slots[sc_cnt] = fn0;
+            sc_tys[sc_cnt] = fc2;
+            sc_tsyms[sc_cnt] = fs1;
+            sc_caps[sc_cnt] = fn1;
+            sc_cnt = sc_cnt + 1;
+          }
+        }
+      } else {
+        if esp + 6 > 2048 or next_local + 2 > 524300 {
+          err_k = 1;
+        } else {
+          let mut found_l: bool = false;
+          let mut lslot: u32 = 0;
+          let mut lc: u8 = 0;
+          let mut ls: u64 = 0;
+          let mut lk: u32 = 0;
+          if (fk == 1 or fk == 20) and fn0 < ast.used {
+            let ntag: u8 = ast.tags[fn0];
+            if fk == 1 and (ntag == 3 or ntag == 12) or fk == 20 and (ntag == 23 or ntag == 24) {
+              let lsym: u64 = ast.syms[fn0];
+              let mut si: u32 = sc_cnt;
+              while si > 0 and not found_l
+                inv si <= sc_cnt
+                measure si
+              {
+                si = si - 1;
+                if sc_syms[si] == lsym {
+                  found_l = true;
+                  lslot = sc_slots[si];
+                  lc = sc_tys[si];
+                  ls = sc_tsyms[si];
+                  lk = sc_caps[si];
+                }
+              }
+            }
+          }
+          let cur_fr: EkSlot = eks(fk, fc1, fc2, fc3, fn0, fn1, fn2, fn3, fs0, fs1);
+          let loc_fr: EkSlot = eks(if found_l { 1 } else { 0 }, lc, 0, 0, lslot, lk, 0, 0, ls, 0);
+          let pl: WasmPlan = dispatch_wasm_plan(mt, lp, ast, aty, fn_idx, cur_fr, next_local, sc_cnt, loc_fr);
+          if pl.err_k > 0 {
+            err_k = 1;
+          } else {
+            next_local = next_local + u32(pl.alloc_cnt);
+            if pl.e_cnt >= 1 {
+              ek_kind[esp] = pl.e0.k;
+              ek_c1[esp] = pl.e0.c1;
+              ek_c2[esp] = pl.e0.c2;
+              ek_c3[esp] = pl.e0.c3;
+              ek_n0[esp] = pl.e0.n0;
+              ek_n1[esp] = pl.e0.n1;
+              ek_n2[esp] = pl.e0.n2;
+              ek_n3[esp] = pl.e0.n3;
+              ek_s0[esp] = pl.e0.s0;
+              ek_s1[esp] = pl.e0.s1;
+              esp = esp + 1;
+            }
+            if pl.e_cnt >= 2 {
+              ek_kind[esp] = pl.e1.k;
+              ek_c1[esp] = pl.e1.c1;
+              ek_c2[esp] = pl.e1.c2;
+              ek_c3[esp] = pl.e1.c3;
+              ek_n0[esp] = pl.e1.n0;
+              ek_n1[esp] = pl.e1.n1;
+              ek_n2[esp] = pl.e1.n2;
+              ek_n3[esp] = pl.e1.n3;
+              ek_s0[esp] = pl.e1.s0;
+              ek_s1[esp] = pl.e1.s1;
+              esp = esp + 1;
+            }
+            if pl.e_cnt >= 3 {
+              ek_kind[esp] = pl.e2.k;
+              ek_c1[esp] = pl.e2.c1;
+              ek_c2[esp] = pl.e2.c2;
+              ek_c3[esp] = pl.e2.c3;
+              ek_n0[esp] = pl.e2.n0;
+              ek_n1[esp] = pl.e2.n1;
+              ek_n2[esp] = pl.e2.n2;
+              ek_n3[esp] = pl.e2.n3;
+              ek_s0[esp] = pl.e2.s0;
+              ek_s1[esp] = pl.e2.s1;
+              esp = esp + 1;
+            }
+            if pl.e_cnt >= 4 {
+              ek_kind[esp] = pl.e3.k;
+              ek_c1[esp] = pl.e3.c1;
+              ek_c2[esp] = pl.e3.c2;
+              ek_c3[esp] = pl.e3.c3;
+              ek_n0[esp] = pl.e3.n0;
+              ek_n1[esp] = pl.e3.n1;
+              ek_n2[esp] = pl.e3.n2;
+              ek_n3[esp] = pl.e3.n3;
+              ek_s0[esp] = pl.e3.s0;
+              ek_s1[esp] = pl.e3.s1;
+              esp = esp + 1;
+            }
+            if pl.e_cnt >= 5 {
+              ek_kind[esp] = pl.e4.k;
+              ek_c1[esp] = pl.e4.c1;
+              ek_c2[esp] = pl.e4.c2;
+              ek_c3[esp] = pl.e4.c3;
+              ek_n0[esp] = pl.e4.n0;
+              ek_n1[esp] = pl.e4.n1;
+              ek_n2[esp] = pl.e4.n2;
+              ek_n3[esp] = pl.e4.n3;
+              ek_s0[esp] = pl.e4.s0;
+              ek_s1[esp] = pl.e4.s1;
+              esp = esp + 1;
+            }
+            if pl.e_cnt == 6 {
+              ek_kind[esp] = pl.e5.k;
+              ek_c1[esp] = pl.e5.c1;
+              ek_c2[esp] = pl.e5.c2;
+              ek_c3[esp] = pl.e5.c3;
+              ek_n0[esp] = pl.e5.n0;
+              ek_n1[esp] = pl.e5.n1;
+              ek_n2[esp] = pl.e5.n2;
+              ek_n3[esp] = pl.e5.n3;
+              ek_s0[esp] = pl.e5.s0;
+              ek_s1[esp] = pl.e5.s1;
+              esp = esp + 1;
+            }
+            let total_add: u32 = seg_len(pl.s0) + seg_len(pl.s1) + seg_len(pl.s2) + seg_len(pl.s3);
+            if b_used > 65500 - total_add {
+              err_k = 1;
+            } else {
+              let mut bi: u32 = 0;
+              while bi < total_add
+                inv bi <= total_add and b_used + (total_add - bi) <= 65500
+                measure total_add - bi
+              {
+                raw_body[b_used] = seg4_byte_at(pl.s0, pl.s1, pl.s2, pl.s3, bi);
+                b_used = b_used + 1;
+                bi = bi + 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if err_k > 0 or esp > 0 or b_used >= 65500 { return err(code_buf_full(fn_ln)); }
+  raw_body[b_used] = 11;
+  b_used = b_used + 1;
+  let extra_locals: u32 = next_local - safe_pcnt;
+  let loc_seg: EmitSeg = if extra_locals == 0 {
+    seg_raw(1, 0, 0, 0, 0, 0, 0, 0)
+  } else {
+    seg_with_leb(1, 1, 0, 0, 0, 0, 0, 0, encode_leb128(u64(extra_locals), 0))
+  };
+  let loc_tail: EmitSeg = if extra_locals == 0 {
+    zseg
+  } else {
+    seg_raw(1, 126, 0, 0, 0, 0, 0, 0)
+  };
+  let loc_hdr_len: u32 = seg_len(loc_seg) + seg_len(loc_tail);
+  let full_body_len: u32 = loc_hdr_len + b_used;
+  let size_seg: EmitSeg = seg_with_leb(0, 0, 0, 0, 0, 0, 0, 0, encode_leb128(u64(full_body_len), 0));
+  let pre_total: u32 = seg_len(size_seg) + loc_hdr_len;
+  if pre_total + b_used > 65536 { return err(code_buf_full(fn_ln)); }
+  let mut out_data: [65536]u8 = zeros(65536);
+  let mut out_pos: u32 = 0;
+  let mut pi_h: u32 = 0;
+  while pi_h < pre_total
+    inv pi_h <= pre_total and out_pos == pi_h and pre_total + b_used <= 65536
+    measure pre_total - pi_h
+  {
+    out_data[out_pos] = seg4_byte_at(size_seg, loc_seg, loc_tail, zseg, pi_h);
+    out_pos = out_pos + 1;
+    pi_h = pi_h + 1;
+  }
+  let mut bi_c: u32 = 0;
+  while bi_c < b_used
+    inv bi_c <= b_used and out_pos == pre_total + bi_c and pre_total + b_used <= 65536
+    measure b_used - bi_c
+  {
+    out_data[out_pos] = raw_body[bi_c];
+    out_pos = out_pos + 1;
+    bi_c = bi_c + 1;
+  }
+  ok({used: out_pos, data: out_data})
+}

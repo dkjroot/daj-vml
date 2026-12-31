@@ -1,0 +1,1211 @@
+# Self-hosted DAJ compiler Module 4: Iterative stack-based expression & block AST parser (`sh_parser.daj`).
+# Decomposes atom & statement-header scanning into pure `@guaranteed` scalar-record helpers so Z3 verifies in ~2s with zero array copies.
+use sh_modtable;
+type FnAst = {used: u32, root_blk: u32, tags: [12288]u8, ops: [12288]u8, tys: [12288]u8, lines: [12288]u32, nums: [12288]u64, syms: [12288]u64, tsyms: [12288]u64, lefts: [12288]u32, rights: [12288]u32, extras: [12288]u32} valid used <= 12288 and root_blk <= 12288
+type AtomStep = {err_code: u8, err_ln: u32, err_cl: u32, emit_tag: u8, emit_op: u8, emit_ln: u32, emit_num: u64, emit_sym: u64, emit_tsym: u64, push_ck: u8, ck_op1: u8, ck_op2: u8, ck_minp: u8, ck_n0: u32, ck_n1: u32, ck_n2: u32, ck_s0: u64, ck_s1: u64, ck_ln: u32, next_pos: u32, next_minp: u8, next_mode: u8} valid err_code <= 2 and 1 <= next_mode <= 3
+type IsPatScan = {ok_flag: u8, pat_op: u8, pat_sym: u64, b_cnt: u8, b0: u64, b1: u64, b2: u64, b3: u64, bl0: u32, bl1: u32, bl2: u32, bl3: u32, next_pos: u32} valid ok_flag <= 1 and b_cnt <= 4
+@shared
+@guaranteed
+fn sh_bin_prec(k: u8, kw: u8) -> r: u8
+  post r <= 8
+  post k == 24 => r == 7
+  post k == 0 => r == 0
+{
+  if k == 32 { return 1; }
+  if k == 3 and kw == 25 { return 2; }
+  if k == 3 and kw == 24 { return 3; }
+  if k == 33 or k == 34 or k == 29 or k == 35 or k == 30 or k == 36 { return 5; }
+  if k == 24 or k == 25 { return 7; }
+  if k == 26 or k == 27 or k == 28 { return 8; }
+  0
+}
+@shared
+@guaranteed
+fn sh_bin_code(k: u8, kw: u8) -> r: u8
+  post r <= 14
+  post k == 24 => r == 1
+  post k == 0 => r == 0
+{
+  if k == 24 { return 1; }
+  if k == 25 { return 2; }
+  if k == 26 { return 3; }
+  if k == 27 { return 4; }
+  if k == 28 { return 5; }
+  if k == 33 { return 6; }
+  if k == 34 { return 7; }
+  if k == 29 { return 8; }
+  if k == 35 { return 9; }
+  if k == 30 { return 10; }
+  if k == 36 { return 11; }
+  if k == 3 and kw == 24 { return 12; }
+  if k == 3 and kw == 25 { return 13; }
+  if k == 32 { return 14; }
+  0
+}
+@guaranteed
+fn sh_atom_err(ec: u8, ln: u32, cl: u32, p: u32) -> r: AtomStep
+  pre ec <= 2
+  post r.err_code == ec and r.next_pos == p
+{
+  {err_code: ec, err_ln: ln, err_cl: cl, emit_tag: 0, emit_op: 0, emit_ln: ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: ln, next_pos: p, next_minp: 1, next_mode: 1}
+}
+@guaranteed
+fn step_parse_atom(toks: TokStream, pos: u32, end_pos: u32, cur_minp: u8) -> r: AtomStep
+  pre pos < end_pos and end_pos <= toks.used
+  post r.err_code == 0 => pos < r.next_pos and r.next_pos <= end_pos
+{
+  let tk_k: u8 = toks.kinds[pos];
+  let tk_kw: u8 = toks.kws[pos];
+  let tk_ln: u32 = toks.lines[pos];
+  let tk_cl: u32 = toks.cols[pos];
+  if tk_k == 4 {
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 1, emit_op: 0, emit_ln: tk_ln, emit_num: toks.nums[pos], emit_sym: 0, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 1, next_minp: cur_minp, next_mode: 2};
+  }
+  if tk_k == 3 and (tk_kw == 27 or tk_kw == 28) {
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 2, emit_op: if tk_kw == 27 { 1 } else { 0 }, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 1, next_minp: cur_minp, next_mode: 2};
+  }
+  if tk_k == 10 {
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 1, ck_op1: 0, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 1, next_minp: 1, next_mode: 1};
+  }
+  if tk_k == 25 or tk_k == 20 or tk_k == 3 and (tk_kw == 26 or tk_kw == 21) {
+    let mut uop: u8 = 2;
+    let mut next_p: u32 = pos + 1;
+    let mut sub_prec: u8 = 9;
+    if tk_k == 20 {
+      if pos + 1 < end_pos and toks.kinds[pos + 1] == 3 and toks.kws[pos + 1] == 30 {
+        uop = 6;
+        next_p = pos + 2;
+      } else {
+        uop = 5;
+      }
+    } else {
+      if tk_k == 3 and tk_kw == 26 {
+        uop = 1;
+        sub_prec = 4;
+      } else {
+        if tk_k == 3 and tk_kw == 21 { uop = 3; }
+      }
+    }
+    if next_p >= end_pos { return sh_atom_err(1, tk_ln, tk_cl, pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 3, ck_op1: uop, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: next_p, next_minp: sub_prec, next_mode: 1};
+  }
+  if tk_k == 3 and tk_kw == 12 {
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 8, ck_op1: 0, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 1, next_minp: 1, next_mode: 1};
+  }
+  if tk_k == 12 {
+    if pos + 1 >= end_pos { return sh_atom_err(1, tk_ln, tk_cl, pos); }
+    if toks.kinds[pos + 1] == 13 {
+      return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 11, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 2, next_minp: cur_minp, next_mode: 2};
+    }
+    if pos + 5 < end_pos and toks.kinds[pos + 1] == 1 and toks.kinds[pos + 2] == 3 and toks.kws[pos + 2] == 38 {
+      if toks.kinds[pos + 3] != 1 or toks.kinds[pos + 4] != 17 {
+        return sh_atom_err(1, toks.lines[pos + 3], toks.cols[pos + 3], pos);
+      }
+      return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 7, ck_op1: 1, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: toks.syms[pos + 1], ck_s1: toks.syms[pos + 3], ck_ln: tk_ln, next_pos: pos + 5, next_minp: 1, next_mode: 1};
+    }
+    if pos + 3 >= end_pos or toks.kinds[pos + 1] != 1 or toks.kinds[pos + 2] != 17 {
+      return sh_atom_err(1, toks.lines[pos + 1], toks.cols[pos + 1], pos);
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 7, ck_op1: 0, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: toks.syms[pos + 1], ck_ln: tk_ln, next_pos: pos + 3, next_minp: 1, next_mode: 1};
+  }
+  if tk_k == 3 and (31 <= tk_kw <= 34 or tk_kw == 39 or tk_kw == 22 or tk_kw == 23 or tk_kw == 36) {
+    if pos + 2 >= end_pos or toks.kinds[pos + 1] != 10 or toks.kinds[pos + 2] == 11 {
+      return sh_atom_err(1, tk_ln, tk_cl, pos);
+    }
+    let mut cop: u8 = 0;
+    if 31 <= tk_kw <= 34 { cop = tk_kw - 30; }
+    if tk_kw == 39 { cop = 5; }
+    if tk_kw == 22 { cop = 6; }
+    if tk_kw == 23 { cop = 7; }
+    if tk_kw == 36 { cop = 9; }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 6, ck_op1: cop, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 2, next_minp: 1, next_mode: 1};
+  }
+  if tk_k == 2 {
+    let ty_s: u64 = toks.syms[pos];
+    if pos + 2 < end_pos and toks.kinds[pos + 1] == 38 {
+      if toks.kinds[pos + 2] != 1 {
+        return sh_atom_err(1, toks.lines[pos + 2], toks.cols[pos + 2], pos);
+      }
+      let v_s: u64 = toks.syms[pos + 2];
+      if pos + 3 < end_pos and toks.kinds[pos + 3] == 10 {
+        if pos + 4 < end_pos and toks.kinds[pos + 4] == 11 {
+          return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 10, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: v_s, emit_tsym: ty_s, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 5, next_minp: cur_minp, next_mode: 2};
+        }
+        if pos + 4 >= end_pos { return sh_atom_err(1, tk_ln, tk_cl, pos); }
+        return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 6, ck_op1: 10, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: v_s, ck_s1: ty_s, ck_ln: tk_ln, next_pos: pos + 4, next_minp: 1, next_mode: 1};
+      }
+      return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 10, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: v_s, emit_tsym: ty_s, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 3, next_minp: cur_minp, next_mode: 2};
+    }
+    if pos + 2 >= end_pos or toks.kinds[pos + 1] != 10 {
+      return sh_atom_err(1, tk_ln, tk_cl, pos);
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 6, ck_op1: 8, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: ty_s, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 2, next_minp: 1, next_mode: 1};
+  }
+  if tk_k == 1 {
+    let id_s: u64 = toks.syms[pos];
+    if pos + 1 < end_pos and toks.kinds[pos + 1] == 10 {
+      if pos + 2 < end_pos and toks.kinds[pos + 2] == 11 {
+        return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 9, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: id_s, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 3, next_minp: cur_minp, next_mode: 2};
+      }
+      if pos + 2 >= end_pos { return sh_atom_err(1, tk_ln, tk_cl, pos); }
+      return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 6, ck_op1: 0, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: id_s, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 2, next_minp: 1, next_mode: 1};
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 3, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: id_s, emit_tsym: 0, push_ck: 0, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 1, next_minp: cur_minp, next_mode: 2};
+  }
+  sh_atom_err(1, tk_ln, tk_cl, pos)
+}
+@guaranteed
+fn scan_is_pattern(toks: TokStream, pos: u32, end_pos: u32) -> r: IsPatScan
+  pre pos < end_pos and end_pos <= toks.used
+  post r.ok_flag <= 1 and r.b_cnt <= 4
+  post r.ok_flag == 1 => pos < r.next_pos and r.next_pos <= end_pos
+{
+  let bad: IsPatScan = {ok_flag: 0, pat_op: 0, pat_sym: 0, b_cnt: 0, b0: 0, b1: 0, b2: 0, b3: 0, bl0: 0, bl1: 0, bl2: 0, bl3: 0, next_pos: pos};
+  if pos + 1 >= end_pos { return bad; }
+  let mut p_cur: u32 = pos + 1;
+  let ptk_k: u8 = toks.kinds[p_cur];
+  let ptk_kw: u8 = toks.kws[p_cur];
+  if ptk_k == 3 and ptk_kw == 22 {
+    if p_cur + 3 >= end_pos or toks.kinds[p_cur + 1] != 10 or toks.kinds[p_cur + 2] != 1 or toks.kinds[p_cur + 3] != 11 {
+      return bad;
+    }
+    return {ok_flag: 1, pat_op: 1, pat_sym: toks.syms[p_cur + 2], b_cnt: 0, b0: 0, b1: 0, b2: 0, b3: 0, bl0: 0, bl1: 0, bl2: 0, bl3: 0, next_pos: p_cur + 4};
+  }
+  let is_err_w: bool = ptk_k == 3 and ptk_kw == 23;
+  let pat_op: u8 = if is_err_w { 2 } else { 3 };
+  if is_err_w {
+    if p_cur + 3 >= end_pos or toks.kinds[p_cur + 1] != 10 { return bad; }
+    p_cur = p_cur + 2;
+  }
+  if p_cur + 2 < end_pos and toks.kinds[p_cur] == 2 and toks.kinds[p_cur + 1] == 38 {
+    p_cur = p_cur + 2;
+  }
+  if p_cur >= end_pos or toks.kinds[p_cur] != 1 { return bad; }
+  let pat_sym: u64 = toks.syms[p_cur];
+  p_cur = p_cur + 1;
+  let mut b_cnt: u8 = 0;
+  let mut b0: u64 = 0;
+  let mut b1: u64 = 0;
+  let mut b2: u64 = 0;
+  let mut b3: u64 = 0;
+  let mut bl0: u32 = 0;
+  let mut bl1: u32 = 0;
+  let mut bl2: u32 = 0;
+  let mut bl3: u32 = 0;
+  if p_cur < end_pos and toks.kinds[p_cur] == 10 {
+    let pb_start: u32 = p_cur + 1;
+    let mut pb_pos: u32 = pb_start;
+    while pb_pos < end_pos and toks.kinds[pb_pos] != 11
+      inv pb_start <= pb_pos and pb_pos <= end_pos and b_cnt <= 4
+      measure end_pos - pb_pos
+    {
+      if toks.kinds[pb_pos] != 1 or b_cnt >= 4 { return bad; }
+      let bs: u64 = toks.syms[pb_pos];
+      let bl: u32 = toks.lines[pb_pos];
+      if b_cnt == 0 {
+        b0 = bs;
+        bl0 = bl;
+      } else {
+        if b_cnt == 1 {
+          b1 = bs;
+          bl1 = bl;
+        } else {
+          if b_cnt == 2 {
+            b2 = bs;
+            bl2 = bl;
+          } else {
+            b3 = bs;
+            bl3 = bl;
+          }
+        }
+      }
+      b_cnt = b_cnt + 1;
+      pb_pos = pb_pos + 1;
+      if pb_pos < end_pos and toks.kinds[pb_pos] == 16 { pb_pos = pb_pos + 1; }
+    }
+    if pb_pos >= end_pos or toks.kinds[pb_pos] != 11 { return bad; }
+    p_cur = pb_pos + 1;
+  } else {
+    let g_start: u32 = p_cur;
+    let mut g_pos: u32 = g_start;
+    while g_pos + 1 < end_pos and toks.kinds[g_pos] == 39 and toks.kinds[g_pos + 1] == 1
+      inv g_start <= g_pos and g_pos <= end_pos
+      measure end_pos - g_pos
+    {
+      g_pos = g_pos + 2;
+    }
+    p_cur = g_pos;
+  }
+  if is_err_w {
+    if p_cur >= end_pos or toks.kinds[p_cur] != 11 { return bad; }
+    p_cur = p_cur + 1;
+  }
+  {ok_flag: 1, pat_op: pat_op, pat_sym: pat_sym, b_cnt: b_cnt, b0: b0, b1: b1, b2: b2, b3: b3, bl0: bl0, bl1: bl1, bl2: bl2, bl3: bl3, next_pos: p_cur}
+}
+@guaranteed
+fn step_parse_stmt_head(toks: TokStream, pos: u32, end_pos: u32, blk_head: u32, blk_tail: u32) -> r: AtomStep
+  pre pos < end_pos and end_pos <= toks.used and toks.kinds[pos] != 13
+  post r.err_code == 0 => pos <= r.next_pos and r.next_pos < end_pos and r.push_ck > 0
+{
+  let sk: u8 = toks.kinds[pos];
+  let skw: u8 = toks.kws[pos];
+  let sln: u32 = toks.lines[pos];
+  let scl: u32 = toks.cols[pos];
+  if sk == 3 and skw == 10 {
+    let mut is_m: u8 = 0;
+    let mut v_pos: u32 = pos + 1;
+    if v_pos < end_pos and toks.kinds[v_pos] == 3 and toks.kws[v_pos] == 11 {
+      is_m = 1;
+      v_pos = v_pos + 1;
+    }
+    if v_pos + 2 >= end_pos or toks.kinds[v_pos] != 1 or toks.kinds[v_pos + 1] != 17 {
+      return sh_atom_err(1, sln, scl, pos);
+    }
+    let v_sym: u64 = toks.syms[v_pos];
+    let lts: TypeSpec = sh_parse_type_spec_total(toks, v_pos + 2, end_pos, false, false);
+    if lts.code == 0 or lts.next_pos + 1 >= end_pos or toks.kinds[lts.next_pos] != 23 {
+      return sh_atom_err(1, sln, scl, pos);
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: sln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 11, ck_op1: is_m, ck_op2: lts.code, ck_minp: 1, ck_n0: lts.acap, ck_n1: blk_head, ck_n2: blk_tail, ck_s0: v_sym, ck_s1: lts.sym, ck_ln: sln, next_pos: lts.next_pos + 1, next_minp: 1, next_mode: 1};
+  }
+  if sk == 3 and (skw == 20 or skw == 37) {
+    if pos + 1 >= end_pos { return sh_atom_err(1, sln, scl, pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: sln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: if skw == 20 { 12 } else { 13 }, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: blk_head, ck_n1: blk_tail, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: sln, next_pos: pos + 1, next_minp: 1, next_mode: 1};
+  }
+  if sk == 3 and skw == 14 {
+    if pos + 1 >= end_pos { return sh_atom_err(1, sln, scl, pos); }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: sln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 14, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: blk_head, ck_n1: blk_tail, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: sln, next_pos: pos + 1, next_minp: 1, next_mode: 1};
+  }
+  {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: sln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 17, ck_op1: 0, ck_op2: 0, ck_minp: 1, ck_n0: blk_head, ck_n1: blk_tail, ck_n2: 0, ck_s0: 0, ck_s1: 0, ck_ln: sln, next_pos: pos, next_minp: 1, next_mode: 1}
+}
+fn parse_token_slice_ast(toks: TokStream, start_pos: u32, end_pos: u32, is_block: bool) -> r: FnAst ! ShParseErr
+  pre start_pos < end_pos and end_pos <= toks.used
+  post r is ok(ast) => ast.used <= 12288 and ast.root_blk < ast.used
+{
+  let mut tags: [12288]u8 = zeros(12288);
+  let mut ops: [12288]u8 = zeros(12288);
+  let mut tys: [12288]u8 = zeros(12288);
+  let mut lines: [12288]u32 = zeros(12288);
+  let mut nums: [12288]u64 = zeros(12288);
+  let mut syms: [12288]u64 = zeros(12288);
+  let mut tsyms: [12288]u64 = zeros(12288);
+  let mut lefts: [12288]u32 = zeros(12288);
+  let mut rights: [12288]u32 = zeros(12288);
+  let mut extras: [12288]u32 = zeros(12288);
+  let mut ck_kind: [1024]u8 = zeros(1024);
+  let mut ck_op1: [1024]u8 = zeros(1024);
+  let mut ck_op2: [1024]u8 = zeros(1024);
+  let mut ck_minp: [1024]u8 = zeros(1024);
+  let mut ck_n0: [1024]u32 = zeros(1024);
+  let mut ck_n1: [1024]u32 = zeros(1024);
+  let mut ck_n2: [1024]u32 = zeros(1024);
+  let mut ck_n3: [1024]u32 = zeros(1024);
+  let mut ck_n4: [1024]u32 = zeros(1024);
+  let mut ck_s0: [1024]u64 = zeros(1024);
+  let mut ck_s1: [1024]u64 = zeros(1024);
+  let mut ck_ln: [1024]u32 = zeros(1024);
+  let mut used: u32 = 0;
+  let mut sp: u32 = 0;
+  let mut pos: u32 = start_pos;
+  let mut mode: u8 = 1;
+  let mut cur_min_prec: u8 = 1;
+  let mut cur_node: u32 = 12288;
+  let mut blk_head: u32 = 12288;
+  let mut blk_tail: u32 = 12288;
+  let mut root_out: u32 = 12288;
+  let mut done: bool = false;
+  let mut err_kind: u8 = 0;
+  let mut err_ln: u32 = toks.lines[start_pos];
+  let mut err_cl: u32 = toks.cols[start_pos];
+  if is_block {
+    if toks.kinds[start_pos] != 12 {
+      err_kind = 1;
+    } else {
+      pos = start_pos + 1;
+      mode = 3;
+    }
+  }
+  let mut steps: u32 = 0;
+  while not done and err_kind == 0 and steps < 524288
+    inv start_pos <= pos and pos <= end_pos and end_pos <= toks.used
+    inv used <= 12288 and sp <= 1024 and 1 <= mode <= 3
+    inv cur_node <= 12288 and blk_head <= 12288 and blk_tail <= 12288
+    inv blk_tail < 12288 => blk_tail < used
+    inv done => root_out < used
+    inv steps <= 524288
+    measure 524288 - steps
+  {
+    steps = steps + 1;
+    if mode == 1 {
+      if pos >= end_pos {
+        err_kind = 1;
+        err_ln = toks.lines[end_pos - 1];
+        err_cl = toks.cols[end_pos - 1];
+      } else {
+        let a: AtomStep = step_parse_atom(toks, pos, end_pos, cur_min_prec);
+        if a.err_code > 0 {
+          err_kind = a.err_code;
+          err_ln = a.err_ln;
+          err_cl = a.err_cl;
+        } else {
+          if a.emit_tag > 0 {
+            if used >= 12288 {
+              err_kind = 2;
+              err_ln = a.emit_ln;
+            } else {
+              tags[used] = a.emit_tag;
+              ops[used] = a.emit_op;
+              lines[used] = a.emit_ln;
+              nums[used] = a.emit_num;
+              syms[used] = a.emit_sym;
+              tsyms[used] = a.emit_tsym;
+              lefts[used] = 12288;
+              rights[used] = 12288;
+              extras[used] = 12288;
+              cur_node = used;
+              used = used + 1;
+              pos = a.next_pos;
+              cur_min_prec = a.next_minp;
+              mode = a.next_mode;
+            }
+          } else {
+            if sp >= 1024 {
+              err_kind = 2;
+              err_ln = a.ck_ln;
+            } else {
+              ck_kind[sp] = a.push_ck;
+              ck_op1[sp] = a.ck_op1;
+              ck_op2[sp] = a.ck_op2;
+              ck_minp[sp] = a.ck_minp;
+              ck_n0[sp] = a.ck_n0;
+              ck_n1[sp] = a.ck_n1;
+              ck_n2[sp] = a.ck_n2;
+              ck_s0[sp] = a.ck_s0;
+              ck_s1[sp] = a.ck_s1;
+              ck_ln[sp] = a.ck_ln;
+              sp = sp + 1;
+              pos = a.next_pos;
+              cur_min_prec = a.next_minp;
+              mode = a.next_mode;
+            }
+          }
+        }
+      }
+    } else {
+      if mode == 2 {
+        if cur_node >= used {
+          err_kind = 2;
+        } else {
+          let pk: u8 = if pos < end_pos { toks.kinds[pos] } else { 0 };
+          let pkw: u8 = if pos < end_pos { toks.kws[pos] } else { 0 };
+          let pln: u32 = if pos < end_pos {
+            toks.lines[pos]
+          } else {
+            toks.lines[end_pos - 1]
+          };
+          let pcl: u32 = if pos < end_pos {
+            toks.cols[pos]
+          } else {
+            toks.cols[end_pos - 1]
+          };
+          let prec: u8 = if pos < end_pos { sh_bin_prec(pk, pkw) } else { 0 };
+          let bop: u8 = if pos < end_pos { sh_bin_code(pk, pkw) } else { 0 };
+          if pos < end_pos and pk == 19 {
+            if pos + 1 >= end_pos or toks.kinds[pos + 1] != 1 or used >= 12288 {
+              err_kind = 1;
+              err_ln = pln;
+              err_cl = pcl;
+            } else {
+              tags[used] = 7;
+              lines[used] = toks.lines[pos + 1];
+              syms[used] = toks.syms[pos + 1];
+              lefts[used] = cur_node;
+              rights[used] = 12288;
+              extras[used] = 12288;
+              cur_node = used;
+              used = used + 1;
+              pos = pos + 2;
+            }
+          } else {
+            if pos < end_pos and pk == 14 {
+              if sp >= 1024 {
+                err_kind = 2;
+                err_ln = pln;
+              } else {
+                ck_kind[sp] = 2;
+                ck_minp[sp] = cur_min_prec;
+                ck_n0[sp] = cur_node;
+                ck_ln[sp] = pln;
+                sp = sp + 1;
+                pos = pos + 1;
+                cur_min_prec = 1;
+                mode = 1;
+              }
+            } else {
+              if pos < end_pos and pk == 3 and pkw == 29 and 6 >= cur_min_prec {
+                let ips: IsPatScan = scan_is_pattern(toks, pos, end_pos);
+                let need_n: u32 = u32(ips.b_cnt) + 1;
+                if ips.ok_flag == 0 or used > 12288 - need_n {
+                  err_kind = if ips.ok_flag == 0 { 1 } else { 2 };
+                  err_ln = pln;
+                  err_cl = pcl;
+                } else {
+                  let pb_head: u32 = if ips.b_cnt > 0 { used } else { 12288 };
+                  if ips.b_cnt >= 1 {
+                    tags[used] = 20;
+                    lines[used] = ips.bl0;
+                    syms[used] = ips.b0;
+                    lefts[used] = 12288;
+                    rights[used] = if ips.b_cnt >= 2 { used + 1 } else { 12288 };
+                    extras[used] = 12288;
+                    used = used + 1;
+                  }
+                  if ips.b_cnt >= 2 {
+                    tags[used] = 20;
+                    lines[used] = ips.bl1;
+                    syms[used] = ips.b1;
+                    lefts[used] = 12288;
+                    rights[used] = if ips.b_cnt >= 3 { used + 1 } else { 12288 };
+                    extras[used] = 12288;
+                    used = used + 1;
+                  }
+                  if ips.b_cnt >= 3 {
+                    tags[used] = 20;
+                    lines[used] = ips.bl2;
+                    syms[used] = ips.b2;
+                    lefts[used] = 12288;
+                    rights[used] = if ips.b_cnt == 4 { used + 1 } else { 12288 };
+                    extras[used] = 12288;
+                    used = used + 1;
+                  }
+                  if ips.b_cnt == 4 {
+                    tags[used] = 20;
+                    lines[used] = ips.bl3;
+                    syms[used] = ips.b3;
+                    lefts[used] = 12288;
+                    rights[used] = 12288;
+                    extras[used] = 12288;
+                    used = used + 1;
+                  }
+                  tags[used] = 14;
+                  ops[used] = ips.pat_op;
+                  lines[used] = pln;
+                  syms[used] = ips.pat_sym;
+                  lefts[used] = cur_node;
+                  rights[used] = pb_head;
+                  extras[used] = 12288;
+                  cur_node = used;
+                  used = used + 1;
+                  pos = ips.next_pos;
+                }
+              } else {
+                if pos < end_pos and prec > 0 and prec >= cur_min_prec {
+                  if sp >= 1024 {
+                    err_kind = 2;
+                    err_ln = pln;
+                  } else {
+                    ck_kind[sp] = 4;
+                    ck_op1[sp] = bop;
+                    ck_minp[sp] = cur_min_prec;
+                    ck_n0[sp] = cur_node;
+                    ck_ln[sp] = pln;
+                    sp = sp + 1;
+                    pos = pos + 1;
+                    cur_min_prec = if bop == 14 { prec } else { prec + 1 };
+                    mode = 1;
+                  }
+                } else {
+                  if sp == 0 {
+                    if is_block or pos != end_pos {
+                      let err_p: u32 = if pos < end_pos { pos } else { end_pos - 1 };
+                      err_kind = 1;
+                      err_ln = toks.lines[err_p];
+                      err_cl = toks.cols[err_p];
+                    } else {
+                      root_out = cur_node;
+                      done = true;
+                    }
+                  } else {
+                    sp = sp - 1;
+                    let fk: u8 = ck_kind[sp];
+                    let fop1: u8 = ck_op1[sp];
+                    let fop2: u8 = ck_op2[sp];
+                    let fmin: u8 = ck_minp[sp];
+                    let fn0: u32 = ck_n0[sp];
+                    let fn1: u32 = ck_n1[sp];
+                    let fn2: u32 = ck_n2[sp];
+                    let fn3: u32 = ck_n3[sp];
+                    let fn4: u32 = ck_n4[sp];
+                    let fs0: u64 = ck_s0[sp];
+                    let fs1: u64 = ck_s1[sp];
+                    let fln: u32 = ck_ln[sp];
+                    # Balanced binary dispatch on `fk` (max branch depth 4!)
+                    if fk <= 7 {
+                      if fk <= 3 {
+                        if fk == 1 {
+                          if pos >= end_pos or toks.kinds[pos] != 11 {
+                            err_kind = 1;
+                            err_ln = fln;
+                            err_cl = 1;
+                          } else {
+                            pos = pos + 1;
+                            cur_min_prec = fmin;
+                          }
+                        } else {
+                          if fk == 2 {
+                            if pos >= end_pos or toks.kinds[pos] != 15 or used >= 12288 {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            } else {
+                              tags[used] = 8;
+                              lines[used] = fln;
+                              lefts[used] = fn0;
+                              rights[used] = cur_node;
+                              extras[used] = 12288;
+                              cur_node = used;
+                              used = used + 1;
+                              pos = pos + 1;
+                              cur_min_prec = fmin;
+                            }
+                          } else {
+                            if used >= 12288 {
+                              err_kind = 2;
+                              err_ln = fln;
+                            } else {
+                              tags[used] = 4;
+                              ops[used] = fop1;
+                              lines[used] = fln;
+                              lefts[used] = cur_node;
+                              rights[used] = 12288;
+                              extras[used] = 12288;
+                              cur_node = used;
+                              used = used + 1;
+                              cur_min_prec = fmin;
+                            }
+                          }
+                        }
+                      } else {
+                        if fk <= 5 {
+                          if fk == 4 {
+                            let mut next_cmp: u8 = 0;
+                            if 6 <= fop1 <= 11 and pos < end_pos and sh_bin_prec(toks.kinds[pos], toks.kws[pos]) == 5 {
+                              next_cmp = sh_bin_code(toks.kinds[pos], toks.kws[pos]);
+                            }
+                            if 6 <= next_cmp <= 11 {
+                              ck_kind[sp] = 5;
+                              ck_op1[sp] = fop1;
+                              ck_op2[sp] = next_cmp;
+                              ck_minp[sp] = fmin;
+                              ck_n0[sp] = fn0;
+                              ck_n1[sp] = cur_node;
+                              ck_ln[sp] = fln;
+                              sp = sp + 1;
+                              pos = pos + 1;
+                              cur_min_prec = 6;
+                              mode = 1;
+                            } else {
+                              if used >= 12288 {
+                                err_kind = 2;
+                                err_ln = fln;
+                              } else {
+                                tags[used] = 5;
+                                ops[used] = fop1;
+                                lines[used] = fln;
+                                lefts[used] = fn0;
+                                rights[used] = cur_node;
+                                extras[used] = 12288;
+                                cur_node = used;
+                                used = used + 1;
+                                cur_min_prec = fmin;
+                              }
+                            }
+                          } else {
+                            if used >= 12288 {
+                              err_kind = 2;
+                              err_ln = fln;
+                            } else {
+                              tags[used] = 6;
+                              ops[used] = fop1;
+                              tys[used] = fop2;
+                              lines[used] = fln;
+                              lefts[used] = fn0;
+                              rights[used] = fn1;
+                              extras[used] = cur_node;
+                              cur_node = used;
+                              used = used + 1;
+                              cur_min_prec = fmin;
+                            }
+                          }
+                        } else {
+                          if fk == 6 {
+                            if used >= 12288 {
+                              err_kind = 2;
+                              err_ln = fln;
+                            } else {
+                              let arg_item: u32 = used;
+                              tags[arg_item] = 18;
+                              lines[arg_item] = fln;
+                              lefts[arg_item] = cur_node;
+                              rights[arg_item] = 12288;
+                              extras[arg_item] = 12288;
+                              used = used + 1;
+                              let mut n_head: u32 = fn0;
+                              if fn1 < arg_item and fn0 < arg_item {
+                                rights[fn1] = arg_item;
+                              } else {
+                                n_head = arg_item;
+                              }
+                              let n_cnt: u32 = if fn2 < 1000 { fn2 + 1 } else { 1000 };
+                              if pos < end_pos and toks.kinds[pos] == 16 and pos + 1 < end_pos and toks.kinds[pos + 1] != 11 {
+                                ck_kind[sp] = 6;
+                                ck_op1[sp] = fop1;
+                                ck_minp[sp] = fmin;
+                                ck_n0[sp] = n_head;
+                                ck_n1[sp] = arg_item;
+                                ck_n2[sp] = n_cnt;
+                                ck_s0[sp] = fs0;
+                                ck_s1[sp] = fs1;
+                                ck_ln[sp] = fln;
+                                sp = sp + 1;
+                                pos = pos + 1;
+                                cur_min_prec = 1;
+                                mode = 1;
+                              } else {
+                                if pos < end_pos and toks.kinds[pos] == 16 {
+                                  pos = pos + 1;
+                                }
+                                if pos >= end_pos or toks.kinds[pos] != 11 or used >= 12288 or fop1 == 9 and n_cnt != 1 {
+                                  err_kind = 1;
+                                  err_ln = fln;
+                                  err_cl = 1;
+                                } else {
+                                  if fop1 == 9 {
+                                    tags[used] = 4;
+                                    ops[used] = 4;
+                                    lines[used] = fln;
+                                    lefts[used] = cur_node;
+                                    rights[used] = 12288;
+                                    extras[used] = 12288;
+                                  } else {
+                                    if fop1 == 10 {
+                                      tags[used] = 10;
+                                      lines[used] = fln;
+                                      nums[used] = u64(n_cnt);
+                                      syms[used] = fs0;
+                                      tsyms[used] = fs1;
+                                      lefts[used] = n_head;
+                                      rights[used] = 12288;
+                                      extras[used] = 12288;
+                                    } else {
+                                      tags[used] = 9;
+                                      ops[used] = fop1;
+                                      lines[used] = fln;
+                                      nums[used] = if fop1 == 5 and n_cnt == 1 and tags[cur_node] == 1 {
+                                        nums[cur_node]
+                                      } else {
+                                        u64(n_cnt)
+                                      };
+                                      syms[used] = fs0;
+                                      lefts[used] = n_head;
+                                      rights[used] = 12288;
+                                      extras[used] = 12288;
+                                    }
+                                  }
+                                  cur_node = used;
+                                  used = used + 1;
+                                  pos = pos + 1;
+                                  cur_min_prec = fmin;
+                                }
+                              }
+                            }
+                          } else {
+                            if used >= 12288 {
+                              err_kind = 2;
+                              err_ln = fln;
+                            } else {
+                              let fi_id: u32 = used;
+                              tags[fi_id] = 19;
+                              lines[fi_id] = fln;
+                              syms[fi_id] = fs1;
+                              lefts[fi_id] = cur_node;
+                              rights[fi_id] = 12288;
+                              extras[fi_id] = 12288;
+                              used = used + 1;
+                              let mut n_head: u32 = fn0;
+                              if fn1 < fi_id and fn0 < fi_id {
+                                rights[fn1] = fi_id;
+                              } else {
+                                n_head = fi_id;
+                              }
+                              let n_cnt: u32 = if fn2 < 1000 { fn2 + 1 } else { 1000 };
+                              if pos < end_pos and toks.kinds[pos] == 16 and pos + 1 < end_pos and toks.kinds[pos + 1] != 13 {
+                                if pos + 3 >= end_pos or toks.kinds[pos + 1] != 1 or toks.kinds[pos + 2] != 17 {
+                                  err_kind = 1;
+                                  err_ln = toks.lines[pos + 1];
+                                  err_cl = toks.cols[pos + 1];
+                                } else {
+                                  ck_kind[sp] = 7;
+                                  ck_op1[sp] = fop1;
+                                  ck_minp[sp] = fmin;
+                                  ck_n0[sp] = n_head;
+                                  ck_n1[sp] = fi_id;
+                                  ck_n2[sp] = n_cnt;
+                                  ck_s0[sp] = fs0;
+                                  ck_s1[sp] = toks.syms[pos + 1];
+                                  ck_ln[sp] = fln;
+                                  sp = sp + 1;
+                                  pos = pos + 3;
+                                  cur_min_prec = 1;
+                                  mode = 1;
+                                }
+                              } else {
+                                if pos < end_pos and toks.kinds[pos] == 16 {
+                                  pos = pos + 1;
+                                }
+                                if pos >= end_pos or toks.kinds[pos] != 13 or used >= 12288 {
+                                  err_kind = 1;
+                                  err_ln = fln;
+                                  err_cl = 1;
+                                } else {
+                                  tags[used] = if fop1 == 1 { 12 } else { 11 };
+                                  lines[used] = fln;
+                                  nums[used] = u64(n_cnt);
+                                  syms[used] = fs0;
+                                  lefts[used] = n_head;
+                                  rights[used] = 12288;
+                                  extras[used] = 12288;
+                                  cur_node = used;
+                                  used = used + 1;
+                                  pos = pos + 1;
+                                  cur_min_prec = fmin;
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    } else {
+                      if fk <= 13 {
+                        if fk == 8 {
+                          if pos >= end_pos or toks.kinds[pos] != 12 {
+                            err_kind = 1;
+                            err_ln = fln;
+                            err_cl = 1;
+                          } else {
+                            ck_kind[sp] = 9;
+                            ck_minp[sp] = fmin;
+                            ck_n0[sp] = cur_node;
+                            ck_ln[sp] = fln;
+                            sp = sp + 1;
+                            pos = pos + 1;
+                            blk_head = 12288;
+                            blk_tail = 12288;
+                            mode = 3;
+                          }
+                        } else {
+                          if fk == 11 {
+                            if pos >= end_pos or toks.kinds[pos] != 18 or used >= 12288 {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            } else {
+                              let st_id: u32 = used;
+                              tags[st_id] = 22;
+                              ops[st_id] = fop1;
+                              tys[st_id] = fop2;
+                              lines[st_id] = fln;
+                              nums[st_id] = u64(fn0);
+                              syms[st_id] = fs0;
+                              tsyms[st_id] = fs1;
+                              lefts[st_id] = cur_node;
+                              rights[st_id] = 12288;
+                              extras[st_id] = 12288;
+                              used = used + 1;
+                              if fn2 < st_id and fn1 < st_id {
+                                extras[fn2] = st_id;
+                                blk_head = fn1;
+                              } else {
+                                blk_head = st_id;
+                              }
+                              blk_tail = st_id;
+                              pos = pos + 1;
+                              mode = 3;
+                            }
+                          } else {
+                            if (fk == 12 or fk == 13) and pos < end_pos and toks.kinds[pos] == 18 and used < 12288 {
+                              let st_id: u32 = used;
+                              tags[st_id] = if fk == 12 { 25 } else { 26 };
+                              lines[st_id] = fln;
+                              lefts[st_id] = cur_node;
+                              rights[st_id] = 12288;
+                              extras[st_id] = 12288;
+                              used = used + 1;
+                              if fn1 < st_id and fn0 < st_id {
+                                extras[fn1] = st_id;
+                                blk_head = fn0;
+                              } else {
+                                blk_head = st_id;
+                              }
+                              blk_tail = st_id;
+                              pos = pos + 1;
+                              mode = 3;
+                            } else {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            }
+                          }
+                        }
+                      } else {
+                        if fk <= 15 {
+                          if fk == 14 {
+                            if pos >= end_pos or toks.kinds[pos] != 3 or toks.kws[pos] != 15 {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            } else {
+                              ck_kind[sp] = 15;
+                              ck_op1[sp] = 1;
+                              ck_op2[sp] = 0;
+                              ck_n0[sp] = cur_node;
+                              ck_n1[sp] = 12288;
+                              ck_n2[sp] = 12288;
+                              ck_n3[sp] = fn0;
+                              ck_n4[sp] = fn1;
+                              ck_s0[sp] = u64(toks.lines[pos]);
+                              ck_ln[sp] = fln;
+                              sp = sp + 1;
+                              pos = pos + 1;
+                              cur_min_prec = 1;
+                              mode = 1;
+                            }
+                          } else {
+                            if pos == 0 or fs0 > 4294967295 or toks.lines[pos - 1] != u32(fs0) or used >= 12288 {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            } else {
+                              let cl_id: u32 = used;
+                              tags[cl_id] = 30;
+                              ops[cl_id] = fop1;
+                              lines[cl_id] = u32(fs0);
+                              lefts[cl_id] = cur_node;
+                              rights[cl_id] = 12288;
+                              extras[cl_id] = 12288;
+                              used = used + 1;
+                              let mut n_ch: u32 = fn1;
+                              if fn2 < cl_id and fn1 < cl_id {
+                                rights[fn2] = cl_id;
+                              } else {
+                                n_ch = cl_id;
+                              }
+                              if fop2 == 0 and pos < end_pos and toks.kinds[pos] == 3 and (toks.kws[pos] == 15 or toks.kws[pos] == 16) {
+                                let is_m: u8 = if toks.kws[pos] == 16 { 1 } else { 0 };
+                                ck_kind[sp] = 15;
+                                ck_op1[sp] = if is_m == 1 { 2 } else { 1 };
+                                ck_op2[sp] = is_m;
+                                ck_n0[sp] = fn0;
+                                ck_n1[sp] = n_ch;
+                                ck_n2[sp] = cl_id;
+                                ck_n3[sp] = fn3;
+                                ck_n4[sp] = fn4;
+                                ck_s0[sp] = u64(toks.lines[pos]);
+                                ck_ln[sp] = fln;
+                                sp = sp + 1;
+                                pos = pos + 1;
+                                cur_min_prec = 1;
+                                mode = 1;
+                              } else {
+                                if fop2 != 1 or pos >= end_pos or toks.kinds[pos] != 12 {
+                                  err_kind = 1;
+                                  err_ln = fln;
+                                  err_cl = 1;
+                                } else {
+                                  ck_kind[sp] = 16;
+                                  ck_n0[sp] = fn0;
+                                  ck_n1[sp] = n_ch;
+                                  ck_n2[sp] = fn3;
+                                  ck_n3[sp] = fn4;
+                                  ck_ln[sp] = fln;
+                                  sp = sp + 1;
+                                  pos = pos + 1;
+                                  blk_head = 12288;
+                                  blk_tail = 12288;
+                                  mode = 3;
+                                }
+                              }
+                            }
+                          }
+                        } else {
+                          if fk == 17 {
+                            if pos < end_pos and toks.kinds[pos] == 23 {
+                              ck_kind[sp] = 18;
+                              ck_n0[sp] = cur_node;
+                              ck_n1[sp] = fn0;
+                              ck_n2[sp] = fn1;
+                              ck_ln[sp] = fln;
+                              sp = sp + 1;
+                              pos = pos + 1;
+                              cur_min_prec = 1;
+                              mode = 1;
+                            } else {
+                              if used >= 12288 {
+                                err_kind = 2;
+                                err_ln = fln;
+                              } else {
+                                let etag: u8 = tags[cur_node];
+                                let mut st_tag: u8 = 0;
+                                if etag == 9 and pos < end_pos and toks.kinds[pos] == 18 {
+                                  st_tag = 28;
+                                  pos = pos + 1;
+                                } else {
+                                  if etag == 13 and extras[cur_node] == 12288 {
+                                    st_tag = 28;
+                                  } else {
+                                    if pos < end_pos and toks.kinds[pos] == 13 {
+                                      st_tag = 29;
+                                    } else {
+                                      if etag == 13 { st_tag = 28; }
+                                    }
+                                  }
+                                }
+                                if st_tag == 0 {
+                                  err_kind = 1;
+                                  err_ln = fln;
+                                  err_cl = 1;
+                                } else {
+                                  let st_id: u32 = used;
+                                  tags[st_id] = st_tag;
+                                  lines[st_id] = fln;
+                                  lefts[st_id] = cur_node;
+                                  rights[st_id] = 12288;
+                                  extras[st_id] = 12288;
+                                  used = used + 1;
+                                  if fn1 < st_id and fn0 < st_id {
+                                    extras[fn1] = st_id;
+                                    blk_head = fn0;
+                                  } else {
+                                    blk_head = st_id;
+                                  }
+                                  blk_tail = st_id;
+                                  mode = 3;
+                                }
+                              }
+                            }
+                          } else {
+                            if fk == 18 and pos < end_pos and toks.kinds[pos] == 18 and fn0 < used and used < 12288 {
+                              let ltag: u8 = tags[fn0];
+                              let st_id: u32 = used;
+                              if ltag == 3 {
+                                tags[st_id] = 23;
+                                lines[st_id] = fln;
+                                syms[st_id] = syms[fn0];
+                                lefts[st_id] = cur_node;
+                                rights[st_id] = 12288;
+                                extras[st_id] = 12288;
+                                used = used + 1;
+                                if fn2 < st_id and fn1 < st_id {
+                                  extras[fn2] = st_id;
+                                  blk_head = fn1;
+                                } else {
+                                  blk_head = st_id;
+                                }
+                                blk_tail = st_id;
+                                pos = pos + 1;
+                                mode = 3;
+                              } else {
+                                let lbase: u32 = lefts[fn0];
+                                if ltag != 8 or lbase >= used or tags[lbase] != 3 {
+                                  err_kind = 1;
+                                  err_ln = fln;
+                                  err_cl = 1;
+                                } else {
+                                  tags[st_id] = 24;
+                                  lines[st_id] = fln;
+                                  syms[st_id] = syms[lbase];
+                                  lefts[st_id] = rights[fn0];
+                                  rights[st_id] = cur_node;
+                                  extras[st_id] = 12288;
+                                  used = used + 1;
+                                  if fn2 < st_id and fn1 < st_id {
+                                    extras[fn2] = st_id;
+                                    blk_head = fn1;
+                                  } else {
+                                    blk_head = st_id;
+                                  }
+                                  blk_tail = st_id;
+                                  pos = pos + 1;
+                                  mode = 3;
+                                }
+                              }
+                            } else {
+                              err_kind = 1;
+                              err_ln = fln;
+                              err_cl = 1;
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        if pos >= end_pos {
+          err_kind = 1;
+          err_ln = toks.lines[end_pos - 1];
+          err_cl = toks.cols[end_pos - 1];
+        } else {
+          if toks.kinds[pos] == 13 {
+            let sln: u32 = toks.lines[pos];
+            if used >= 12288 {
+              err_kind = 2;
+              err_ln = sln;
+            } else {
+              let blk_id: u32 = used;
+              tags[blk_id] = 21;
+              lines[blk_id] = sln;
+              lefts[blk_id] = blk_head;
+              rights[blk_id] = 12288;
+              extras[blk_id] = 12288;
+              used = used + 1;
+              pos = pos + 1;
+              if sp == 0 {
+                if pos != end_pos {
+                  err_kind = 1;
+                  err_ln = toks.lines[pos];
+                  err_cl = toks.cols[pos];
+                } else {
+                  root_out = blk_id;
+                  done = true;
+                }
+              } else {
+                sp = sp - 1;
+                let pfk: u8 = ck_kind[sp];
+                let pfmin: u8 = ck_minp[sp];
+                let pfn0: u32 = ck_n0[sp];
+                let pfn1: u32 = ck_n1[sp];
+                let pfn2: u32 = ck_n2[sp];
+                let pfn3: u32 = ck_n3[sp];
+                let pfln: u32 = ck_ln[sp];
+                if pfk == 9 {
+                  if pos < end_pos and toks.kinds[pos] == 3 and toks.kws[pos] == 13 {
+                    if pos + 1 >= end_pos or toks.kinds[pos + 1] != 12 {
+                      err_kind = 1;
+                      err_ln = toks.lines[pos];
+                      err_cl = toks.cols[pos];
+                    } else {
+                      ck_kind[sp] = 10;
+                      ck_minp[sp] = pfmin;
+                      ck_n0[sp] = pfn0;
+                      ck_n1[sp] = blk_id;
+                      ck_ln[sp] = pfln;
+                      sp = sp + 1;
+                      pos = pos + 2;
+                      blk_head = 12288;
+                      blk_tail = 12288;
+                    }
+                  } else {
+                    if used >= 12288 {
+                      err_kind = 2;
+                      err_ln = pfln;
+                    } else {
+                      tags[used] = 13;
+                      lines[used] = pfln;
+                      lefts[used] = pfn0;
+                      rights[used] = blk_id;
+                      extras[used] = 12288;
+                      cur_node = used;
+                      used = used + 1;
+                      cur_min_prec = pfmin;
+                      mode = 2;
+                    }
+                  }
+                } else {
+                  if pfk == 10 {
+                    if used >= 12288 {
+                      err_kind = 2;
+                      err_ln = pfln;
+                    } else {
+                      tags[used] = 13;
+                      lines[used] = pfln;
+                      lefts[used] = pfn0;
+                      rights[used] = pfn1;
+                      extras[used] = blk_id;
+                      cur_node = used;
+                      used = used + 1;
+                      cur_min_prec = pfmin;
+                      mode = 2;
+                    }
+                  } else {
+                    if pfk == 16 and used < 12288 {
+                      let wst_id: u32 = used;
+                      tags[wst_id] = 27;
+                      lines[wst_id] = pfln;
+                      nums[wst_id] = u64(pfn1);
+                      lefts[wst_id] = pfn0;
+                      rights[wst_id] = blk_id;
+                      extras[wst_id] = 12288;
+                      used = used + 1;
+                      if pfn3 < wst_id and pfn2 < wst_id {
+                        extras[pfn3] = wst_id;
+                        blk_head = pfn2;
+                      } else {
+                        blk_head = wst_id;
+                      }
+                      blk_tail = wst_id;
+                    } else {
+                      err_kind = 1;
+                      err_ln = pfln;
+                      err_cl = 1;
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            let st_step: AtomStep = step_parse_stmt_head(toks, pos, end_pos, blk_head, blk_tail);
+            if st_step.err_code > 0 {
+              err_kind = st_step.err_code;
+              err_ln = st_step.err_ln;
+              err_cl = st_step.err_cl;
+            } else {
+              if sp >= 1024 {
+                err_kind = 2;
+                err_ln = st_step.ck_ln;
+              } else {
+                ck_kind[sp] = st_step.push_ck;
+                ck_op1[sp] = st_step.ck_op1;
+                ck_op2[sp] = st_step.ck_op2;
+                ck_minp[sp] = st_step.ck_minp;
+                ck_n0[sp] = st_step.ck_n0;
+                ck_n1[sp] = st_step.ck_n1;
+                ck_n2[sp] = st_step.ck_n2;
+                ck_s0[sp] = st_step.ck_s0;
+                ck_s1[sp] = st_step.ck_s1;
+                ck_ln[sp] = st_step.ck_ln;
+                sp = sp + 1;
+                pos = st_step.next_pos;
+                cur_min_prec = st_step.next_minp;
+                mode = st_step.next_mode;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if err_kind > 0 or not done or root_out >= used {
+    let e_out: ShParseErr = if err_kind == 1 {
+      syntax_err(err_ln, err_cl)
+    } else {
+      ast_full(err_ln)
+    };
+    return err(e_out);
+  }
+  ok({used: used, root_blk: root_out, tags: tags, ops: ops, tys: tys, lines: lines, nums: nums, syms: syms, tsyms: tsyms, lefts: lefts, rights: rights, extras: extras})
+}

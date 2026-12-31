@@ -134,15 +134,16 @@ class Image:
 class Arena:
     def __init__(self, image):
         self.types = image.library.types
+        self.fuel_limit = max(50_000_000, getattr(image, "max_items", 4096) * 8000)
         self.store = wasmtime.Store(image.engine)
-        self.store.set_fuel(50_000_000)
+        self.store.set_fuel(self.fuel_limit)
         self.exports = wasmtime.Instance(self.store, image.module, []).exports(self.store)
         self.memory = self.exports["memory"]
         self.length = 0
         self.lengths = {}
 
     def reset(self):
-        self.store.set_fuel(50_000_000)
+        self.store.set_fuel(self.fuel_limit)
         self.exports["reset_arena"](self.store)
         self.length = 0
         self.lengths = {}

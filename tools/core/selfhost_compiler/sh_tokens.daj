@@ -1,0 +1,475 @@
+# Self-hosted DAJ compiler Module 1: 128 KB packed-byte lexer & multi-module `use` linker (`sh_tokens.daj`).
+# Uses explicit Structure-of-Arrays (`TokStream`) so all 4+ compiler modules compile themselves with zero macros.
+type SrcBuf = {used: u32, data: [393216]u8} valid used <= 393216
+type TokStream = {used: u32, kinds: [81920]u8, kws: [81920]u8, lines: [81920]u32, cols: [81920]u32, starts: [81920]u32, tlens: [81920]u32, syms: [81920]u64, nums: [81920]u64} valid used <= 81920
+type ModIndex = {mod_count: u32, mod_syms: [12]u64, mod_starts: [12]u32, mod_stops: [12]u32} valid mod_count <= 12
+type ShLexErr = bad_char(line: u32, col: u32) | unclosed_string(line: u32, col: u32) | num_overflow(line: u32, col: u32) | token_limit(line: u32) | missing_module(line: u32) valid true
+@shared
+@guaranteed
+fn sh_char_class(ch: u8) -> r: u8
+  post r <= 4
+  post ch == 97 => r == 1
+  post ch == 40 => r == 0
+{
+  if 97 <= ch <= 122 { return 1; }
+  if 65 <= ch <= 90 { return 2; }
+  if 48 <= ch <= 57 { return 3; }
+  if ch == 95 { return 4; }
+  0
+}
+@guaranteed
+fn sh_hash_slice(src: SrcBuf, start: u32, stop: u32) -> r: u64
+  pre start <= stop and stop <= src.used
+  post r < 4294967291
+{
+  let mut idx: u32 = start;
+  let mut h: u64 = 2166136261;
+  while idx < stop
+    inv start <= idx and idx <= stop
+    inv h < 4294967291
+    measure stop - idx
+  {
+    h = (h * 257 + u64(src.data[idx]) + 1) % 4294967291;
+    idx = idx + 1;
+  }
+  h
+}
+@guaranteed
+fn sh_classify_word(src: SrcBuf, start: u32, stop: u32, is_ann: bool) -> r: u8
+  pre start < stop and stop <= src.used
+  post r <= 39
+{
+  let n: u32 = stop - start;
+  let b0: u8 = src.data[start];
+  if is_ann {
+    if n == 4 {
+      if b0 == 104 and src.data[start + 1] == 111 and src.data[start + 2] == 115 and src.data[start + 3] == 116 {
+        return 2;
+      }
+      return 0;
+    }
+    if n == 5 {
+      if b0 == 116 and src.data[start + 1] == 105 and src.data[start + 2] == 101 and src.data[start + 3] == 114 and src.data[start + 4] == 49 {
+        return 6;
+      }
+      return 0;
+    }
+    if n == 6 {
+      if b0 == 115 and src.data[start + 1] == 104 and src.data[start + 2] == 97 and src.data[start + 3] == 114 and src.data[start + 4] == 101 and src.data[start + 5] == 100 {
+        return 1;
+      }
+      if b0 == 100 and src.data[start + 1] == 101 and src.data[start + 2] == 118 and src.data[start + 3] == 105 and src.data[start + 4] == 99 and src.data[start + 5] == 101 {
+        return 3;
+      }
+      if b0 == 110 and src.data[start + 1] == 111 and src.data[start + 2] == 116 and src.data[start + 3] == 114 and src.data[start + 4] == 97 and src.data[start + 5] == 112 {
+        return 5;
+      }
+      if b0 == 97 and src.data[start + 1] == 116 and src.data[start + 2] == 111 and src.data[start + 3] == 109 and src.data[start + 4] == 105 and src.data[start + 5] == 99 {
+        return 7;
+      }
+      if b0 == 100 and src.data[start + 1] == 101 and src.data[start + 2] == 114 and src.data[start + 3] == 105 and src.data[start + 4] == 118 and src.data[start + 5] == 101 {
+        return 9;
+      }
+      return 0;
+    }
+    if n == 10 {
+      if b0 == 103 and src.data[start + 1] == 117 and src.data[start + 2] == 97 and src.data[start + 3] == 114 and src.data[start + 4] == 97 and src.data[start + 5] == 110 and src.data[start + 6] == 116 and src.data[start + 7] == 101 and src.data[start + 8] == 101 and src.data[start + 9] == 100 {
+        return 4;
+      }
+      if b0 == 105 and src.data[start + 1] == 100 and src.data[start + 2] == 101 and src.data[start + 3] == 109 and src.data[start + 4] == 112 and src.data[start + 5] == 111 and src.data[start + 6] == 116 and src.data[start + 7] == 101 and src.data[start + 8] == 110 and src.data[start + 9] == 116 {
+        return 8;
+      }
+      return 0;
+    }
+    return 0;
+  }
+  if n == 2 {
+    let b1: u8 = src.data[start + 1];
+    if b0 == 102 and b1 == 110 { return 1; }
+    if b0 == 105 and b1 == 102 { return 12; }
+    if b0 == 111 and b1 == 107 { return 22; }
+    if b0 == 111 and b1 == 114 { return 25; }
+    if b0 == 105 and b1 == 115 { return 29; }
+    if b0 == 117 and b1 == 56 { return 31; }
+    return 0;
+  }
+  if n == 3 {
+    let b1: u8 = src.data[start + 1];
+    let b2: u8 = src.data[start + 2];
+    if b0 == 99 and b1 == 97 and b2 == 112 { return 4; }
+    if b0 == 117 and b1 == 115 and b2 == 101 { return 7; }
+    if b0 == 108 and b1 == 101 and b2 == 116 { return 10; }
+    if b0 == 109 and b1 == 117 and b2 == 116 { return 11; }
+    if b0 == 105 and b1 == 110 and b2 == 118 { return 15; }
+    if b0 == 112 and b1 == 114 and b2 == 101 { return 18; }
+    if b0 == 116 and b1 == 114 and b2 == 121 { return 21; }
+    if b0 == 101 and b1 == 114 and b2 == 114 { return 23; }
+    if b0 == 97 and b1 == 110 and b2 == 100 { return 24; }
+    if b0 == 110 and b1 == 111 and b2 == 116 { return 26; }
+    if b0 == 117 and b1 == 51 and b2 == 50 { return 32; }
+    if b0 == 105 and b1 == 51 and b2 == 50 { return 33; }
+    if b0 == 117 and b1 == 54 and b2 == 52 { return 34; }
+    if b0 == 111 and b1 == 108 and b2 == 100 { return 36; }
+    return 0;
+  }
+  if n == 4 {
+    let b1: u8 = src.data[start + 1];
+    let b2: u8 = src.data[start + 2];
+    let b3: u8 = src.data[start + 3];
+    if b0 == 116 and b1 == 121 and b2 == 112 and b3 == 101 { return 3; }
+    if b0 == 101 and b1 == 108 and b2 == 115 and b3 == 101 { return 13; }
+    if b0 == 112 and b1 == 111 and b2 == 115 and b3 == 116 { return 19; }
+    if b0 == 116 and b1 == 114 and b2 == 117 and b3 == 101 { return 27; }
+    if b0 == 114 and b1 == 101 and b2 == 97 and b3 == 100 { return 30; }
+    if b0 == 98 and b1 == 111 and b2 == 111 and b3 == 108 { return 35; }
+    if b0 == 119 and b1 == 105 and b2 == 116 and b3 == 104 { return 38; }
+    return 0;
+  }
+  if n == 5 {
+    let b1: u8 = src.data[start + 1];
+    let b2: u8 = src.data[start + 2];
+    let b3: u8 = src.data[start + 3];
+    let b4: u8 = src.data[start + 4];
+    if b0 == 103 and b1 == 114 and b2 == 97 and b3 == 110 and b4 == 116 { return 6; }
+    if b0 == 118 and b1 == 97 and b2 == 108 and b3 == 105 and b4 == 100 { return 8; }
+    if b0 == 109 and b1 == 111 and b2 == 100 and b3 == 101 and b4 == 108 { return 9; }
+    if b0 == 119 and b1 == 104 and b2 == 105 and b3 == 108 and b4 == 101 { return 14; }
+    if b0 == 102 and b1 == 97 and b2 == 108 and b3 == 115 and b4 == 101 { return 28; }
+    if b0 == 122 and b1 == 101 and b2 == 114 and b3 == 111 and b4 == 115 { return 39; }
+    return 0;
+  }
+  if n == 6 {
+    let b1: u8 = src.data[start + 1];
+    let b2: u8 = src.data[start + 2];
+    let b3: u8 = src.data[start + 3];
+    let b4: u8 = src.data[start + 4];
+    let b5: u8 = src.data[start + 5];
+    if b0 == 107 and b1 == 101 and b2 == 114 and b3 == 110 and b4 == 101 and b5 == 108 {
+      return 2;
+    }
+    if b0 == 98 and b1 == 117 and b2 == 110 and b3 == 100 and b4 == 108 and b5 == 101 {
+      return 5;
+    }
+    if b0 == 114 and b1 == 101 and b2 == 116 and b3 == 117 and b4 == 114 and b5 == 110 {
+      return 20;
+    }
+    if b0 == 97 and b1 == 115 and b2 == 115 and b3 == 101 and b4 == 114 and b5 == 116 {
+      return 37;
+    }
+    return 0;
+  }
+  if n == 7 {
+    if b0 == 109 and src.data[start + 1] == 101 and src.data[start + 2] == 97 and src.data[start + 3] == 115 and src.data[start + 4] == 117 and src.data[start + 5] == 114 and src.data[start + 6] == 101 {
+      return 16;
+    }
+    if b0 == 99 and src.data[start + 1] == 104 and src.data[start + 2] == 97 and src.data[start + 3] == 110 and src.data[start + 4] == 103 and src.data[start + 5] == 101 and src.data[start + 6] == 115 {
+      return 17;
+    }
+    return 0;
+  }
+  0
+}
+@shared
+@guaranteed
+fn sh_single_punct(ch: u8) -> r: u8
+  post r <= 40
+  post ch == 40 => r == 10
+  post ch == 97 => r == 0
+{
+  if ch == 40 { return 10; }
+  if ch == 41 { return 11; }
+  if ch == 123 { return 12; }
+  if ch == 125 { return 13; }
+  if ch == 91 { return 14; }
+  if ch == 93 { return 15; }
+  if ch == 44 { return 16; }
+  if ch == 58 { return 17; }
+  if ch == 59 { return 18; }
+  if ch == 46 { return 19; }
+  if ch == 38 { return 20; }
+  if ch == 33 { return 21; }
+  if ch == 63 { return 22; }
+  if ch == 61 { return 23; }
+  if ch == 43 { return 24; }
+  if ch == 45 { return 25; }
+  if ch == 42 { return 26; }
+  if ch == 47 { return 27; }
+  if ch == 37 { return 28; }
+  if ch == 60 { return 29; }
+  if ch == 62 { return 30; }
+  if ch == 124 { return 39; }
+  if ch == 92 { return 40; }
+  0
+}
+@shared
+@guaranteed
+fn sh_two_punct(c0: u8, c1: u8) -> r: u8
+  post r == 0 or 31 <= r <= 38
+{
+  if c0 == 45 and c1 == 62 { return 31; }
+  if c0 == 61 and c1 == 62 { return 32; }
+  if c0 == 61 and c1 == 61 { return 33; }
+  if c0 == 33 and c1 == 61 { return 34; }
+  if c0 == 60 and c1 == 61 { return 35; }
+  if c0 == 62 and c1 == 61 { return 36; }
+  if c0 == 46 and c1 == 46 { return 37; }
+  if c0 == 58 and c1 == 58 { return 38; }
+  0
+}
+fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
+  post r is ok(ts) => ts.used <= 81920
+{
+  let mut kinds: [81920]u8 = zeros(81920);
+  let mut kws: [81920]u8 = zeros(81920);
+  let mut lines: [81920]u32 = zeros(81920);
+  let mut cols: [81920]u32 = zeros(81920);
+  let mut starts: [81920]u32 = zeros(81920);
+  let mut tlens: [81920]u32 = zeros(81920);
+  let mut syms: [81920]u64 = zeros(81920);
+  let mut nums: [81920]u64 = zeros(81920);
+  let mut count: u32 = 0;
+  let mut pos: u32 = 0;
+  let mut line: u32 = 1;
+  let mut col: u32 = 1;
+  while pos < src.used
+    inv pos <= src.used
+    inv count <= 81920
+    inv line <= 393217 and col <= 393217
+    measure src.used - pos
+  {
+    let ch: u8 = src.data[pos];
+    if ch == 32 or ch == 9 or ch == 13 {
+      pos = pos + 1;
+      if col <= 393216 { col = col + 1; }
+    } else {
+      if ch == 10 {
+        pos = pos + 1;
+        if line <= 393216 { line = line + 1; }
+        col = 1;
+      } else {
+        if ch == 35 {
+          let c_next: u32 = pos + 1;
+          pos = c_next;
+          while pos < src.used and src.data[pos] != 10
+            inv c_next <= pos and pos <= src.used
+            measure src.used - pos
+          {
+            pos = pos + 1;
+          }
+        } else {
+          if count >= 81920 { return err(token_limit(line)); }
+          let t_start: u32 = pos;
+          let t_line: u32 = line;
+          let t_col: u32 = col;
+          let ccls: u8 = sh_char_class(ch);
+          if ccls == 1 {
+            let mut end_p: u32 = pos + 1;
+            while end_p < src.used and (97 <= src.data[end_p] <= 122 or 65 <= src.data[end_p] <= 90 or 48 <= src.data[end_p] <= 57 or src.data[end_p] == 95)
+              inv pos < end_p and end_p <= src.used
+              measure src.used - end_p
+            {
+              end_p = end_p + 1;
+            }
+            let kw_id: u8 = sh_classify_word(src, t_start, end_p, false);
+            let h: u64 = sh_hash_slice(src, t_start, end_p);
+            let t_len: u32 = end_p - t_start;
+            let k_out: u8 = if kw_id > 0 { 3 } else { 1 };
+            kinds[count] = k_out;
+            kws[count] = kw_id;
+            lines[count] = t_line;
+            cols[count] = t_col;
+            starts[count] = t_start;
+            tlens[count] = t_len;
+            syms[count] = h;
+            nums[count] = 0;
+            count = count + 1;
+            pos = end_p;
+            if col + t_len <= 393217 { col = col + t_len; }
+          } else {
+            if ccls == 2 {
+              let mut end_p: u32 = pos + 1;
+              while end_p < src.used and (97 <= src.data[end_p] <= 122 or 65 <= src.data[end_p] <= 90 or 48 <= src.data[end_p] <= 57 or src.data[end_p] == 95)
+                inv pos < end_p and end_p <= src.used
+                measure src.used - end_p
+              {
+                end_p = end_p + 1;
+              }
+              let h: u64 = sh_hash_slice(src, t_start, end_p);
+              let t_len: u32 = end_p - t_start;
+              kinds[count] = 2;
+              kws[count] = 0;
+              lines[count] = t_line;
+              cols[count] = t_col;
+              starts[count] = t_start;
+              tlens[count] = t_len;
+              syms[count] = h;
+              nums[count] = 0;
+              count = count + 1;
+              pos = end_p;
+              if col + t_len <= 393217 { col = col + t_len; }
+            } else {
+              if ccls == 3 and 48 <= ch <= 57 {
+                let mut end_p: u32 = pos + 1;
+                let mut val64: u64 = u64(ch - 48);
+                while end_p < src.used and 48 <= src.data[end_p] <= 57
+                  inv pos < end_p and end_p <= src.used
+                  inv val64 <= 9223372036854775807
+                  measure src.used - end_p
+                {
+                  let d: u64 = u64(src.data[end_p] - 48);
+                  if val64 > 922337203685477580 or val64 == 922337203685477580 and d > 7 {
+                    return err(num_overflow(t_line, t_col));
+                  }
+                  val64 = val64 * 10 + d;
+                  end_p = end_p + 1;
+                }
+                let t_len: u32 = end_p - t_start;
+                kinds[count] = 4;
+                kws[count] = 0;
+                lines[count] = t_line;
+                cols[count] = t_col;
+                starts[count] = t_start;
+                tlens[count] = t_len;
+                syms[count] = 0;
+                nums[count] = val64;
+                count = count + 1;
+                pos = end_p;
+                if col + t_len <= 393217 { col = col + t_len; }
+              } else {
+                if ch == 34 {
+                  let mut end_p: u32 = pos + 1;
+                  while end_p < src.used and src.data[end_p] != 34 and src.data[end_p] != 10 and src.data[end_p] != 13
+                    inv pos < end_p and end_p <= src.used
+                    measure src.used - end_p
+                  {
+                    end_p = end_p + 1;
+                  }
+                  if end_p >= src.used or src.data[end_p] != 34 {
+                    return err(unclosed_string(t_line, t_col));
+                  }
+                  let after_q: u32 = end_p + 1;
+                  let t_len: u32 = after_q - t_start;
+                  let h: u64 = sh_hash_slice(src, t_start, after_q);
+                  kinds[count] = 5;
+                  kws[count] = 0;
+                  lines[count] = t_line;
+                  cols[count] = t_col;
+                  starts[count] = t_start;
+                  tlens[count] = t_len;
+                  syms[count] = h;
+                  nums[count] = 0;
+                  count = count + 1;
+                  pos = after_q;
+                  if col + t_len <= 393217 { col = col + t_len; }
+                } else {
+                  if ch == 64 {
+                    if pos + 1 >= src.used or sh_char_class(src.data[pos + 1]) != 1 {
+                      return err(bad_char(t_line, t_col));
+                    }
+                    let name_start: u32 = pos + 1;
+                    let mut end_p: u32 = pos + 2;
+                    while end_p < src.used and (97 <= src.data[end_p] <= 122 or 65 <= src.data[end_p] <= 90 or 48 <= src.data[end_p] <= 57 or src.data[end_p] == 95)
+                      inv name_start < end_p and end_p <= src.used
+                      measure src.used - end_p
+                    {
+                      end_p = end_p + 1;
+                    }
+                    let ann_id: u8 = sh_classify_word(src, name_start, end_p, true);
+                    if ann_id == 0 { return err(bad_char(t_line, t_col)); }
+                    let t_len: u32 = end_p - t_start;
+                    let h: u64 = sh_hash_slice(src, t_start, end_p);
+                    kinds[count] = 6;
+                    kws[count] = ann_id;
+                    lines[count] = t_line;
+                    cols[count] = t_col;
+                    starts[count] = t_start;
+                    tlens[count] = t_len;
+                    syms[count] = h;
+                    nums[count] = 0;
+                    count = count + 1;
+                    pos = end_p;
+                    if col + t_len <= 393217 { col = col + t_len; }
+                  } else {
+                    let two_k: u8 = if pos + 1 < src.used {
+                      sh_two_punct(ch, src.data[pos + 1])
+                    } else {
+                      0
+                    };
+                    if two_k > 0 {
+                      kinds[count] = two_k;
+                      kws[count] = 0;
+                      lines[count] = t_line;
+                      cols[count] = t_col;
+                      starts[count] = t_start;
+                      tlens[count] = 2;
+                      syms[count] = 0;
+                      nums[count] = 0;
+                      count = count + 1;
+                      pos = pos + 2;
+                      if col + 2 <= 393217 { col = col + 2; }
+                    } else {
+                      let one_k: u8 = sh_single_punct(ch);
+                      if one_k == 0 { return err(bad_char(t_line, t_col)); }
+                      kinds[count] = one_k;
+                      kws[count] = 0;
+                      lines[count] = t_line;
+                      cols[count] = t_col;
+                      starts[count] = t_start;
+                      tlens[count] = 1;
+                      syms[count] = 0;
+                      nums[count] = 0;
+                      count = count + 1;
+                      pos = pos + 1;
+                      if col + 1 <= 393217 { col = col + 1; }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  ok({used: count, kinds: kinds, kws: kws, lines: lines, cols: cols, starts: starts, tlens: tlens, syms: syms, nums: nums})
+}
+fn verify_use_dag(src: SrcBuf, toks: TokStream, midx: ModIndex) -> r: u32 ! ShLexErr
+  post r is ok(cnt) => cnt <= toks.used
+{
+  let mut use_cnt: u32 = 0;
+  let mut i: u32 = 0;
+  while i < toks.used
+    inv i <= toks.used and use_cnt <= i
+    measure toks.used - i
+  {
+    if toks.kinds[i] == 3 and toks.kws[i] == 7 and i + 1 < toks.used and toks.kinds[i + 1] == 1 {
+      let target_sym: u64 = toks.syms[i + 1];
+      let tok_byte: u32 = toks.starts[i];
+      if tok_byte > src.used { return err(missing_module(toks.lines[i])); }
+      let mut cur_mod: u32 = 0;
+      let mut m_i: u32 = 0;
+      while m_i < midx.mod_count
+        inv m_i <= midx.mod_count and cur_mod <= midx.mod_count
+        measure midx.mod_count - m_i
+      {
+        if midx.mod_starts[m_i] <= tok_byte and tok_byte < midx.mod_stops[m_i] {
+          cur_mod = m_i;
+        }
+        m_i = m_i + 1;
+      }
+      let mut found_dep: bool = false;
+      let mut d_i: u32 = 0;
+      while d_i < cur_mod
+        inv d_i <= cur_mod
+        measure cur_mod - d_i
+      {
+        if midx.mod_syms[d_i] == target_sym { found_dep = true; }
+        d_i = d_i + 1;
+      }
+      if not found_dep { return err(missing_module(toks.lines[i])); }
+      use_cnt = use_cnt + 1;
+    }
+    i = i + 1;
+  }
+  ok(use_cnt)
+}

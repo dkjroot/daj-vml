@@ -208,6 +208,7 @@ class _VirLowerer:
                 val_ssa = self.lower_expr(init_e, scope)
                 fresh_array = init_e.op in {"gen", "zeros"}
                 if op == "mut" and step.value in self.boxed_muts:
+                    scope.pop(step.value, None)
                     self.slot_kinds[step.value] = step.kind
                     facts = {"fresh_array"} if fresh_array else set()
                     self.emit("slot_init", step.kind, (val_ssa,), imm=step.value, facts=facts, void=True, at=step.at)
@@ -285,6 +286,8 @@ class _VirLowerer:
     def lower_expr(self, e: Expr, env: dict[str, str], *, in_tail: bool = False) -> str:
         op, k, v, args = e.op, e.kind, e.value, e.args
         if op == "var":
+            if v in env:
+                return env[v]
             if v in self.boxed_muts:
                 return self.emit("slot_load", k, imm=v, at=e.at)
             return env[v]

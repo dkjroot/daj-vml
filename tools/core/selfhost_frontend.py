@@ -625,6 +625,9 @@ def benchmark_selfhost_vs_python(*, trials: int = 25, cache_dir: Path | None = N
 
 def command(args) -> int:
     mode = args.mode
+    if mode in {"bootstrap", "compile"}:
+        from selfhost_bootstrap import command as bootstrap_command
+        return bootstrap_command(args)
     if mode == "bench":
         if getattr(args, "out", None) is not None and args.out.exists():
             raise FileExistsError(str(args.out))

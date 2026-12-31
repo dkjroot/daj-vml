@@ -1058,6 +1058,61 @@ Three of Blood's ideas aren't being adopted:
    and canonical formatting p50 `0.39 ms` / p95 `0.66 ms` (`9.81x` faster
    than Python's `3.83 ms`, using `49.6 KB` of Wasm arena).*
 
+### Milestone 71: Multi-module DAJ-builds-DAJ 3-stage WebAssembly bootstrap and Python binary parity
+
+1. **Nine-module Z3-verified `.daj` WebAssembly compiler.**
+   [selfhost_compiler/](../tools/core/selfhost_compiler/) links 67
+   Z3-verified DAJ functions (`279,354 B` of canonically formatted `.daj`
+   source across nine modules over packed `SrcBuf[393216]`,
+   `TokStream[81920]`, `ModTable[256]`, `FnAst[12288]` and `WasmBin[262144]`)
+   into a standalone, import-free `.wasm` compiler
+   ([canonical_wasm.py](../tools/core/canonical_wasm.py),
+   [selfhost_bootstrap.py](../tools/core/selfhost_bootstrap.py)):
+   - [sh_tokens.daj](../tools/core/selfhost_compiler/sh_tokens.daj) and
+     [sh_fmt.daj](../tools/core/selfhost_compiler/sh_fmt.daj): packed-byte
+     lexer, 64-bit literal scanner, multi-module `use` DAG verifier, and
+     comment-preserving canonical 2-space LF formatter (`format_source_128k`)
+     with re-lex token-preservation checks.
+   - [sh_modtable.daj](../tools/core/selfhost_compiler/sh_modtable.daj) and
+     [sh_parser.daj](../tools/core/selfhost_compiler/sh_parser.daj): Pass-1
+     nominal record/refinement/sum-type and function-signature table plus
+     Pass-2 iterative Structure-of-Arrays block and expression parser.
+   - [sh_check.daj](../tools/core/selfhost_compiler/sh_check.daj) and
+     [sh_verify.daj](../tools/core/selfhost_compiler/sh_verify.daj): strict
+     no-coercion type checker, `@shared`/`@host`/`@device` plane checker,
+     `&mut Cap` / `&read Cap` loan rules, recursion `measure` enforcement,
+     contract presence checks and verification-condition counting.
+   - [sh_wasm_prep.daj](../tools/core/selfhost_compiler/sh_wasm_prep.daj),
+     [sh_wasm_fn.daj](../tools/core/selfhost_compiler/sh_wasm_fn.daj) and
+     [sh_wasm.daj](../tools/core/selfhost_compiler/sh_wasm.daj): unsigned
+     and signed LEB128 encoders, pre-order DFS call-graph linker, AST type
+     annotator, 17-function runtime safety prelude (`$alloc`, `$alloc_bytes`,
+     `$copy_words`, `$copy_bytes`, bounds/zero/overflow checks and fuel
+     charging) and deterministic binary `.wasm` module assembler
+     (`compile_daj_to_canonical_wasm`).
+2. **4-way diamond, 3-stage fixed point, separate build paths and explicit trust boundary.**
+   `daj selfhost bootstrap` builds all nine `.daj` compiler modules along two
+   separate Stage-1 Python paths—Path A via the VIR/WAT/`wat2wasm` backend
+   ([one_emit.py](../tools/core/one_emit.py), `477,386 B`) and Path B via
+   `CanonicalWasmCompiler` ([canonical_wasm.py](../tools/core/canonical_wasm.py),
+   `106,766 B`)—runs both Stage-1 binaries in Wasmtime to self-compile
+   Stage 2 (`144.7 ms` from WAT, `147.7 ms` from Canonical), and runs the
+   100%-DAJ-emitted Stage-2 binary in Wasmtime to self-compile Stage 3
+   (`145.7 ms`, `5.6x` faster than Python's `817.0 ms`). All four emitted
+   canonical `.wasm` binaries (`stage1_canon`, `stage2_from_wat`,
+   `stage2_from_canon` and `stage3`) match bit-for-bit (`106,766 B`, zero
+   imports, `sha256: a84968aa194b310f198525e4f2bcff64953baa681f9d5719d48a5981f12ed54b`),
+   and `sh_fmt.daj` compiled by Stage 2 formats all nine compiler modules
+   idempotently while preserving their syntax trees. Multi-module programs
+   compiled by Stage 2 (`daj selfhost compile`) match `CanonicalWasmCompiler`
+   byte-for-byte, agree at runtime with `Catalogue.run`, `one_wasm.Image`,
+   Node V8 and the experimental ISO C99 emitter ([c_emit.py](../tools/core/c_emit.py)),
+   and reject 12 classes of invalid or corrupted `.daj` inputs with typed
+   `ShCompileErr` variants. External trust at the fixed point rests explicitly
+   on Z3 (for offline Tier-2 SMT proofs) and Wasmtime / host runtime (for
+   sandboxed Wasm execution), eliminating the Stage-0 Python emitter once
+   Stage 2 reaches Stage 3.
+
 ### Long-term goal: DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

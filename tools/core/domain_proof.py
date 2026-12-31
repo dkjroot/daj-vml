@@ -105,6 +105,8 @@ class Proof:
         self._skip_eval_checks = False
         self._eval_call_facts = None
         self._assuming_callee_post = False
+        self._prim_dom_ids = {}
+        self._uf_cache = {}
 
     def _dim_z3(self, dim_name=""):
         if dim_name and dim_name.isdigit():
@@ -189,10 +191,106 @@ class Proof:
             return {"ok": self.decode(model, value.payload)}
         return concrete(fixed(model, value))
 
+    @staticmethod
+    def _flatten_ands(e, out):
+        if isinstance(e, bool):
+            if not e:
+                out.append(z3.BoolVal(False))
+            return
+        if z3.is_and(e):
+            for ch in e.children():
+                Proof._flatten_ands(ch, out)
+        else:
+            out.append(e)
+
+    def _target_fids(self, expr_ref, target_fids):
+        cid = expr_ref.get_id()
+        cached = self._uf_cache.get(cid)
+        if cached is not None:
+            return cached
+        stack = [(expr_ref, False)]
+        while stack:
+            cur, done = stack.pop()
+            cur_id = cur.get_id()
+            if cur_id in self._uf_cache:
+                continue
+            if not done:
+                if z3.is_var(cur):
+                    self._uf_cache[cur_id] = frozenset()
+                    continue
+                if z3.is_quantifier(cur):
+                    body = cur.body()
+                    b_cached = self._uf_cache.get(body.get_id())
+                    if b_cached is not None:
+                        self._uf_cache[cur_id] = b_cached
+                    else:
+                        stack.append((cur, True))
+                        stack.append((body, False))
+                    continue
+                if z3.is_app(cur):
+                    children = cur.children()
+                    missing = [ch for ch in children if ch.get_id() not in self._uf_cache]
+                    if missing:
+                        stack.append((cur, True))
+                        for ch in missing:
+                            stack.append((ch, False))
+                        continue
+                    acc = set()
+                    if cur.decl().kind() == z3.Z3_OP_UNINTERPRETED and cur.num_args() > 0:
+                        did = cur.decl().get_id()
+                        if did in target_fids:
+                            acc.add(did)
+                    for ch in children:
+                        acc.update(self._uf_cache[ch.get_id()])
+                    self._uf_cache[cur_id] = frozenset(acc)
+                    continue
+                self._uf_cache[cur_id] = frozenset()
+            else:
+                if z3.is_quantifier(cur):
+                    self._uf_cache[cur_id] = self._uf_cache[cur.body().get_id()]
+                else:
+                    acc = set()
+                    if cur.decl().kind() == z3.Z3_OP_UNINTERPRETED and cur.num_args() > 0:
+                        did = cur.decl().get_id()
+                        if did in target_fids:
+                            acc.add(did)
+                    for ch in cur.children():
+                        acc.update(self._uf_cache[ch.get_id()])
+                    self._uf_cache[cur_id] = frozenset(acc)
+        return self._uf_cache[cid]
+
     def prove(self, node, guard, claim, code, message):
         if self._skip_eval_checks:
             return
         self.checks += 1
+        if len(self._prim_dom_ids) >= 8:
+            raw_parts = []
+            self._flatten_ands(self.path, raw_parts)
+            self._flatten_ands(guard, raw_parts)
+            raw_parts.append(z3.Not(claim))
+            if len(raw_parts) > 8:
+                target_fids = set(self._prim_dom_ids.values())
+                fid_counts = {}
+                cand = []
+                for idx, p in enumerate(raw_parts):
+                    pid = p.get_id()
+                    fid = self._prim_dom_ids.get(pid)
+                    if fid is not None:
+                        cand.append((idx, fid))
+                        fid_counts[fid] = fid_counts.get(fid, 0) + 1
+                    else:
+                        for ufid in self._target_fids(p, target_fids):
+                            fid_counts[ufid] = fid_counts.get(ufid, 0) + 2
+                drop = {idx for idx, fid in cand if fid_counts.get(fid) == 1}
+                if drop:
+                    pruned = z3.simplify(z3.And(*(p for idx, p in enumerate(raw_parts) if idx not in drop)))
+                    if z3.is_false(pruned):
+                        return
+                    try:
+                        if self.budget.query(pruned) is None:
+                            return
+                    except Inconclusive:
+                        pass
         bad = z3.simplify(z3.And(self.path, guard, z3.Not(claim)))
         if z3.is_false(bad):
             return
@@ -262,8 +360,10 @@ class Proof:
             self.lanes += (i,)
             value, domain = self.fresh(element(kind))
             self.lanes = self.lanes[:-1]
-            return (Vector(leaves(value, lambda x: z3.Lambda(i, x)), vec_tag),
-                    z3.ForAll(i, z3.Implies(z3.And(i >= 0, i < bound_z3), domain)))
+            dom_q = z3.ForAll(i, z3.Implies(z3.And(i >= 0, i < bound_z3), domain))
+            if not self.lanes and element(kind) in RANGES and z3.is_app(value) and value.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                self._prim_dom_ids[dom_q.get_id()] = value.decl().get_id()
+            return (Vector(leaves(value, lambda x: z3.Lambda(i, x)), vec_tag), dom_q)
         if kind.startswith("?"):
             value, domain = self.fresh(kind[1:])
             return Option(self.symbol(z3.BoolSort()), value), domain
@@ -778,7 +878,8 @@ class Proof:
             self.lanes = self.lanes[:-1]
             # All continuing lanes satisfy their call assumptions. A try
             # already proved the caller's error contract before assuming ok.
-            self.path = z3.And(before, z3.ForAll(i, z3.Implies(active, self.path)))
+            if self.path is not before:
+                self.path = z3.And(before, z3.ForAll(i, z3.Implies(active, self.path)))
             return Vector(leaves(item, lambda x: z3.Lambda(i, x)), d_name)
         if op == "sum":
             return self.summation(e, env, guard, logic)

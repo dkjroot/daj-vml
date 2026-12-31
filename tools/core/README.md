@@ -2404,3 +2404,56 @@ Linux
 .venv/bin/python tools/core/daj.py selfhost check tools/core/selfhost_frontend/tokens.daj
 .venv/bin/python tools/core/daj.py selfhost bench --trials 25
 ~~~
+
+## Multi-module DAJ-builds-DAJ 3-stage Wasm bootstrap
+
+Milestone 71 extends the self-hosted front-end into a nine-module verified
+`.daj` WebAssembly compiler ([selfhost_compiler/](selfhost_compiler/)) that
+compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
+matching the Python canonical Wasm emitter:
+
+- **Nine Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 67 verified functions):**
+  [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (384 KB packed-byte lexer,
+  64-bit literals and `use` DAG check),
+  [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
+  formatter with re-lex token-preservation check),
+  [sh_modtable.daj](selfhost_compiler/sh_modtable.daj) (Pass-1 declaration and
+  nominal type table),
+  [sh_parser.daj](selfhost_compiler/sh_parser.daj) (Pass-2 iterative SoA block
+  and expression parser),
+  [sh_check.daj](selfhost_compiler/sh_check.daj) and
+  [sh_verify.daj](selfhost_compiler/sh_verify.daj) (strict no-coercion type
+  checker, planes, capability loans, recursion `measure` and contract checks),
+  plus [sh_wasm_prep.daj](selfhost_compiler/sh_wasm_prep.daj),
+  [sh_wasm_fn.daj](selfhost_compiler/sh_wasm_fn.daj) and
+  [sh_wasm.daj](selfhost_compiler/sh_wasm.daj) (LEB128 encoders, pre-order DFS
+  call-graph linker, 17-function runtime prelude and standalone binary `.wasm`
+  assembler).
+- **4-way diamond & 3-stage fixed-point verification ([canonical_wasm.py](canonical_wasm.py), [selfhost_bootstrap.py](selfhost_bootstrap.py)):**
+  `daj selfhost bootstrap` compiles all nine `.daj` compiler modules via both
+  Python Stage-1 emitters (`one_emit.py` VIR/WAT/`wat2wasm` and
+  `CanonicalWasmCompiler`), runs both in Wasmtime to produce Stage 2, runs
+  the 100%-DAJ-emitted Stage-2 `.wasm` in Wasmtime to produce Stage 3, and
+  checks that `stage1_canon`, `stage2_from_wat`, `stage2_from_canon` and
+  `stage3` are byte-for-byte identical (`106,766` bytes, zero Wasm imports)
+  while Stage-2-compiled `sh_fmt.daj` formats all nine compiler modules
+  idempotently. External trust rests explicitly on Z3 (offline proof checks)
+  and Wasmtime (sandboxed Wasm execution).
+- **Compiling `.daj` projects with Stage 2 (`daj selfhost compile`):**
+  Links single- or multi-module `.daj` files with `stage2.wasm` in Wasmtime,
+  validates the emitted `.wasm` binary, and checks byte-for-byte parity
+  against `CanonicalWasmCompiler`.
+
+Windows (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\daj.py selfhost bootstrap
+.venv\Scripts\python.exe tools\core\daj.py selfhost compile tools\core\selfhost_compiler\sh_fmt.daj --entry format_source_128k --wasm-out sh_fmt.wasm
+~~~
+
+Linux
+
+~~~bash
+.venv/bin/python tools/core/daj.py selfhost bootstrap
+.venv/bin/python tools/core/daj.py selfhost compile tools/core/selfhost_compiler/sh_fmt.daj --entry format_source_128k --wasm-out sh_fmt.wasm
+~~~

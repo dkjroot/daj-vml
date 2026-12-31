@@ -113,13 +113,22 @@ def unsupported(node, detail):
     raise Diagnostic("UNSUPPORTED", node.at, f"One Core Wasm cannot lower {detail}")
 
 
+def _effective_budget(max_items: int) -> int:
+    if max_items <= MAX_ITEMS:
+        return BUDGET
+    return max(BUDGET, max_items * 8000)
+
+
 def _arena_wat(max_items: int) -> str:
     if max_items <= MAX_ITEMS:
         return ARENA
-    max_words = max(131072, max_items * 32)
-    max_pages = max(256, (max_words * 32 + 65535) // 65536)
-    return ARENA.replace("(memory (export \"memory\") 1 64)", f"(memory (export \"memory\") 1 {max_pages})").replace(
-        "(i64.const 131072)", f"(i64.const {max_words})"
+    max_words = max(131072, max_items * 40)
+    max_pages = min(16384, max(256, (max_words * 32 + 65535) // 65536))
+    eff_b = _effective_budget(max_items)
+    return (
+        ARENA.replace('(memory (export "memory") 1 64)', f'(memory (export "memory") 1 {max_pages})')
+        .replace("(i64.const 131072)", f"(i64.const {max_words})")
+        .replace(f"(i64.const {BUDGET})", f"(i64.const {eff_b})")
     )
 
 
@@ -247,8 +256,9 @@ class Emitter:
         root = fn.name == self.name
         prolog = ["i64.const 1 call $charge"]
         if root:
+            eff_b = _effective_budget(self.max_items)
             prolog = ["i32.const 0 global.set $error", "i32.const 0 global.set $trap",
-                      f"i64.const {BUDGET} global.set $fuel", *prolog]
+                      f"i64.const {eff_b} global.set $fuel", *prolog]
             for sz_name in fn.sizes:
                 prolog.append(f"{env[sz_name]} i64.const {self.max_items} i64.gt_u if i32.const 1 call $fail end")
             if fn.pre:

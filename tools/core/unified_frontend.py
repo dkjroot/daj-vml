@@ -147,6 +147,7 @@ class UnifiedContext:
 
 def sample_inhabitant(kind: str, types: dict[str, Domain], *, timeout_ms: int = 5000) -> object:
     """Return a deterministic valid sample value for `kind` (using Z3 if constrained)."""
+    import z3
     from domain_proof import Proof
     if kind == "bool":
         return False
@@ -164,7 +165,18 @@ def sample_inhabitant(kind: str, types: dict[str, Domain], *, timeout_ms: int = 
     raw, domain_c = proof.representation(dom)
     proof.inputs = {"it": raw} if dom.base else raw
     rule_c = proof.valid(dom, raw, domain_c) if dom.rule is not None else domain_c
-    model = proof.budget.query(domain_c, rule_c)
+    zero_pins = []
+    if not dom.base:
+        for f_name, f_kind in dom.fields:
+            if f_kind.startswith("[") and array_dim(f_kind).isdigit() and element(f_kind) in RANGES:
+                el_lo, el_hi = RANGES[element(f_kind)]
+                if el_lo <= 0 <= el_hi:
+                    fv = raw[f_name]
+                    zi = z3.FreshInt()
+                    zero_pins.append(z3.ForAll(zi, fv.columns[zi] == 0))
+    model = proof.budget.query(domain_c, rule_c, *zero_pins) if zero_pins else None
+    if model is None:
+        model = proof.budget.query(domain_c, rule_c)
     if model is None:
         raise Diagnostic("EMPTY", dom.rule.at if dom.rule else At(1, 1), f"{kind} has no valid values")
     decoded = proof.decode(model, proof.inputs)
