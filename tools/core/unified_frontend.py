@@ -895,58 +895,9 @@ def register_arena_node(
     return added_types, added_fns
 
 
-def register_buf_node(
-    node: Node,
-    types: dict[str, Domain],
-    headers: dict[str, Function],
-    functions: dict[str, Function],
-    ctx: UnifiedContext,
-    *,
-    timeout_ms: int = 5000,
-    proof_cache=None,
-) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
-    """Lower `buf BufName[Cap] of ElemType` to a dynamic-length value buffer (`0 <= used <= Cap`) and verified primitives."""
-    from domain_core import Checker, check_kind, require, typed_domain
-    from domain_proof import Proof, verify as verify_domain_fn
-
-    buf_name = node.value
-    cap_node, elem_node = node.children
-    capacity = int(cap_node.value)
-    elem_type = elem_node.value
-
-    require(node, 1 <= capacity <= MAX_CONST_ARRAY_CAP,
-            f"buf capacity must be 1..{MAX_CONST_ARRAY_CAP}", "LIMIT")
-    require(node, buf_name not in types and buf_name not in ctx.bufs,
-            f"duplicate buf type {buf_name}", "NAME")
-    require(elem_node, not elem_type.startswith("[") and "!" not in elem_type,
-            f"buf element type must be a scalar, option, record or sum type, got {elem_type}")
-    check_kind(elem_node, elem_type, types, ctx=ctx)
-
-    added_types: list[tuple[str, Domain, str]] = []
-    if "BufError" not in types:
-        err_src = "type BufError = buf_full"
-        t_err = typed_domain(parse(err_src, fragment="types", domain=True).children[0], types, ctx=ctx)
-        types["BufError"] = t_err
-        ctx.synthesized_entries.add("BufError")
-        added_types.append(("BufError", t_err, err_src))
-
-    buf_src = f"type {buf_name} = {{used: u32, data: [{capacity}]{elem_type}}} valid used <= {capacity}"
-    buf_dom = typed_domain(parse(buf_src, fragment="types", domain=True).children[0], types, ctx=ctx)
-    validate_rule(buf_dom, types)
-    Proof(types, timeout_ms).check_type(buf_dom)
-    types[buf_name] = buf_dom
-    ctx.synthesized_entries.add(buf_name)
-    added_types.append((buf_name, buf_dom, buf_src))
-    ctx.bufs[buf_name] = BufInfo(buf_name, elem_type, capacity)
-
+def buffer_primitives(buf_name: str, capacity: int, elem_type: str, init_arr: str) -> list[tuple[str, str, str]]:
+    """Shared Core definitions for the verifier and the canonical binary emitter."""
     low = buf_name.lower()
-    if elem_type in RANGES:
-        init_arr = f"zeros({capacity})"
-    else:
-        sample_el = sample_inhabitant(elem_type, types, timeout_ms=timeout_ms)
-        def_el_s = _render_default_daj_expr(elem_type, sample_el, types, ctx)
-        init_arr = f"gen[{capacity}](\\i -> {def_el_s})"
-
     is_prim_eq = elem_type in RANGES or elem_type == "bool"
     get_post = "r == b.data[idx]" if is_prim_eq else "true"
     set_val_post = "\n  post r.data[idx] == val" if is_prim_eq else ""
@@ -1011,6 +962,61 @@ def register_buf_node(
             "}\n",
         ))
 
+    return prim_defs
+
+
+def register_buf_node(
+    node: Node,
+    types: dict[str, Domain],
+    headers: dict[str, Function],
+    functions: dict[str, Function],
+    ctx: UnifiedContext,
+    *,
+    timeout_ms: int = 5000,
+    proof_cache=None,
+) -> tuple[list[tuple[str, Domain, str]], list[tuple[str, Function, dict, str, str]]]:
+    """Lower `buf BufName[Cap] of ElemType` to a dynamic-length value buffer (`0 <= used <= Cap`) and verified primitives."""
+    from domain_core import Checker, check_kind, require, typed_domain
+    from domain_proof import Proof, verify as verify_domain_fn
+
+    buf_name = node.value
+    cap_node, elem_node = node.children
+    capacity = int(cap_node.value)
+    elem_type = elem_node.value
+
+    require(node, 1 <= capacity <= MAX_CONST_ARRAY_CAP,
+            f"buf capacity must be 1..{MAX_CONST_ARRAY_CAP}", "LIMIT")
+    require(node, buf_name not in types and buf_name not in ctx.bufs,
+            f"duplicate buf type {buf_name}", "NAME")
+    require(elem_node, not elem_type.startswith("[") and "!" not in elem_type,
+            f"buf element type must be a scalar, option, record or sum type, got {elem_type}")
+    check_kind(elem_node, elem_type, types, ctx=ctx)
+
+    added_types: list[tuple[str, Domain, str]] = []
+    if "BufError" not in types:
+        err_src = "type BufError = buf_full"
+        t_err = typed_domain(parse(err_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+        types["BufError"] = t_err
+        ctx.synthesized_entries.add("BufError")
+        added_types.append(("BufError", t_err, err_src))
+
+    buf_src = f"type {buf_name} = {{used: u32, data: [{capacity}]{elem_type}}} valid used <= {capacity}"
+    buf_dom = typed_domain(parse(buf_src, fragment="types", domain=True).children[0], types, ctx=ctx)
+    validate_rule(buf_dom, types)
+    Proof(types, timeout_ms).check_type(buf_dom)
+    types[buf_name] = buf_dom
+    ctx.synthesized_entries.add(buf_name)
+    added_types.append((buf_name, buf_dom, buf_src))
+    ctx.bufs[buf_name] = BufInfo(buf_name, elem_type, capacity)
+
+    if elem_type in RANGES:
+        init_arr = f"zeros({capacity})"
+    else:
+        sample_el = sample_inhabitant(elem_type, types, timeout_ms=timeout_ms)
+        def_el_s = _render_default_daj_expr(elem_type, sample_el, types, ctx)
+        init_arr = f"gen[{capacity}](\\i -> {def_el_s})"
+
+    prim_defs = buffer_primitives(buf_name, capacity, elem_type, init_arr)
     added_fns: list[tuple[str, Function, dict, str, str]] = []
     for fn_name, spec_src, body_part in prim_defs:
         full_src = spec_src + body_part

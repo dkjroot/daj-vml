@@ -830,7 +830,7 @@ def flatten_refutation_facts(facts: list[tuple]) -> list[tuple]:
     return out
 
 
-def verify_proof_tree(facts: list[tuple], node: dict, *, depth: int = 0) -> int:
+def verify_proof_tree(facts: list[tuple], node: dict, *, depth: int = 0, check_farkas=None) -> int:
     """Verify one refutation proof tree over `facts` without any external solver.
 
     Returns the number of verified proof steps.
@@ -879,6 +879,9 @@ def verify_proof_tree(facts: list[tuple], node: dict, *, depth: int = 0) -> int:
             for vname, coeff in lin.coeffs:
                 coeff_sum[vname] = coeff_sum.get(vname, 0) + weight * coeff
             const_sum += weight * lin.const
+        # Optional independent arithmetic replay. This never replaces the exact checks below.
+        if check_farkas is not None:
+            check_farkas([(weight, flat[index][1]) for index, weight in terms])
         uncancelled = {k: v for k, v in coeff_sum.items() if v != 0}
         if uncancelled:
             raise CertError("E-CERT-FARKAS", f"farkas combination left uncancelled variables: {uncancelled}")
@@ -900,7 +903,7 @@ def verify_proof_tree(facts: list[tuple], node: dict, *, depth: int = 0) -> int:
             raise CertError("E-CERT-SPLIT", "split_or branch count does not match disjunct count")
         steps = 1
         for d, sub in zip(disjuncts, branches, strict=True):
-            steps += verify_proof_tree([*flat, d], sub, depth=depth + 1)
+            steps += verify_proof_tree([*flat, d], sub, depth=depth + 1, check_farkas=check_farkas)
         return steps
 
     if rule == "split_pivot":
@@ -910,8 +913,8 @@ def verify_proof_tree(facts: list[tuple], node: dict, *, depth: int = 0) -> int:
         if not isinstance(if_true, dict) or not isinstance(if_false, dict):
             raise CertError("E-CERT-SPLIT", "split_pivot requires if_true and if_false proof trees")
         steps = 1
-        steps += verify_proof_tree([*flat, pivot], if_true, depth=depth + 1)
-        steps += verify_proof_tree([*flat, f_not(pivot)], if_false, depth=depth + 1)
+        steps += verify_proof_tree([*flat, pivot], if_true, depth=depth + 1, check_farkas=check_farkas)
+        steps += verify_proof_tree([*flat, f_not(pivot)], if_false, depth=depth + 1, check_farkas=check_farkas)
         return steps
 
     raise CertError("E-CERT-RULE", f"unknown proof rule {rule!r}")
@@ -955,7 +958,7 @@ def extract_obligations(fn: Function, types: dict[str, Domain] | None = None,
 
 
 def check_certificate(cert: dict, body_source: str, *, spec_source: str | None = None,
-                      types_source: str = "") -> dict:
+                      types_source: str = "", check_farkas=None) -> dict:
     """Independently verify a `.dajcert` proof certificate against source with ZERO solver."""
     if not isinstance(cert, dict) or cert.get("format") != CERT_FORMAT:
         raise CertError("E-CERT-FORMAT", f"expected certificate format {CERT_FORMAT}")
@@ -993,7 +996,7 @@ def check_certificate(cert: dict, body_source: str, *, spec_source: str | None =
             raise CertError("E-CERT-TAMPERED", f"obligation assumptions tampered at {expected.vc_id}")
         proof = entry.get("proof")
         refutation_facts = [*expected.assumptions, f_not(expected.claim)]
-        total_steps += verify_proof_tree(refutation_facts, proof)
+        total_steps += verify_proof_tree(refutation_facts, proof, check_farkas=check_farkas)
 
     return {
         "status": "certified",

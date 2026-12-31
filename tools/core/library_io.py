@@ -7,7 +7,12 @@ import tomllib
 from tree import At, Diagnostic
 
 
-def read(path, limit=262144):
+def read(path, limit=None):
+    """Read DAJ sources at their actual size. Preserve explicit caller and data budgets."""
+    if limit is None:
+        if path.suffix.lower() == ".daj":
+            return path.read_bytes().decode("utf-8-sig")
+        limit = 262144
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:

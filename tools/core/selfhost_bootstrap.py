@@ -1,6 +1,6 @@
-"""Milestone 71: Multi-Module Self-Hosting DAJ Compiler Bootstrap ("DAJ builds DAJ").
+"""Milestone 72: Multi-Module Self-Hosting DAJ Compiler Bootstrap ("DAJ builds DAJ").
 
-Verifies and executes the 9-module self-hosted DAJ compiler (`tools/core/selfhost_compiler/*.daj`)
+Verifies and executes the self-hosted DAJ compiler (`tools/core/selfhost_compiler/*.daj`)
 inside sandboxed Wasmtime, proving 4-way diamond and 3-stage fixed-point binary parity:
 
   1. Path A (`stage1_wat.wasm`):   Python VIR/WAT/`wat2wasm` (`one_emit.py` / `one_wasm.Image`)
@@ -55,10 +55,11 @@ SH_VERIFY_PATH = SELFHOST_COMPILER_DIR / "sh_verify.daj"
 SH_WASM_PREP_PATH = SELFHOST_COMPILER_DIR / "sh_wasm_prep.daj"
 SH_WASM_FN_PATH = SELFHOST_COMPILER_DIR / "sh_wasm_fn.daj"
 SH_WASM_ENTRY_PATH = SELFHOST_COMPILER_DIR / "sh_wasm.daj"
+TOOLCHAIN_PATH = SELFHOST_COMPILER_DIR / "sh_vc_smt.daj"
 
-COMPILER_SRC_CAP = 393_216
+COMPILER_SRC_CAP = 524_288
 COMPILER_WASM_CAP = 262_144
-COMPILER_ENTRY_FN = "compile_daj_to_canonical_wasm"
+COMPILER_ENTRY_FN = "selfhost_toolchain_run"
 FORMATTER_ENTRY_FN = "format_source_128k"
 
 
@@ -70,8 +71,8 @@ def sh_hash_ident(name: str) -> int:
     return h
 
 
-def pack_compiler_src_buf(text: str) -> dict[str, Any]:
-    raw = text.encode("utf-8")
+def pack_compiler_src_buf(text: str | bytes) -> dict[str, Any]:
+    raw = text if isinstance(text, bytes) else text.encode("utf-8")
     if len(raw) > COMPILER_SRC_CAP:
         raise Diagnostic(
             "LIMIT",
@@ -104,18 +105,18 @@ def load_selfhost_compiler_bundle(
     cache_dir: Path | None = None,
     force_reload: bool = False,
 ) -> SelfHostCompilerBundle:
-    """Z3-verify the 9-module `.daj` compiler, build Stage 1, and self-compile Stage 2 in Wasmtime."""
+    """Z3-verify the `.daj` compiler, build Stage 1, and self-compile Stage 2 in Wasmtime."""
     global _COMPILER_BUNDLE
     if _COMPILER_BUNDLE is not None and not force_reload:
         return _COMPILER_BUNDLE
 
     t0 = time.perf_counter()
     pc = ProofCache(cache_dir) if cache_dir is not None else None
-    cat = Catalogue.load(SH_WASM_ENTRY_PATH, timeout_ms=25000, proof_cache=pc)
-    dag = tuple(resolve_module_dag_sources(SH_WASM_ENTRY_PATH))
+    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=25000, proof_cache=pc)
+    dag = tuple(resolve_module_dag_sources(TOOLCHAIN_PATH))
     concat_src = "\n".join(src for _, _, src in dag)
     stage1_can = compile_canonical_wasm_from_file(
-        SH_WASM_ENTRY_PATH,
+        TOOLCHAIN_PATH,
         COMPILER_ENTRY_FN,
         catalogue=cat,
     )
@@ -128,6 +129,8 @@ def load_selfhost_compiler_bundle(
     if not s2_res["ok"]:
         raise RuntimeError(f"Stage 2 self-compilation failed: {s2_res['error']}")
     s2_bytes: bytes = s2_res["wasm_bytes"]
+    if s2_bytes != stage1_can.binary:
+        raise RuntimeError("Stage 2 compiler differs from the canonical bootstrap image")
     s2_img = CanonicalWasmImage(cat, COMPILER_ENTRY_FN, s2_bytes, max_items=COMPILER_SRC_CAP)
     elapsed = round(time.perf_counter() - t0, 3)
     bundle = SelfHostCompilerBundle(
@@ -147,16 +150,20 @@ def load_selfhost_compiler_bundle(
 def run_compiler_arena(
     arena: Arena,
     catalogue: Catalogue,
-    source_text: str,
+    source_text: str | bytes,
     entry_fn_name: str,
+    *,
+    mode: int = 0,
+    indices: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Execute a compiled `compile_daj_to_canonical_wasm` Wasmtime arena on `(source_text, entry_fn_name)`."""
+    """Run the self-hosted compiler, formatter, SMT emitter or binary certificate kernel."""
     src_val = pack_compiler_src_buf(source_text)
     entry_sym = sh_hash_ident(entry_fn_name)
     t0 = time.perf_counter()
     arena.reset()
     src_ptr = arena.put("SrcBuf", src_val)
-    out_ptr = arena.exports["run"](arena.store, src_ptr, entry_sym)
+    index_ptr = arena.put("[256]u32", indices if indices is not None else [0] * 256)
+    out_ptr = arena.exports["run"](arena.store, mode, src_ptr, entry_sym, index_ptr)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     arena_bytes = arena.arena_used_bytes()
 
@@ -224,10 +231,10 @@ def verify_selfhost_bootstrap(
     t_total = time.perf_counter()
     pc = ProofCache(cache_dir) if cache_dir is not None else None
     t_z3 = time.perf_counter()
-    cat = Catalogue.load(SH_WASM_ENTRY_PATH, timeout_ms=25000, proof_cache=pc)
+    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=25000, proof_cache=pc)
     z3_sec = round(time.perf_counter() - t_z3, 3)
 
-    dag = resolve_module_dag_sources(SH_WASM_ENTRY_PATH)
+    dag = resolve_module_dag_sources(TOOLCHAIN_PATH)
     concat_src = "\n".join(src for _, _, src in dag)
     src_bytes_len = len(concat_src.encode("utf-8"))
 
@@ -239,18 +246,18 @@ def verify_selfhost_bootstrap(
     # Stage 1 Path B: Python canonical binary Wasm emitter (`canonical_wasm.py`)
     t_can = time.perf_counter()
     stage1_can = compile_canonical_wasm_from_file(
-        SH_WASM_ENTRY_PATH,
+        TOOLCHAIN_PATH,
         COMPILER_ENTRY_FN,
         catalogue=cat,
     )
     s1_can_ms = round((time.perf_counter() - t_can) * 1000.0, 3)
 
-    # Stage 2 from Path A (VIR/WAT Stage 1 compiling all 9 DAJ compiler modules)
+    # Stage 2 from Path A (VIR/WAT Stage 1 compiling all DAJ compiler modules)
     s2_wat_res = run_compiler_arena(Arena(stage1_wat), cat, concat_src, COMPILER_ENTRY_FN)
     if not s2_wat_res["ok"]:
         raise RuntimeError(f"Stage 2 (from WAT) failed: {s2_wat_res['error']}")
 
-    # Stage 2 from Path B (Canonical Stage 1 compiling all 9 DAJ compiler modules)
+    # Stage 2 from Path B (Canonical Stage 1 compiling all DAJ compiler modules)
     s2_can_res = run_compiler_arena(stage1_can.arena, cat, concat_src, COMPILER_ENTRY_FN)
     if not s2_can_res["ok"]:
         raise RuntimeError(f"Stage 2 (from Canonical) failed: {s2_can_res['error']}")
@@ -332,10 +339,11 @@ def verify_selfhost_bootstrap(
 
     if wasm_out is not None:
         wasm_out.parent.mkdir(parents=True, exist_ok=True)
-        wasm_out.write_bytes(s3_res["wasm_bytes"])
+        with wasm_out.open("xb") as stream:
+            stream.write(s3_res["wasm_bytes"])
 
     return {
-        "milestone": "71",
+        "milestone": "72",
         "status": "verified_fixed_point",
         "environment": {
             "os": platform.platform(),
@@ -405,6 +413,56 @@ def verify_selfhost_bootstrap(
     }
 
 
+def _compile_units(bundle: SelfHostCompilerBundle, compiler: CanonicalWasmCompiler, entry: str) -> dict:
+    """Bound Stage 2 working storage by one function and its direct interfaces.
+
+    The host orders and links the units. DAJ still checks every body, including
+    unreachable ones, and emits all executable function bytes.
+    """
+    from canonical_wasm import PRELUDE_FUNC_COUNT
+    from fmt import format_declaration
+    from tree import walk
+
+    start = time.perf_counter()
+    declarations = compiler.declarations
+    symbols = set()
+    for node in declarations:
+        symbol = sh_hash_ident(node.value)
+        if symbol in symbols:
+            raise Diagnostic("NAME", node.at, f"duplicate or colliding declaration {node.value}")
+        symbols.add(symbol)
+    if entry not in compiler.fns:
+        raise Diagnostic("LINK", At(1, 1), f"unknown entry {entry}")
+    order = compiler.linked_functions(entry)
+    slots = {name: i for i, name in enumerate(order, PRELUDE_FUNC_COUNT)}
+    types = [n for n in declarations if n.tag != "fn"]
+    type_text = "".join(format_declaration(n) for n in types)
+    functions = {n.value: n for n in declarations if n.tag == "fn"}
+    interfaces = {k: format_declaration(n, signature_only=True) for k, n in functions.items()}
+    objects = {}
+    peak = 0
+    for name, node in functions.items():
+        callees = sorted({n.value for n in walk(node)
+                          if n.tag == "call" and n.value in functions and n.value != name})
+        source = type_text + "".join(interfaces[c] for c in callees) + format_declaration(node)
+        indices = [0] * len(types) + [slots.get(c, 0) for c in callees]
+        # Unlinked functions still need checking. Their output is discarded.
+        indices.append(slots.get(name, PRELUDE_FUNC_COUNT + 1))
+        if len(indices) > 256:
+            raise Diagnostic("LIMIT", node.at, f"{name} needs more interfaces than one Stage 2 unit can hold")
+        result = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, source, name,
+                                    mode=4, indices=indices + [0] * (256 - len(indices)))
+        if not result["ok"]:
+            result["error"]["function"] = name
+            return result
+        if name in slots:
+            objects[name] = result["wasm_bytes"]
+        peak = max(peak, result["arena_used_bytes"])
+    binary = compiler.link_bodies(order, [objects[name] for name in order])
+    return {"ok": True, "wasm_bytes": binary, "sha256": sha256(binary).hexdigest(),
+            "elapsed_ms": round((time.perf_counter() - start) * 1000, 3), "arena_used_bytes": peak}
+
+
 def compile_project_with_stage2(
     entry_path: Path,
     entry_fn: str,
@@ -420,7 +478,16 @@ def compile_project_with_stage2(
     bundle = load_selfhost_compiler_bundle(cache_dir=cache_dir)
     dag = resolve_module_dag_sources(entry_path)
     concat_src = "\n".join(src for _, _, src in dag)
-    res = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, concat_src, entry_fn)
+    res = None
+    if len(concat_src.encode("utf-8")) <= COMPILER_SRC_CAP:
+        res = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, concat_src, entry_fn)
+    separate = res is None or (not res["ok"] and res["error"]["variant"] in {
+        "token_limit", "table_full", "code_buf_full", "out_buf_full"
+    })
+    compiler = None
+    if separate:
+        compiler = CanonicalWasmCompiler([src for _, _, src in dag])
+        res = _compile_units(bundle, compiler, entry_fn)
     if not res["ok"]:
         return {
             "ok": False,
@@ -433,19 +500,23 @@ def compile_project_with_stage2(
     wasm_bytes: bytes = res["wasm_bytes"]
     wasmtime.Module.validate(bundle.stage2_image.engine, wasm_bytes)
     py_parity: bool | None = None
-    if verify_python_parity:
-        py_bytes = CanonicalWasmCompiler([src for _, _, src in dag]).compile_module(entry_fn)
-        py_parity = wasm_bytes == py_bytes
+    if verify_python_parity or separate:
+        compiler = compiler or CanonicalWasmCompiler([src for _, _, src in dag])
+        py_parity = wasm_bytes == compiler.compile_module(entry_fn)
+        if not py_parity:
+            raise Diagnostic("WASM", At(1, 1), "Stage 2 differs from canonical Wasm, no file written")
 
     if wasm_out is not None:
         wasm_out.parent.mkdir(parents=True, exist_ok=True)
-        wasm_out.write_bytes(wasm_bytes)
+        with wasm_out.open("xb") as stream:
+            stream.write(wasm_bytes)
 
     return {
         "ok": True,
         "entry_path": str(entry_path),
         "entry_function": entry_fn,
         "modules_linked": [name for name, _, _ in dag],
+        "linker": "python" if separate else "stage2",
         "compiler_stage2_sha256": bundle.stage2_sha256,
         "wasm_size_bytes": len(wasm_bytes),
         "sha256": res["sha256"],

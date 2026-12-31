@@ -1,4 +1,4 @@
-# Self-hosted DAJ compiler Module 2: 128 KB canonical formatter & token-stream verifier (`sh_fmt.daj`).
+# Self-hosted DAJ compiler Module 2: canonical formatter & token-stream verifier (`sh_fmt.daj`).
 # Preserves leading `#` line comments, formats multi-module DAJ source to canonical 2-space LF,
 # and re-lexes its output to prove exact token-stream preservation.
 use sh_tokens;
@@ -57,9 +57,9 @@ fn sh_needs_space(prev_k: u8, prev_kw: u8, prev_unary_minus: bool, cur_k: u8, cu
   true
 }
 fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
-  post r is ok(out) => out.used <= 393216
+  post r is ok(out) => out.used <= 524288
 {
-  let mut out: [393216]u8 = zeros(393216);
+  let mut out: [524288]u8 = zeros(524288);
   let mut out_pos: u32 = 0;
   let mut stmt_depth: u32 = 0;
   let mut inline_brace_depth: u32 = 0;
@@ -76,7 +76,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
   let mut i: u32 = 0;
   while i < toks.used
     inv i <= toks.used
-    inv out_pos <= 393216 and gap_pos <= src.used
+    inv out_pos <= 524288 and gap_pos <= src.used
     inv stmt_depth <= 512 and inline_brace_depth <= 512 and paren_depth <= 512
     measure toks.used - i
   {
@@ -92,21 +92,21 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     let mut scan_c: u32 = gap_pos;
     while scan_c < tk_start
       inv gap_pos <= scan_c and scan_c <= tk_start and tk_start <= src.used
-      inv out_pos <= 393216
+      inv out_pos <= 524288
       measure tk_start - scan_c
     {
       if src.data[scan_c] == 35 {
         if not at_line_start {
-          if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+          if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
           out[out_pos] = 10;
           out_pos = out_pos + 1;
           at_line_start = true;
         }
         let c_ind: u32 = if stmt_depth <= 64 { stmt_depth * 2 } else { 128 };
-        if out_pos + c_ind > 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos + c_ind > 524288 { return err(out_buf_full(tk_line)); }
         let mut ci: u32 = 0;
         while ci < c_ind
-          inv ci <= c_ind and out_pos + (c_ind - ci) <= 393216
+          inv ci <= c_ind and out_pos + (c_ind - ci) <= 524288
           measure c_ind - ci
         {
           out[out_pos] = 32;
@@ -121,10 +121,10 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
           c_end = c_end + 1;
         }
         let c_len: u32 = c_end - scan_c;
-        if out_pos + c_len + 1 > 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos + c_len + 1 > 524288 { return err(out_buf_full(tk_line)); }
         let mut cb: u32 = 0;
         while cb < c_len
-          inv cb <= c_len and scan_c + c_len <= src.used and out_pos + (c_len - cb) + 1 <= 393216
+          inv cb <= c_len and scan_c + c_len <= src.used and out_pos + (c_len - cb) + 1 <= 524288
           measure c_len - cb
         {
           out[out_pos] = src.data[scan_c + cb];
@@ -143,7 +143,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     if stmt_depth == 0 and inline_brace_depth == 0 and paren_depth == 0 {
       if in_fn_header and t_role == 2 {
         if not at_line_start {
-          if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+          if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
           out[out_pos] = 10;
           out_pos = out_pos + 1;
           at_line_start = true;
@@ -151,7 +151,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
         saw_header_clause = true;
       } else {
         if not in_fn_header and t_role == 1 and not at_line_start {
-          if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+          if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
           out[out_pos] = 10;
           out_pos = out_pos + 1;
           at_line_start = true;
@@ -160,7 +160,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     }
     if in_while_header and paren_depth == 0 and inline_brace_depth == 0 and (t_role == 3 or tk_k == 3 and tk_kw == 16) {
       if not at_line_start {
-        if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
         out[out_pos] = 10;
         out_pos = out_pos + 1;
         at_line_start = true;
@@ -171,7 +171,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     if is_stmt_close {
       stmt_depth = stmt_depth - 1;
       if not at_line_start {
-        if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
         out[out_pos] = 10;
         out_pos = out_pos + 1;
         at_line_start = true;
@@ -183,7 +183,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     }
     let is_hdr_body_open: bool = tk_k == 12 and (in_fn_header or in_while_header) and paren_depth == 0 and inline_brace_depth == 0;
     if is_hdr_body_open and saw_header_clause and not at_line_start {
-      if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+      if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
       out[out_pos] = 10;
       out_pos = out_pos + 1;
       at_line_start = true;
@@ -196,10 +196,10 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
       };
       let ind_levels: u32 = if stmt_depth <= 63 { stmt_depth + extra_clause } else { 64 };
       let n_spaces: u32 = ind_levels * 2;
-      if out_pos + n_spaces > 393216 { return err(out_buf_full(tk_line)); }
+      if out_pos + n_spaces > 524288 { return err(out_buf_full(tk_line)); }
       let mut sp_i: u32 = 0;
       while sp_i < n_spaces
-        inv sp_i <= n_spaces and out_pos + (n_spaces - sp_i) <= 393216
+        inv sp_i <= n_spaces and out_pos + (n_spaces - sp_i) <= 524288
         measure n_spaces - sp_i
       {
         out[out_pos] = 32;
@@ -212,15 +212,15 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
       prev_unary_minus = false;
     } else {
       if sh_needs_space(prev_k, prev_kw, prev_unary_minus, tk_k, tk_kw) {
-        if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
         out[out_pos] = 32;
         out_pos = out_pos + 1;
       }
     }
-    if out_pos + tk_len > 393216 { return err(out_buf_full(tk_line)); }
+    if out_pos + tk_len > 524288 { return err(out_buf_full(tk_line)); }
     let mut b_i: u32 = 0;
     while b_i < tk_len
-      inv b_i <= tk_len and tk_start + tk_len <= src.used and out_pos + (tk_len - b_i) <= 393216
+      inv b_i <= tk_len and tk_start + tk_len <= src.used and out_pos + (tk_len - b_i) <= 524288
       measure tk_len - b_i
     {
       out[out_pos] = src.data[tk_start + b_i];
@@ -257,7 +257,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
         in_while_header = false;
         saw_header_clause = false;
         expect_stmt_brace = false;
-        if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+        if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
         out[out_pos] = 10;
         out_pos = out_pos + 1;
         at_line_start = true;
@@ -272,14 +272,14 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
           false
         };
         if not next_is_else {
-          if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+          if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
           out[out_pos] = 10;
           out_pos = out_pos + 1;
           at_line_start = true;
         }
       } else {
         if tk_k == 18 and inline_brace_depth == 0 and paren_depth == 0 {
-          if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+          if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
           out[out_pos] = 10;
           out_pos = out_pos + 1;
           at_line_start = true;
@@ -291,7 +291,7 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
               false
             };
             if not next_is_paren {
-              if out_pos >= 393216 { return err(out_buf_full(tk_line)); }
+              if out_pos >= 524288 { return err(out_buf_full(tk_line)); }
               out[out_pos] = 10;
               out_pos = out_pos + 1;
               at_line_start = true;
@@ -307,14 +307,14 @@ fn emit_canonical_128k(src: SrcBuf, toks: TokStream) -> r: SrcBuf ! ShFmtErr
     i = i + 1;
   }
   if not at_line_start and out_pos > 0 {
-    if out_pos >= 393216 { return err(out_buf_full(1)); }
+    if out_pos >= 524288 { return err(out_buf_full(1)); }
     out[out_pos] = 10;
     out_pos = out_pos + 1;
   }
   ok({used: out_pos, data: out})
 }
 fn format_source_128k(src: SrcBuf) -> r: SrcBuf ! ShFmtErr
-  post r is ok(out) => out.used <= 393216
+  post r is ok(out) => out.used <= 524288
 {
   let toks1: TokStream = try lex_source_128k(src);
   let formatted: SrcBuf = try emit_canonical_128k(src, toks1);

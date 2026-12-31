@@ -625,6 +625,9 @@ def benchmark_selfhost_vs_python(*, trials: int = 25, cache_dir: Path | None = N
 
 def command(args) -> int:
     mode = args.mode
+    if mode in {"smt", "check-cert"}:
+        from selfhost_proofs import command as proof_command
+        return proof_command(args)
     if mode in {"bootstrap", "compile"}:
         from selfhost_bootstrap import command as bootstrap_command
         return bootstrap_command(args)
@@ -660,10 +663,22 @@ def command(args) -> int:
         raise ValueError(f"daj selfhost {mode} requires a source file path")
 
     src_text = read_utf8(args.path)
-    sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
+    large = len(src_text.encode("utf-8")) > SRC_BUF_CAP
 
     if mode == "fmt":
-        res = sess.format_source_wasm(src_text)
+        if large:
+            from selfhost_bootstrap import load_selfhost_compiler_bundle, run_compiler_arena
+            bundle = load_selfhost_compiler_bundle(cache_dir=args.cache_dir)
+            res = run_compiler_arena(bundle.stage2_image.arena, bundle.catalogue, src_text, "", mode=1)
+            if res["ok"]:
+                formatted = res.pop("wasm_bytes").decode("utf-8")
+                from parser import parse
+                if parse(formatted, domain=True) != parse(src_text, domain=True):
+                    raise Diagnostic("FORMAT", At(1, 1), "Stage 2 formatting changed the syntax tree")
+                res = {"ok": True, "formatted": formatted, "elapsed_ms": res["elapsed_ms"]}
+        else:
+            sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
+            res = sess.format_source_wasm(src_text)
         if not res["ok"]:
             if args.json:
                 print(json.dumps(res, indent=2))
@@ -694,10 +709,25 @@ def command(args) -> int:
         return 0
 
     if mode == "check":
-        res = sess.check_source_wasm(
-            src_text,
-            incremental=not getattr(args, "no_incremental", False),
-        )
+        if large or any(line.lstrip().startswith(("buf ", "opaque type ", "refine ")) for line in src_text.splitlines()):
+            from canonical_wasm import CanonicalWasmCompiler, resolve_module_dag_sources
+            from selfhost_bootstrap import compile_project_with_stage2
+            dag = resolve_module_dag_sources(args.path)
+            compiler = CanonicalWasmCompiler([src for _, _, src in dag])
+            if not compiler.fns:
+                raise Diagnostic("UNSUPPORTED", At(1, 1), "Stage 2 checking needs a function")
+            res = compile_project_with_stage2(args.path, next(iter(compiler.fns)), cache_dir=args.cache_dir)
+            if res["ok"]:
+                count = len(compiler.fns)
+                res.update(mode="full", status="frontend_ok_proofs_open", verified=False,
+                           total_decls=len(compiler.declarations), fn_count=count,
+                           rechecked_count=count, reused_count=0, open_proof_count=count)
+        else:
+            sess = SelfHostedFrontendSession(cache_dir=args.cache_dir)
+            res = sess.check_source_wasm(
+                src_text,
+                incremental=not getattr(args, "no_incremental", False),
+            )
         if args.json:
             print(json.dumps(res, indent=2))
         elif res["ok"]:

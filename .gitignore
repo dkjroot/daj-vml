@@ -11,6 +11,7 @@ tools/core/.runs/
 # Local library bundles include implementation sources
 *.dajlib
 *.wasm
+*.dajpkg.json
 /outputs/*.wgsl
 __pycache__/
 .venv/

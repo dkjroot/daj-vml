@@ -23,8 +23,6 @@ class Token:
 
 
 def lex(source, *, domain=False):
-    if len(source) > 65536:
-        raise Diagnostic("LIMIT", At(1, 1), "source exceeds 65536 characters")
     tokens = []
     lines = source.replace("\r\n", "\n").split("\n")
     for number, line in enumerate(lines, 1):
@@ -45,8 +43,8 @@ def lex(source, *, domain=False):
                 raise Diagnostic("TOKEN", at, "unrecognised character")
             text = match[0]
             if not text.startswith("#") and not text.isspace():
-                if len(text) > 128:
-                    raise Diagnostic("LIMIT", at, "token exceeds 128 characters")
+                if len(text) > 128 and text.isdecimal():
+                    raise Diagnostic("LIMIT", at, "integer literal exceeds 128 digits")
                 tokens.append(Token(text, at))
             i = match.end()
     return tokens + [Token("", At(len(lines), len(lines[-1]) + 1))]

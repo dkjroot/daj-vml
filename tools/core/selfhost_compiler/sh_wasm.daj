@@ -2,22 +2,6 @@
 # Assembles standalone, import-free WebAssembly modules matching `CanonicalWasmCompiler.compile_module` bit-for-bit.
 use sh_wasm_fn;
 type WasmBin = {used: u32, data: [262144]u8} valid used <= 262144
-@guaranteed
-fn unpack7_byte(w: u64, jb: u32) -> r: u8
-  post true
-{
-  if jb <= 2 {
-    if jb == 0 { return u8(w % 256); }
-    if jb == 1 { return u8(w / 256 % 256); }
-    return u8(w / 65536 % 256);
-  }
-  if jb <= 4 {
-    if jb == 3 { return u8(w / 16777216 % 256); }
-    return u8(w / 4294967296 % 256);
-  }
-  if jb == 5 { return u8(w / 1099511627776 % 256); }
-  u8(w / 281474976710656 % 256)
-}
 @shared
 @guaranteed
 fn prelude_func_type_idx(idx: u32) -> r: u8
@@ -225,9 +209,9 @@ fn prelude_code_chunk(idx: u32) -> r: u64
 fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => 8 <= wb.used and wb.used <= 262144
 {
-  let toks: TokStream = try lex_source_128k(src);
+  let toks: TokStream = try desugar_and_lex_512k(src);
   let mt: ModTable = try parse_module_table(toks);
-  let chk_s: CheckSummary = try check_and_verify_module(toks, mt);
+  let chk_s: CheckSummary = try check_and_verify_module(toks, mt, mt.decl_count);
   if chk_s.fn_count == 0 { return err(entry_not_found(1)); }
   let lp: LinkPlan = try collect_linked_fns(toks, mt, entry_sym);
   let mut out: [262144]u8 = zeros(262144);
@@ -254,7 +238,7 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
       inv jb <= 7 and tc_rem <= 161 and pos == 8 + (161 - tc_rem)
       measure 7 - jb
     {
-      out[pos] = unpack7_byte(cw, jb);
+      out[pos] = ds_unpack7(cw, jb);
       pos = pos + 1;
       tc_rem = tc_rem - 1;
       jb = jb + 1;
@@ -318,7 +302,7 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
       inv pos == base_after_fsec + (117 - mg_rem)
       measure 7 - jb
     {
-      out[pos] = unpack7_byte(cw, jb);
+      out[pos] = ds_unpack7(cw, jb);
       pos = pos + 1;
       mg_rem = mg_rem - 1;
       jb = jb + 1;
@@ -353,7 +337,7 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
       inv c_used == base_after_cnt + (403 - pc_rem)
       measure 7 - jb
     {
-      code_pay[c_used] = unpack7_byte(cw, jb);
+      code_pay[c_used] = ds_unpack7(cw, jb);
       c_used = c_used + 1;
       pc_rem = pc_rem - 1;
       jb = jb + 1;
@@ -409,4 +393,38 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
     cpi = cpi + 1;
   }
   ok({used: pos, data: out})
+}
+# A large build can request one function body with final call indices.
+# Each slot corresponds to a declaration in this unit's module table.
+# The host submits every function for checking and links the length-prefixed bodies.
+fn compile_daj_object(src: SrcBuf, entry_sym: u64, indices: [256]u32) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => wb.used <= 65536
+{
+  let toks: TokStream = try desugar_and_lex_512k(src);
+  let mt: ModTable = try parse_module_table(toks);
+  let fd: u32 = mt_lookup_decl(mt, entry_sym);
+  if fd >= mt.decl_count or mt.d_kinds[fd] != 4 or indices[fd] < 17 {
+    return err(entry_not_found(1));
+  }
+  let ln: u32 = mt.d_lines[fd];
+  if mt.d_has_post[fd] == 0 { return err(missing_contract(ln)); }
+  let b_s: u32 = mt.d_body_start[fd];
+  let b_e: u32 = mt.d_body_end[fd];
+  if b_s >= b_e or b_e > toks.used { return err(syntax_err(ln, 1)); }
+  let ast: FnAst = try parse_token_slice_ast(toks, b_s, b_e, true);
+  let checked: CheckSummary = try check_and_verify_module(toks, mt, fd);
+  if checked.fn_count != 1 { return err(entry_not_found(ln)); }
+  let aty: AstTypes = try annotate_fn_ast_types(mt, fd, ast);
+  let lp: LinkPlan = {cnt: 0, decl_ids: zeros(128), wasm_idxs: indices};
+  let fc: FnCode = try emit_fn_code(mt, lp, fd, indices[fd] == 17, ast, aty);
+  let mut out: [262144]u8 = zeros(262144);
+  let mut i: u32 = 0;
+  while i < fc.used
+    inv i <= fc.used
+    measure fc.used - i
+  {
+    out[i] = fc.data[i];
+    i = i + 1;
+  }
+  ok({used: fc.used, data: out})
 }

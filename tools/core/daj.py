@@ -197,11 +197,12 @@ def main(argv=None):
     tcb_cmd.add_argument("--against", type=Path, help="optional standalone spec file for --certify")
     tcb_cmd.add_argument("--types", type=Path, help="optional nominal types file for --certify")
     sh_cmd = sub.add_parser("selfhost", help="run the verified multi-module .daj formatter, front-end & self-hosting Wasm compiler")
-    sh_cmd.add_argument("mode", choices=("check", "fmt", "bench", "compile", "bootstrap"), help="self-hosted toolchain action")
+    sh_cmd.add_argument("mode", choices=("check", "fmt", "bench", "compile", "bootstrap", "smt", "check-cert"), help="self-hosted toolchain action")
     sh_cmd.add_argument("path", nargs="?", type=Path, help="DAJ source file for check, fmt, or compile")
     sh_fmt_grp = sh_cmd.add_mutually_exclusive_group()
     sh_fmt_grp.add_argument("--check", action="store_true", help="exit 1 if file is not in canonical self-hosted format")
     sh_fmt_grp.add_argument("--write", action="store_true", help="rewrite file in canonical self-hosted format")
+    sh_cmd.add_argument("--cert", type=Path, help="certificate to replay with selfhost check-cert")
     sh_cmd.add_argument("--entry", help="entry function name to compile and export for 'daj selfhost compile'")
     sh_cmd.add_argument("--wasm-out", type=Path, help="fresh output path for emitted standalone .wasm binary")
     sh_cmd.add_argument("--no-incremental", action="store_true", help="force full module front-end check without declaration cache")
@@ -209,6 +210,17 @@ def main(argv=None):
     sh_cmd.add_argument("--cache-dir", type=Path, help="optional ProofCache directory")
     sh_cmd.add_argument("--out", type=Path, help="fresh JSON output path for bench or bootstrap report")
     sh_cmd.add_argument("--json", action="store_true")
+    pkg = sub.add_parser("package", help="bundle an import-free Stage 2 Wasm entry and its ABI")
+    pkg.add_argument("path", type=Path)
+    pkg.add_argument("--entry", required=True)
+    pkg.add_argument("--out", type=Path, required=True)
+    pkg.add_argument("--cache-dir", type=Path)
+    pkg.add_argument("--fuel", type=int, default=100_000_000)
+    pkg.add_argument("--max-io-bytes", type=int, default=1_048_576)
+    pkg.add_argument("--json", action="store_true")
+    run_pkg = sub.add_parser("run-pkg", help="run a trusted local package using Wasmtime")
+    from wasm_cap_host import add_run_arguments
+    add_run_arguments(run_pkg)
     studio_cmd = sub.add_parser("studio", help="launch the local Designer-LLM Spec Studio & 2D Order Marker Workbench")
     studio_cmd.add_argument("--port", type=int, default=8765)
     trading_cmd = sub.add_parser("trading", help="launch the verified local DAJ paper-trading bot & browser Wasm desk")
@@ -459,6 +471,9 @@ def main(argv=None):
             return command(args)
         if args.command == "tcb-check":
             from self_hosted_tcb import command
+            return command(args)
+        if args.command in {"package", "run-pkg"}:
+            from wasm_cap_host import command
             return command(args)
         if args.command == "selfhost":
             from selfhost_frontend import command

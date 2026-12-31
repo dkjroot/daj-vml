@@ -1,8 +1,8 @@
-# Self-hosted DAJ compiler Module 1: 128 KB packed-byte lexer & multi-module `use` linker (`sh_tokens.daj`).
+# Self-hosted DAJ compiler Module 1: packed-byte lexer & multi-module `use` linker (`sh_tokens.daj`).
 # Uses explicit Structure-of-Arrays (`TokStream`) so all 4+ compiler modules compile themselves with zero macros.
-type SrcBuf = {used: u32, data: [393216]u8} valid used <= 393216
-type TokStream = {used: u32, kinds: [81920]u8, kws: [81920]u8, lines: [81920]u32, cols: [81920]u32, starts: [81920]u32, tlens: [81920]u32, syms: [81920]u64, nums: [81920]u64} valid used <= 81920
-type ModIndex = {mod_count: u32, mod_syms: [12]u64, mod_starts: [12]u32, mod_stops: [12]u32} valid mod_count <= 12
+type SrcBuf = {used: u32, data: [524288]u8} valid used <= 524288
+type TokStream = {used: u32, kinds: [114688]u8, kws: [114688]u8, lines: [114688]u32, cols: [114688]u32, starts: [114688]u32, tlens: [114688]u32, syms: [114688]u64, nums: [114688]u64} valid used <= 114688
+type ModIndex = {mod_count: u32, mod_syms: [16]u64, mod_starts: [16]u32, mod_stops: [16]u32} valid mod_count <= 16
 type ShLexErr = bad_char(line: u32, col: u32) | unclosed_string(line: u32, col: u32) | num_overflow(line: u32, col: u32) | token_limit(line: u32) | missing_module(line: u32) valid true
 @shared
 @guaranteed
@@ -217,34 +217,34 @@ fn sh_two_punct(c0: u8, c1: u8) -> r: u8
   0
 }
 fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
-  post r is ok(ts) => ts.used <= 81920
+  post r is ok(ts) => ts.used <= 114688
 {
-  let mut kinds: [81920]u8 = zeros(81920);
-  let mut kws: [81920]u8 = zeros(81920);
-  let mut lines: [81920]u32 = zeros(81920);
-  let mut cols: [81920]u32 = zeros(81920);
-  let mut starts: [81920]u32 = zeros(81920);
-  let mut tlens: [81920]u32 = zeros(81920);
-  let mut syms: [81920]u64 = zeros(81920);
-  let mut nums: [81920]u64 = zeros(81920);
+  let mut kinds: [114688]u8 = zeros(114688);
+  let mut kws: [114688]u8 = zeros(114688);
+  let mut lines: [114688]u32 = zeros(114688);
+  let mut cols: [114688]u32 = zeros(114688);
+  let mut starts: [114688]u32 = zeros(114688);
+  let mut tlens: [114688]u32 = zeros(114688);
+  let mut syms: [114688]u64 = zeros(114688);
+  let mut nums: [114688]u64 = zeros(114688);
   let mut count: u32 = 0;
   let mut pos: u32 = 0;
   let mut line: u32 = 1;
   let mut col: u32 = 1;
   while pos < src.used
     inv pos <= src.used
-    inv count <= 81920
-    inv line <= 393217 and col <= 393217
+    inv count <= 114688
+    inv line <= 524289 and col <= 524289
     measure src.used - pos
   {
     let ch: u8 = src.data[pos];
     if ch == 32 or ch == 9 or ch == 13 {
       pos = pos + 1;
-      if col <= 393216 { col = col + 1; }
+      if col <= 524288 { col = col + 1; }
     } else {
       if ch == 10 {
         pos = pos + 1;
-        if line <= 393216 { line = line + 1; }
+        if line <= 524288 { line = line + 1; }
         col = 1;
       } else {
         if ch == 35 {
@@ -257,7 +257,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
             pos = pos + 1;
           }
         } else {
-          if count >= 81920 { return err(token_limit(line)); }
+          if count >= 114688 { return err(token_limit(line)); }
           let t_start: u32 = pos;
           let t_line: u32 = line;
           let t_col: u32 = col;
@@ -284,7 +284,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
             nums[count] = 0;
             count = count + 1;
             pos = end_p;
-            if col + t_len <= 393217 { col = col + t_len; }
+            if col + t_len <= 524289 { col = col + t_len; }
           } else {
             if ccls == 2 {
               let mut end_p: u32 = pos + 1;
@@ -306,7 +306,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
               nums[count] = 0;
               count = count + 1;
               pos = end_p;
-              if col + t_len <= 393217 { col = col + t_len; }
+              if col + t_len <= 524289 { col = col + t_len; }
             } else {
               if ccls == 3 and 48 <= ch <= 57 {
                 let mut end_p: u32 = pos + 1;
@@ -334,7 +334,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                 nums[count] = val64;
                 count = count + 1;
                 pos = end_p;
-                if col + t_len <= 393217 { col = col + t_len; }
+                if col + t_len <= 524289 { col = col + t_len; }
               } else {
                 if ch == 34 {
                   let mut end_p: u32 = pos + 1;
@@ -360,7 +360,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                   nums[count] = 0;
                   count = count + 1;
                   pos = after_q;
-                  if col + t_len <= 393217 { col = col + t_len; }
+                  if col + t_len <= 524289 { col = col + t_len; }
                 } else {
                   if ch == 64 {
                     if pos + 1 >= src.used or sh_char_class(src.data[pos + 1]) != 1 {
@@ -388,7 +388,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                     nums[count] = 0;
                     count = count + 1;
                     pos = end_p;
-                    if col + t_len <= 393217 { col = col + t_len; }
+                    if col + t_len <= 524289 { col = col + t_len; }
                   } else {
                     let two_k: u8 = if pos + 1 < src.used {
                       sh_two_punct(ch, src.data[pos + 1])
@@ -406,7 +406,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                       nums[count] = 0;
                       count = count + 1;
                       pos = pos + 2;
-                      if col + 2 <= 393217 { col = col + 2; }
+                      if col + 2 <= 524289 { col = col + 2; }
                     } else {
                       let one_k: u8 = sh_single_punct(ch);
                       if one_k == 0 { return err(bad_char(t_line, t_col)); }
@@ -420,7 +420,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
                       nums[count] = 0;
                       count = count + 1;
                       pos = pos + 1;
-                      if col + 1 <= 393217 { col = col + 1; }
+                      if col + 1 <= 524289 { col = col + 1; }
                     }
                   }
                 }

@@ -2409,13 +2409,13 @@ Linux
 
 ## Multi-module DAJ-builds-DAJ 3-stage Wasm bootstrap
 
-Milestone 71 extends the self-hosted front-end into a nine-module verified
+The self-hosted front-end is part of a verified
 `.daj` WebAssembly compiler ([selfhost_compiler/](selfhost_compiler/)) that
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Nine Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 67 verified functions):**
-  [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (384 KB packed-byte lexer,
+- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 85 verified functions):**
+  [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (512 KiB packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
   formatter with re-lex token-preservation check),
@@ -2430,15 +2430,19 @@ matching the Python canonical Wasm emitter:
   [sh_wasm_fn.daj](selfhost_compiler/sh_wasm_fn.daj) and
   [sh_wasm.daj](selfhost_compiler/sh_wasm.daj) (LEB128 encoders, pre-order DFS
   call-graph linker, 17-function runtime prelude and standalone binary `.wasm`
-  assembler).
+  assembler). [sh_desugar.daj](selfhost_compiler/sh_desugar.daj) expands
+  integer buffers, scalar refinements and opaque type representations.
+  [sh_vc_expr.daj](selfhost_compiler/sh_vc_expr.daj) and
+  [sh_vc_smt.daj](selfhost_compiler/sh_vc_smt.daj) add SMT-LIB output,
+  witness replay and the shared toolchain entry point.
 - **4-way diamond & 3-stage fixed-point verification ([canonical_wasm.py](canonical_wasm.py), [selfhost_bootstrap.py](selfhost_bootstrap.py)):**
-  `daj selfhost bootstrap` compiles all nine `.daj` compiler modules via both
+  `daj selfhost bootstrap` compiles all twelve `.daj` compiler modules via both
   Python Stage-1 emitters (`one_emit.py` VIR/WAT/`wat2wasm` and
   `CanonicalWasmCompiler`), runs both in Wasmtime to produce Stage 2, runs
   the 100%-DAJ-emitted Stage-2 `.wasm` in Wasmtime to produce Stage 3, and
   checks that `stage1_canon`, `stage2_from_wat`, `stage2_from_canon` and
-  `stage3` are byte-for-byte identical (`106,766` bytes, zero Wasm imports)
-  while Stage-2-compiled `sh_fmt.daj` formats all nine compiler modules
+  `stage3` are byte-for-byte identical with zero Wasm imports
+  while Stage-2-compiled `sh_fmt.daj` formats all twelve compiler modules
   idempotently. External trust rests explicitly on Z3 (offline proof checks)
   and Wasmtime (sandboxed Wasm execution).
 - **Compiling `.daj` projects with Stage 2 (`daj selfhost compile`):**
@@ -2459,3 +2463,100 @@ Linux
 .venv/bin/python tools/core/daj.py selfhost bootstrap
 .venv/bin/python tools/core/daj.py selfhost compile tools/core/selfhost_compiler/sh_fmt.daj --entry format_source_128k --wasm-out sh_fmt.wasm
 ~~~
+
+## Stage 2 proofs and Wasm packages
+
+Try [step.daj](examples/step.daj). It adds one to a number below 100.
+`selfhost smt` writes out the questions the DAJ compiler asks about the
+addition and the promised answer. A solver should answer `unsat` for each
+one, meaning it couldn't find a counterexample. Change the addition to
+`x + 2` and the second answer becomes `sat`. Exporting the questions alone
+doesn't prove anything.
+
+For now this exporter handles straight-line code with booleans, a single
+integer width per function, immutable locals, arithmetic, assertions and
+contracts. It checks arithmetic in both operands of boolean expressions,
+so it can ask for more than a short-circuit evaluation needs. Calls, loops
+and branches are outside this subset. Keep using the full verifier for those.
+
+`certify` generates the certificate. `selfhost check-cert` runs the exact
+Python checker and replays each linear arithmetic witness in Stage 2.
+Building the compiler still uses Z3. The replay itself uses checked unsigned
+64-bit products and separate positive and negative totals, with room for 64
+rows and 32 variables per witness. If you need more, the [ordinary certificate
+checker](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests)
+uses arbitrary-precision integers.
+
+[echo.daj](examples/echo.daj) is a small file example. Give it up to 16 bytes
+and it hands them straight back. The package builder verifies the project
+and compares Stage 2 output with the Python emitter. Use an entry that checks
+its own inputs. The host rejects entry preconditions and input types whose
+validation rules it can't enforce. It handles primitive values, fixed arrays,
+integer buffers and plain records.
+
+Run these from the repository root after [installing the Wasm dependencies](#build-and-run-wasm).
+Use fresh output names and a new directory for the example files.
+
+Windows (PowerShell)
+
+~~~powershell
+$python = ".venv\Scripts\python.exe"
+$daj = "tools\core\daj.py"
+$step = "tools\core\examples\step.daj"
+& $python $daj selfhost smt $step --out step.smt2
+& $python $daj certify $step --out step.dajcert
+& $python $daj selfhost check-cert $step --cert step.dajcert
+& $python $daj package tools\core\examples\echo.daj --entry echo --out echo.dajpkg.json
+New-Item -ItemType Directory demo\input, demo\output
+Set-Content demo\input\a.txt "Hello" -Encoding ascii -NoNewline
+& $python $daj run-pkg echo.dajpkg.json --jail-dir demo --file-input b=input/a.txt --write-out output/b.txt
+Get-Content demo\output\b.txt
+~~~
+
+Linux
+
+~~~bash
+python=.venv/bin/python
+daj=tools/core/daj.py
+step=tools/core/examples/step.daj
+"$python" "$daj" selfhost smt "$step" --out step.smt2
+"$python" "$daj" certify "$step" --out step.dajcert
+"$python" "$daj" selfhost check-cert "$step" --cert step.dajcert
+"$python" "$daj" package tools/core/examples/echo.daj --entry echo --out echo.dajpkg.json
+mkdir -p demo/input demo/output
+printf Hello > demo/input/a.txt
+"$python" "$daj" run-pkg echo.dajpkg.json --jail-dir demo --file-input b=input/a.txt --write-out output/b.txt
+cat demo/output/b.txt
+~~~
+
+To run this elsewhere, take `echo.wasm`, `echo.dajpkg.json` and
+[wasm_cap_host.py](wasm_cap_host.py). With Python and Wasmtime installed,
+replace `daj.py run-pkg` with `wasm_cap_host.py` and use the same arguments.
+There's no need to install the compiler or solver. You can also pass a JSON
+object with `--inputs`, for example `{"b":[65,66]}`.
+
+**Use packages you trust.** The checksum detects changes to the Wasm file.
+Anyone who can replace the manifest can also change the checksum and grants.
+The Wasm module has no host imports. File access needs both an explicit
+directory and a matching grant in the entry module. The host checks paths,
+refuses links and applies the shared I/O budget. Use a directory you control
+where nobody else can swap files or directories during a run. `--write-out`
+replaces the destination file. Set `--fuel` and `--max-io-bytes` when building
+to change the instruction and file budgets.
+
+### How large can a program be?
+
+The Python parser and source reader no longer cut off a file at 65,536
+characters or 256 KiB. The self-hosted compiler normally works on the whole
+project in one go. If the combined source, tokens, declarations or output
+outgrow its buffers, `selfhost compile` switches to separate compilation.
+DAJ checks each function and emits its code with the final call indices.
+Python assembles the Wasm sections and checks every byte against the
+reference build. The JSON report says which linker ran. The bootstrap still
+uses the whole-project DAJ path.
+
+A single unit must still fit in memory. This build has room for 512 KiB of
+source, 114,688 tokens, 256 declarations including types and direct callees,
+12,288 syntax nodes and 64 KiB of code per function. The total program can
+be larger. The formatter and SMT exporter still work on one buffer at a time.
+`selfhost check` reports open proofs even when it can compile the program.

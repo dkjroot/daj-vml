@@ -2,12 +2,11 @@
 and bit-for-bit Python Canonical Wasm Parity.
 
 Tests:
-1. All 9 verified `.daj` compiler modules (`selfhost_compiler/*.daj`) are canonically
-   formatted with strict LF line endings and stay within module limits.
+1. All verified `.daj` compiler modules (`selfhost_compiler/*.daj`) are canonically
+   formatted with strict LF line endings.
 2. 4-way diamond and 3-stage fixed-point bootstrap parity (`stage1_canon == stage2_from_wat
-   == stage2_from_canon == stage3`) on all 9 compiler modules (~280 KB, 67 Z3-verified
-   functions -> ~106 KB import-free standalone `.wasm`), plus self-formatting idempotence
-   and AST preservation of all 9 compiler modules using `sh_fmt.daj` compiled by Stage 2.
+   == stage2_from_canon == stage3`) on all compiler modules, plus self-formatting idempotence
+   and AST preservation of all compiler modules using `sh_fmt.daj` compiled by Stage 2.
 3. Multi-module feature compilation by `stage2.wasm` (records, `{r with ...}`, packed `[8]u8`
    and word `[4]u32` arrays, `while` loops, `@host` recursion with `measure`, negative `i32`
    literals, `u64` arithmetic, composed payload `T ! OuterErr` widening `InnerErr` via `try`)
@@ -42,15 +41,7 @@ from library_io import read as read_utf8
 from one_wasm import Arena, Image, TRAPS
 from selfhost_bootstrap import (
     SELFHOST_COMPILER_DIR,
-    SH_CHECK_PATH,
-    SH_FMT_PATH,
-    SH_MODTABLE_PATH,
-    SH_PARSER_PATH,
-    SH_TOKENS_PATH,
-    SH_VERIFY_PATH,
-    SH_WASM_ENTRY_PATH,
-    SH_WASM_FN_PATH,
-    SH_WASM_PREP_PATH,
+    TOOLCHAIN_PATH,
     compile_project_with_stage2,
     load_selfhost_compiler_bundle,
     run_compiler_arena,
@@ -58,17 +49,7 @@ from selfhost_bootstrap import (
 )
 
 
-ALL_COMPILER_PATHS: tuple[Path, ...] = (
-    SH_TOKENS_PATH,
-    SH_FMT_PATH,
-    SH_MODTABLE_PATH,
-    SH_PARSER_PATH,
-    SH_CHECK_PATH,
-    SH_VERIFY_PATH,
-    SH_WASM_PREP_PATH,
-    SH_WASM_FN_PATH,
-    SH_WASM_ENTRY_PATH,
-)
+ALL_COMPILER_PATHS = tuple(sorted(SELFHOST_COMPILER_DIR.glob("*.daj")))
 
 
 class Milestone71SelfHostBootstrapTests(unittest.TestCase):
@@ -93,14 +74,13 @@ class Milestone71SelfHostBootstrapTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp_dir.cleanup()
 
-    def test_compiler_sources_canonical_lf_and_within_limits(self) -> None:
-        self.assertEqual(len(ALL_COMPILER_PATHS), 9)
+    def test_compiler_sources_canonical_lf(self) -> None:
+        self.assertIn(TOOLCHAIN_PATH, ALL_COMPILER_PATHS)
         for mod_path in ALL_COMPILER_PATHS:
             self.assertTrue(mod_path.is_file(), f"Missing compiler module: {mod_path}")
             raw = mod_path.read_bytes()
             self.assertNotIn(b"\r\n", raw, f"CRLF found in {mod_path.name}")
             src = read_utf8(mod_path)
-            self.assertLessEqual(len(src), 65536, f"{mod_path.name} exceeds 64K char limit")
             self.assertEqual(
                 format_source(src, fragment="module"),
                 src,
@@ -112,7 +92,7 @@ class Milestone71SelfHostBootstrapTests(unittest.TestCase):
         self.assertEqual(rep["status"], "verified_fixed_point")
 
         comp = rep["compiler_source"]
-        self.assertEqual(comp["module_count"], 9)
+        self.assertEqual(comp["module_count"], len(ALL_COMPILER_PATHS))
         self.assertGreaterEqual(comp["verified_functions"], 65)
         self.assertGreater(comp["total_source_bytes"], 250_000)
 
@@ -148,7 +128,7 @@ class Milestone71SelfHostBootstrapTests(unittest.TestCase):
         )
 
         # Every compiler module formatted by Stage-2-compiled `sh_fmt.daj` is idempotent and AST-preserving.
-        self.assertEqual(len(rep["self_formatting"]), 9)
+        self.assertEqual(len(rep["self_formatting"]), len(ALL_COMPILER_PATHS))
         for item in rep["self_formatting"]:
             self.assertTrue(item["idempotent"], item)
             self.assertTrue(item["ast_preserved"], item)

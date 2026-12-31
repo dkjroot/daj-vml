@@ -88,12 +88,29 @@ class ParserTests(unittest.TestCase):
                 self.assertGreaterEqual(caught.exception.at.line, 1)
                 self.assertGreaterEqual(caught.exception.at.column, 1)
 
+    def test_large_modules_are_not_limited_by_the_submission_runner(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from library_io import read
+
+        name = "f" * 150
+        source = "".join(f"fn {name}{i}() -> r: u32 {{ {i} }}\n" for i in range(1600))
+        self.assertGreater(len(source), 262144)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.daj"
+            path.write_bytes(source.encode())
+            module = parse(read(path), domain=True)
+            self.assertEqual(len(module.children), 1600)
+            self.assertEqual(module.children[-1].value, name + "1599")
+            with self.assertRaises(Diagnostic):
+                read(path, limit=4096)
+
     def test_token_location_and_limits(self):
         with self.assertRaises(Diagnostic) as caught:
             parse("fn f() -> r: u32 {\n  $\n}")
         self.assertEqual((caught.exception.code, caught.exception.at.line, caught.exception.at.column),
                          ("TOKEN", 2, 3))
-        for source in (" " * 65537, "a" * 129,
+        for source in ("9" * 129,
                        "fn f() -> r: u32 { " + "1+" * 100 + "1 }",
                        "fn f() -> r: u32 { " + "(" * 1000 + "1" + ")" * 1000 + " }"):
             with self.assertRaises(Diagnostic) as caught:

@@ -1115,6 +1115,24 @@ Three of Blood's ideas aren't being adopted:
    sandboxed Wasm execution), eliminating the Stage-0 Python emitter once
    Stage 2 reaches Stage 3.
 
+### Milestone 72. Separate compilation, proof export and packages
+
+The [twelve-module compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
+adds integer buffers, scalar refinements and opaque type representations.
+All 85 functions take part in the verified build. Stage 2 can emit one
+function at a time for projects that exceed its whole-program buffers.
+The host supplies the call indices and assembles the result in this case.
+The normal bootstrap still rebuilds the whole compiler in DAJ.
+
+[Proof export and packages](../tools/core/README.md#stage-2-proofs-and-wasm-packages)
+cover straight-line SMT-LIB generation, replay of Farkas witnesses and a
+Python Wasmtime host for trusted local packages. General proof generation,
+the outer driver and the separate linker still run in Python.
+
+File size is a tooling concern. Programs should grow with available
+resources. Keep budgets explicit where a host needs them and report a
+resource failure separately from a language or proof error.
+
 ### Long-term goal: DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,

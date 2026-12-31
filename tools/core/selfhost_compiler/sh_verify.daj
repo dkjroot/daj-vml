@@ -1,7 +1,9 @@
 # Self-hosted DAJ compiler Module 5b: Module-wide contract, VC obligation & function body driver (`sh_verify.daj`).
 use sh_check;
 type CheckSummary = {decl_count: u32, fn_count: u32, vc_count: u32, host_fns: u32, shared_fns: u32} valid true
-fn check_and_verify_module(toks: TokStream, mt: ModTable) -> r: CheckSummary ! ShCheckErr
+# focus == decl_count checks the whole module. Otherwise only the selected
+# function has a body in this unit. Its direct callees supply signatures.
+fn check_and_verify_module(toks: TokStream, mt: ModTable, focus: u32) -> r: CheckSummary ! ShCheckErr
   post r is ok(s) => s.decl_count == mt.decl_count and s.fn_count <= mt.decl_count
 {
   let mut fn_cnt: u32 = 0;
@@ -30,7 +32,7 @@ fn check_and_verify_module(toks: TokStream, mt: ModTable) -> r: CheckSummary ! S
         fi = fi + 1;
       }
     }
-    if dk == 4 {
+    if dk == 4 and (focus == mt.decl_count or focus == d_i) {
       let fn_ln: u32 = mt.d_lines[d_i];
       if mt.d_has_post[d_i] == 0 { return err(missing_contract(fn_ln)); }
       let h_start: u32 = mt.d_hdr_start[d_i];
@@ -85,8 +87,8 @@ fn check_and_verify_module(toks: TokStream, mt: ModTable) -> r: CheckSummary ! S
 fn check_daj_source_256k(src: SrcBuf) -> r: CheckSummary ! ShCheckErr
   post r is ok(s) => s.fn_count <= s.decl_count and s.decl_count <= 256
 {
-  let toks: TokStream = try lex_source_128k(src);
+  let toks: TokStream = try desugar_and_lex_512k(src);
   let mt: ModTable = try parse_module_table(toks);
-  let res: CheckSummary = try check_and_verify_module(toks, mt);
+  let res: CheckSummary = try check_and_verify_module(toks, mt, mt.decl_count);
   ok(res)
 }

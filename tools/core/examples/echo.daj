@@ -1,0 +1,8 @@
+grant fs.read "input"
+grant fs.write "output"
+buf Bytes[16] of u8
+fn echo(b: Bytes) -> r: Bytes
+  post r.used == b.used
+{
+  b
+}

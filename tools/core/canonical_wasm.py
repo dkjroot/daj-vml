@@ -287,6 +287,7 @@ class CanonicalWasmCompiler:
             name: TypeDesc("prim", name, prim_code=code) for name, code in PRIM_CODES.items()
         }
         self.fns: dict[str, FnSigDesc] = {}
+        self.declarations: list[Node] = []
         for src in sources_in_dag_order:
             mod = parse(src, fragment="module", domain=True)
             for item in mod.children:
@@ -306,8 +307,33 @@ class CanonicalWasmCompiler:
     def _register_top_item(self, node: Node) -> None:
         if node.tag in {"use_decl", "grant"}:
             return
-        if node.tag == "type":
+        if node.tag == "buf_decl":
+            from core_ir import MAX_CONST_ARRAY_CAP, RANGES
+            from unified_frontend import buffer_primitives
+
+            capacity = int(node.children[0].value)
+            elem = node.children[1].value
+            if not 1 <= capacity <= MAX_CONST_ARRAY_CAP or elem not in RANGES:
+                raise Diagnostic("UNSUPPORTED", node.at, "canonical buffers require a valid size and integer elements")
+            parts = []
+            if "BufError" not in self.types:
+                parts.append("type BufError = buf_full valid true\n")
+            parts.append(f"type {node.value} = {{used: u32, data: [{capacity}]{elem}}} valid used <= {capacity}\n")
+            for _, spec, body in buffer_primitives(node.value, capacity, elem, f"zeros({capacity})"):
+                parts.append(spec + body)
+            syn_mod = parse("".join(parts), fragment="module", domain=True)
+            for syn_it in syn_mod.children:
+                self._register_top_item(syn_it)
+            return
+        self.declarations.append(node)
+        if node.tag in {"cap", "bundle_decl"}:
+            return
+        if node.tag in {"type", "refine", "opaque_type"}:
             name = node.value
+            if node.children and node.children[0].tag == "variant":
+                variants_u = tuple((ch.value, 1, ()) for ch in node.children if ch.tag == "variant")
+                self.types[name] = TypeDesc("adt", name, fields=(("tag", "u8"),), variants=variants_u, total_words=1)
+                return
             if len(node.children) >= 2 and node.children[0].tag in {"base", "array_type"}:
                 base_s = node.children[0].value
                 base_d = self._ensure_type_str(base_s)
@@ -388,17 +414,12 @@ class CanonicalWasmCompiler:
             return d.prim_code
         return 0
 
-    def _collect_linked_fns(self, entry_name: str) -> list[str]:
+    def linked_functions(self, entry_name: str) -> list[str]:
         ordered: list[str] = []
         seen: set[str] = set()
 
-        def visit_fn(fname: str) -> None:
-            if fname in seen:
-                return
-            seen.add(fname)
-            ordered.append(fname)
-            sig = self.fns[fname]
-            visit_block(sig.body_node)
+        pending = [entry_name]
+        callees: list[str] = []
 
         def visit_block(blk: Node) -> None:
             for item in blk.children:
@@ -452,20 +473,37 @@ class CanonicalWasmCompiler:
                 return
             if t == "call":
                 if v in self.fns:
-                    visit_fn(v)
+                    callees.append(v)
                 for a in chs:
                     visit_expr(a)
                 return
             for a in chs:
                 visit_expr(a)
 
-        visit_fn(entry_name)
+        # Keep the same pre-order as the DAJ linker without using one Python
+        # call frame per function in a long chain of dependencies.
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                ordered.append(name)
+                callees.clear()
+                visit_block(self.fns[name].body_node)
+                pending.extend(reversed(callees))
         return ordered
 
     def compile_module(self, entry_name: str) -> bytes:
-        linked = self._collect_linked_fns(entry_name)
+        linked = self.linked_functions(entry_name)
         fn_wasm_idx = {fname: PRELUDE_FUNC_COUNT + idx for idx, fname in enumerate(linked)}
 
+        bodies = [self._emit_function(self.fns[name], fn_wasm_idx, is_root=(idx == 0))
+                  for idx, name in enumerate(linked)]
+        return self.link_bodies(linked, bodies)
+
+    def link_bodies(self, linked: list[str], bodies: list[bytes]) -> bytes:
+        """Assemble the common Wasm envelope around length-prefixed function bodies."""
+        if len(linked) != len(bodies):
+            raise ValueError("missing function body")
         func_type_indices = list(PRELUDE_FUNC_TYPE_INDICES)
         for fname in linked:
             p_cnt = len(self.fns[fname].params)
@@ -476,10 +514,7 @@ class CanonicalWasmCompiler:
             uleb128(len(func_type_indices)) + b"".join(uleb128(ti) for ti in func_type_indices),
         )
 
-        code_entries = list(PRELUDE_CODE_ENTRIES)
-        for idx, fname in enumerate(linked):
-            body_entry = self._emit_function(self.fns[fname], fn_wasm_idx, is_root=(idx == 0))
-            code_entries.append(body_entry)
+        code_entries = [*PRELUDE_CODE_ENTRIES, *bodies]
         code_sec = _wasm_section(
             10,
             uleb128(len(code_entries)) + b"".join(code_entries),
@@ -748,7 +783,7 @@ class CanonicalWasmCompiler:
                 emit_expr(chs[1], cur_scope, expected="u32")
                 out.extend(b"\x42" + sleb128(bd.array_cap))
                 if elem_p == 1:
-                    out.extend(b"\x10\x09\x30\x00\x00")
+                    out.extend(b"\x10\x09\x31\x00\x00")  # i64.load8_u
                 else:
                     out.extend(b"\x10\x08\x29\x03\x00")
                 return
@@ -1015,7 +1050,7 @@ class CanonicalWasmCompiler:
 class CanonicalWasmImage:
     """Runnable Wasmtime wrapper around a canonical binary `.wasm` module (compatible with `one_wasm.Arena`)."""
 
-    def __init__(self, catalogue: Catalogue, entry_name: str, binary: bytes, *, max_items: int = 393216) -> None:
+    def __init__(self, catalogue: Catalogue, entry_name: str, binary: bytes, *, max_items: int = 524288) -> None:
         self.library = catalogue
         self.fn = catalogue.functions[entry_name]
         self.binary = binary

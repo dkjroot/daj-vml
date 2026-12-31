@@ -1099,6 +1099,21 @@ def detect_kind(source: str, fragment: str = "auto"):
     return "module", tokens
 
 
+def format_declaration(node: Node, *, signature_only: bool = False) -> str:
+    """Render one parsed type or function for a separate compilation unit."""
+    emitter = _Emitter({})
+    if node.tag == "fn":
+        if signature_only:
+            node = Node("fn", node.at, node.value, tuple(c for c in node.children if c.tag != "block"))
+        emitter.emit_function(node)
+    else:
+        emitter.emit_type_decl(node)
+    text = _merge_comments(emitter.lines, [])
+    # The signature scanner locates bodies by their braces. In an interface
+    # the empty block is only a delimiter and is never emitted or executed.
+    return text + ("{\n}\n" if signature_only else "")
+
+
 def format_source(source: str, *, fragment: str = "auto") -> str:
     """Format Rust-style DAJ source and verify syntax-tree preservation."""
     kind, tokens = detect_kind(source, fragment)

@@ -1,6 +1,6 @@
 # Self-hosted DAJ compiler Module 3: Pass-1 module symbol, type & signature table (`sh_modtable.daj`).
 # Decomposes declaration header scanning into pure `@guaranteed` scalar-record helpers so Z3 verifies in ~2s with zero array copies.
-use sh_fmt;
+use sh_desugar;
 type ShParseErr = ShFmtErr | syntax_err(line: u32, col: u32) | dup_decl(line: u32) | unknown_type(line: u32) | table_full(line: u32) | ast_full(line: u32) valid true
 type TypeSpec = {code: u8, sym: u64, acap: u32, err_sym: u64, next_pos: u32} valid code <= 10
 type DeclScan = {err_code: u8, err_ln: u32, err_cl: u32, d_kind: u8, sym: u64, line: u32, plane: u8, has_meas: u8, has_post: u8, ret_ty: u8, ret_tsym: u64, ret_cap: u32, res_var: u64, err_tsym: u64, items_start: u32, items_end: u32, hdr_start: u32, body_start: u32, body_end: u32, next_pos: u32} valid err_code <= 4 and d_kind <= 7 and plane <= 3
@@ -169,6 +169,9 @@ fn scan_one_top_decl(toks: TokStream, start_pos: u32) -> r: DeclScan
       return sh_make_scan_err(1, tk_ln, tk_cl, start_pos);
     }
     let mut g_p: u32 = pos + 2;
+    if g_p + 1 < toks.used and toks.kinds[g_p] == 19 and (toks.kinds[g_p + 1] == 1 or toks.kws[g_p + 1] == 30) {
+      g_p = g_p + 2;
+    }
     if g_p < toks.used and toks.kinds[g_p] == 5 { g_p = g_p + 1; }
     if g_p < toks.used and toks.kinds[g_p] == 18 { g_p = g_p + 1; }
     return {err_code: 0, err_ln: 0, err_cl: 0, d_kind: 7, sym: 0, line: tk_ln, plane: 0, has_meas: 0, has_post: 0, ret_ty: 0, ret_tsym: 0, ret_cap: 0, res_var: 0, err_tsym: 0, items_start: 0, items_end: 0, hdr_start: 0, body_start: 0, body_end: 0, next_pos: g_p};

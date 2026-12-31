@@ -1,0 +1,7 @@
+fn step(x: u32) -> r: u32
+  pre x < 100
+  post r == x + 1
+{
+  let y: u32 = x + 1;
+  y
+}

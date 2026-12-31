@@ -1,0 +1,209 @@
+"""End-to-end checks through the Stage 2 Wasm toolchain and package host."""
+
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+import wasmtime
+import z3
+
+from canonical_wasm import CanonicalWasmCompiler
+from cert_checker import CertError, LinExpr
+from certificates import generate_certificate
+import daj
+from selfhost_bootstrap import compile_project_with_stage2, load_selfhost_compiler_bundle, run_compiler_arena
+from selfhost_proofs import emit_smt, encode_witness, replay_certificate
+from tree import Diagnostic
+from wasm_cap_host import HostCapabilityError, package_daj_wasm, run_daj_package
+
+EXAMPLES = Path(__file__).parent / "examples"
+STEP = (EXAMPLES / "step.daj").read_text(encoding="utf-8")
+ECHO = (EXAMPLES / "echo.daj").read_text(encoding="utf-8")
+
+
+class ToolchainTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bundle = load_selfhost_compiler_bundle()
+
+    def run_tool(self, data, entry="", mode=0):
+        return run_compiler_arena(self.bundle.stage2_image.arena, self.bundle.catalogue,
+                                  data, entry, mode=mode)
+
+    def test_desugaring_parity(self):
+        for src, entry in [
+            (ECHO, "echo"),
+            ("buf Bytes[8] of u8\n", "bytes_push"),
+            ("buf Bytes[8] of u8\n", "bytes_hash"),
+            ("buf Items[4] of u32\n", "items_set"),
+            ("refine Price = u32 valid it <= 100\n"
+             "opaque type Meter = {cost: Price} valid true\n"
+             "fn cost(m: Meter) -> r: Price\n  post r == m.cost\n{\n  m.cost\n}\n", "cost"),
+        ]:
+            with self.subTest(entry=entry):
+                result = self.run_tool(src, entry)
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(result["wasm_bytes"], CanonicalWasmCompiler([src]).compile_module(entry))
+        self.assertEqual(self.run_tool(STEP, mode=1)["wasm_bytes"].decode(), STEP)
+        self.assertFalse(self.run_tool(STEP, mode=4)["ok"])
+
+    def test_smt_for_valid_and_broken_functions(self):
+        def answers(source):
+            ctx = z3.Context()
+            return z3.z3core.Z3_eval_smtlib2_string(ctx.ref(), emit_smt(source)).split()
+        self.assertEqual(answers(STEP), ["unsat", "unsat"])
+        self.assertEqual(answers(STEP.replace("= x + 1;", "= x + 2;")), ["unsat", "sat"])
+        self.assertEqual(answers(STEP.replace("  pre x < 100\n", "")), ["sat", "unsat"])
+        self.assertEqual(answers(STEP.replace("x + 1;", "x / x;"))[0], "sat")
+        self.assertEqual(answers(STEP + STEP.replace("step", "again")), ["unsat"] * 4)
+        self.assertEqual(answers("fn invert(x: bool) -> r: bool\n  post r != x\n{\n  not x\n}\n"), ["unsat"])
+        with self.assertRaisesRegex(Diagnostic, "unsupported_vc"):
+            emit_smt(STEP.replace("  y\n", "  if x == 0 { y } else { y }\n"))
+
+    def test_binary_witness_and_tampering(self):
+        rows = [(2, LinExpr.of_var("x")), (1, LinExpr.of_var("x", -2) + 5)]
+        payload = encode_witness(rows)
+        self.assertEqual(self.run_tool(payload, mode=3)["wasm_bytes"], b"OK:5\n")
+        for bad in [payload[:-1], bytes(len(payload)), payload[:7] + bytes(8) + payload[15:],
+                    encode_witness(rows[:1]), encode_witness([(2, LinExpr.of_const(2**63))])]:
+            self.assertFalse(self.run_tool(bad, mode=3)["ok"])
+        cert = generate_certificate(STEP)
+        verdict = replay_certificate(cert, STEP)
+        self.assertGreater(verdict["stage2_farkas_nodes"], 0)
+        with self.assertRaises(CertError):
+            replay_certificate(cert, STEP.replace("= x + 1;", "= x + 2;"))
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "echo.daj"
+        self.source.write_text(ECHO, newline="\n")
+        self.pkg = self.root / "echo.dajpkg.json"
+        self.wasm = self.root / "echo.wasm"
+        (self.root / "input").mkdir()
+        (self.root / "output").mkdir()
+        (self.root / "input" / "a").write_bytes(b"abc")
+
+    def test_package_cli_and_standalone_execution(self):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(daj.main(["package", str(self.source), "--entry", "echo",
+                                       "--out", str(self.pkg)]), 0)
+        self.source.unlink()
+        with self.assertRaises(FileExistsError):
+            package_daj_wasm(self.source, "echo", self.pkg)
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(daj.main(["run-pkg", str(self.pkg), "--file-input", "b=input/a",
+                                       "--jail-dir", str(self.root), "--write-out", "output/b", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["result"], [97, 98, 99])
+        self.assertEqual((self.root / "output" / "b").read_bytes(), b"abc")
+        probe = """import sys
+from pathlib import Path
+from wasm_cap_host import run_daj_package
+assert run_daj_package(Path(sys.argv[1]), {'b':[1,2]})['result'] == [1,2]
+assert not {'z3', 'domain_library', 'canonical_wasm'} & sys.modules.keys()
+"""
+        script = self.root / "wasm_cap_host.py"
+        shutil.copyfile(Path(__file__).with_name(script.name), script)
+        subprocess.run([sys.executable, "-c", probe, str(self.pkg)], check=True, cwd=self.root)
+        args = [sys.executable, "-I", str(script), self.pkg.name, "--jail-dir", ".", "--file-input", "b=input/a"]
+        result = subprocess.run(args, check=True, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), [97, 98, 99])
+
+    def test_separate_compilation_across_source_and_linker_limits(self):
+        # 300 linked functions, all of which must be compiled and called.
+        program = "fn add0(x: u32) -> r: u32\n  post true\n{\n  x\n}\n"
+        for i in range(1, 300):
+            program += f"fn add{i}(x: u32) -> r: u32\n  post true\n{{\n  add{i-1}(x) + 1\n}}\n"
+        # Each function is small but the combined source and binary both
+        # exceed the fixed scratch buffers in the whole-module entry.
+        lets = "".join(f"  let x{j}: u32 = x{j-1} + 1;\n" for j in range(1, 105))
+        large = program.replace("  add", "  let x0: u32 = x;\n" + lets + "  add").replace("(x) + 1", "(x104) + 1")
+        self.assertGreater(len(large), 524288)
+        for source, increment in [(program, 1), (large, 105)]:
+            self.source.write_text(source, newline="\n")
+            out = self.root / ("long.wasm" if increment == 105 else "many.wasm")
+            rep = compile_project_with_stage2(self.source, "add299", wasm_out=out)
+            self.assertTrue(rep["ok"], rep.get("error"))
+            self.assertEqual(rep["linker"], "python")
+            self.assertTrue(rep["matches_python_canonical_bit_for_bit"])
+            store = wasmtime.Store()
+            module = wasmtime.Module(store.engine, out.read_bytes())
+            run = wasmtime.Instance(store, module, []).exports(store)["run"]
+            self.assertEqual(run(store, 1), 1 + increment * 299)
+            if increment == 105:
+                self.assertGreater(rep["wasm_size_bytes"], 262144)
+        self.source.write_text(program + "fn broken() -> r: u32\n  post true\n{\n  missing\n}\n", newline="\n")
+        self.assertFalse(compile_project_with_stage2(self.source, "add299")["ok"])
+
+    def test_packed_bytes_are_unsigned(self):
+        self.source.write_text("fn first(a: [1]u8) -> r: u8\n  post r == a[0]\n{\n  a[0]\n}\n", newline="\n")
+        package_daj_wasm(self.source, "first", self.pkg)
+        for value in [0, 127, 128, 255]:
+            self.assertEqual(run_daj_package(self.pkg, {"a": [value]})["result"], value)
+
+    def test_large_cli_check_format_and_proof_exports(self):
+        self.source.write_text("# " + "x" * 4800 + "\n" + STEP, newline="\n")
+        check = StringIO()
+        with redirect_stdout(check):
+            self.assertEqual(daj.main(["selfhost", "check", str(self.source), "--json"]), 0)
+        self.assertEqual(json.loads(check.getvalue())["open_proof_count"], 1)
+        self.assertEqual(daj.main(["selfhost", "fmt", str(self.source), "--check"]), 0)
+        smt = self.root / "step.smt2"
+        self.assertEqual(daj.main(["selfhost", "smt", str(self.source), "--out", str(smt)]), 0)
+        self.assertIn("(check-sat)", smt.read_text())
+        cert = self.root / "step.dajcert"
+        cert.write_text(json.dumps(generate_certificate(STEP)))
+        with redirect_stdout(StringIO()):
+            self.assertEqual(daj.main(["selfhost", "check-cert", str(self.source), "--cert", str(cert)]), 0)
+
+    def test_host_grants_quota_and_abi(self):
+        package_daj_wasm(self.source, "echo", self.pkg, max_io_bytes=4)
+        for path in ["input/../a", "input//a", "input/CON", "input/a:1", "input\\a", "output/a", "/a"]:
+            with self.subTest(path=path), self.assertRaises(HostCapabilityError):
+                run_daj_package(self.pkg, base_dir=self.root, file_inputs={"b": path})
+        with self.assertRaisesRegex(HostCapabilityError, "PERMISSION_DENIED"):
+            run_daj_package(self.pkg, file_inputs={"b": "input/a"})
+        with self.assertRaisesRegex(HostCapabilityError, "QUOTA_EXCEEDED"):
+            run_daj_package(self.pkg, base_dir=self.root, file_inputs={"b": "input/a"}, write_output_to="output/a")
+        self.assertFalse((self.root / "output" / "a").exists())
+        for bad in [[], [0] * 17, {"used": 17, "data": [0] * 16}, [True]]:
+            with self.subTest(bad=bad), self.assertRaises(HostCapabilityError):
+                run_daj_package(self.pkg, {} if bad == [] else {"b": bad})
+
+    def test_package_requires_proof_and_checks_runtime_budgets(self):
+        self.source.write_text(STEP, newline="\n")
+        with self.assertRaisesRegex(HostCapabilityError, "total entry"):
+            package_daj_wasm(self.source, "step", self.pkg)
+        self.source.write_text(ECHO.replace("r.used == b.used", "r.used == 0"), newline="\n")
+        with self.assertRaises(Diagnostic):
+            package_daj_wasm(self.source, "echo", self.pkg)
+        self.assertFalse(self.wasm.exists())
+        self.source.write_text(ECHO, newline="\n")
+        manifest = package_daj_wasm(self.source, "echo", self.pkg, fuel=1)
+        with self.assertRaisesRegex(HostCapabilityError, "FUEL"):
+            run_daj_package(self.pkg, {"b": []})
+        manifest["budgets"].update(fuel=100000, max_memory_pages=1)
+        self.pkg.write_text(json.dumps(manifest))
+        self.assertEqual(run_daj_package(self.pkg, {"b": [255]})["result"], [255])
+        manifest["budgets"]["max_memory_pages"] = 0
+        self.pkg.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(HostCapabilityError, "BAD_MANIFEST"):
+            run_daj_package(self.pkg, {"b": []})
+        manifest["budgets"]["max_memory_pages"] = 1
+        imported = wasmtime.wat2wasm('(module (import "os" "io" (func)))')
+        self.wasm.write_bytes(imported)
+        with self.assertRaisesRegex(HostCapabilityError, "INTEGRITY_MISMATCH"):
+            run_daj_package(self.pkg, {"b": []})
+        manifest.update(wasm_sha256=sha256(imported).hexdigest(), wasm_size_bytes=len(imported))
+        self.pkg.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(HostCapabilityError, "IMPORTS_FORBIDDEN"):
+            run_daj_package(self.pkg, {"b": []})

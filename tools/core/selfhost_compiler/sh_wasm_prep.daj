@@ -1,6 +1,6 @@
 # Self-hosted DAJ compiler Module 6a: LEB128 encoders, pre-order call-graph linker & AST type annotator (`sh_wasm_prep.daj`).
 use sh_verify;
-type ShCompileErr = ShCheckErr | entry_not_found(line: u32) | code_buf_full(line: u32) valid true
+type ShCompileErr = ShCheckErr | entry_not_found(line: u32) | code_buf_full(line: u32) | unsupported_vc(line: u32) valid true
 type LebBytes = {nbytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8, b8: u8, b9: u8} valid 1 <= nbytes <= 10
 type DirectCallees = {cnt: u32, ids: [128]u32} valid cnt <= 128
 type LinkPlan = {cnt: u32, decl_ids: [128]u32, wasm_idxs: [256]u32} valid cnt <= 128

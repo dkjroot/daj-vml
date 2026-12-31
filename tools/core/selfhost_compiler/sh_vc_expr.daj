@@ -1,0 +1,868 @@
+# SMT-LIB text fragments are packed seven ASCII bytes per u64.
+# Commands 0..50 index this table. Commands 51..53 emit a number, variable or expression.
+use sh_wasm;
+type SmtSpan = {off: u32, slen: u32} valid off <= 662 and slen <= 300 and off + slen <= 662
+type SmtCmdBuf = {used: u32, ops: [49152]u8, args: [49152]u64} valid used <= 49152
+type Dec20 = {nbytes: u8, hi: LebBytes, lo: LebBytes} valid 1 <= nbytes <= 20
+type ShSums = {pos_s: u64, neg_s: u64} valid true
+# 0 '(set-logic ALL)\n(define-fun daj_abs ((x Int)) Int (ite (>= x 0) x (- x)))\n(define-fun daj_tdiv ((a Int) (b Int)) Int (let ((q (div (daj_abs a) (daj_abs b)))) (ite (= (>= a 0) (>= b 0)) q (- q))))\n(define-fun daj_tmod ((a Int) (b Int)) Int (- a (* (daj_tdiv a b) b)))\n'
+# 1 ';; FN '
+# 2 '\n(push 1)\n'
+# 3 '(pop 1)\n'
+# 4 '(declare-const v_'
+# 5 ' Int)\n'
+# 6 ' Bool)\n'
+# 7 '(define-fun v_'
+# 8 ' () Int '
+# 9 ' () Bool '
+# 10 '(assert '
+# 11 ')\n'
+# 12 ' '
+# 13 ')'
+# 14 'true'
+# 15 'false'
+# 16 '(not '
+# 17 '(- '
+# 18 ';; VC '
+# 19 ' POST '
+# 20 ' ASSERT '
+# 21 ' OVERFLOW '
+# 22 ' DIV_ZERO '
+# 23 '\n(push 1)\n(assert (not '
+# 24 '))\n(check-sat)\n(pop 1)\n'
+# 25 '(and (<= 0 '
+# 26 '(and (<= (- 2147483648) '
+# 27 ') (<= '
+# 28 ' 255))'
+# 29 ' 4294967295))'
+# 30 ' 2147483647))'
+# 31 ' 18446744073709551615))'
+# 32 '(not (= '
+# 33 ' 0))'
+# 34 '(define-fun e_'
+# 35 '(+ '
+# 36 '(- '
+# 37 '(* '
+# 38 '(daj_tdiv '
+# 39 '(daj_tmod '
+# 40 '(= '
+# 41 '(distinct '
+# 42 '(< '
+# 43 '(<= '
+# 44 '(> '
+# 45 '(>= '
+# 46 '(and '
+# 47 '(or '
+# 48 '(=> '
+# 49 'v_'
+# 50 'e_'
+@guaranteed
+fn smt_tpl_chunk(idx: u32) -> r: u64
+  post idx == 0 => r == 31362664897016616
+{
+  if idx <= 46 {
+    if idx <= 22 {
+      if idx <= 10 {
+        if idx <= 4 {
+          if idx <= 1 {
+            if idx <= 0 {
+              31362664897016616
+            } else {
+              21475940829981031
+            }
+          } else {
+            if idx <= 2 {
+              29667458212694569
+            } else {
+              if idx <= 3 {
+                9128649759221102
+              } else {
+                32477792673882468
+              }
+            }
+          }
+        } else {
+          if idx <= 7 {
+            if idx <= 5 {
+              31042651241850912
+            } else {
+              if idx <= 6 {
+                32772357649672564
+              } else {
+                11294619185260576
+              }
+            }
+          } else {
+            if idx <= 8 {
+              11593390057602366
+            } else {
+              if idx <= 9 {
+                33812375524112416
+              } else {
+                28539095779715369
+              }
+            }
+          }
+        }
+      } else {
+        if idx <= 16 {
+          if idx <= 13 {
+            if idx <= 11 {
+              33044917436442982
+            } else {
+              if idx <= 12 {
+                32756007803560046
+              } else {
+                27347225549367652
+              }
+            }
+          } else {
+            if idx <= 14 {
+              11294361487558944
+            } else {
+              if idx <= 15 {
+                11586054088368226
+              } else {
+                30443417342200096
+              }
+            }
+          }
+        } else {
+          if idx <= 19 {
+            if idx <= 17 {
+              9131616540587109
+            } else {
+              if idx <= 18 {
+                28191617561748520
+              } else {
+                9134065632373345
+              }
+            }
+          } else {
+            if idx <= 20 {
+              29943430329149793
+            } else {
+              if idx <= 21 {
+                11648365559439711
+              } else {
+                32766718357612841
+              }
+            }
+          }
+        }
+      }
+    } else {
+      if idx <= 34 {
+        if idx <= 28 {
+          if idx <= 25 {
+            if idx <= 23 {
+              17495567486165093
+            } else {
+              if idx <= 24 {
+                9052485933146173
+              } else {
+                13546404701879848
+              }
+            }
+          } else {
+            if idx <= 26 {
+              12710493753977129
+            } else {
+              if idx <= 27 {
+                2860006528086304
+              } else {
+                28550371616318504
+              }
+            }
+          }
+        } else {
+          if idx <= 31 {
+            if idx <= 29 {
+              27413163195852333
+            } else {
+              if idx <= 30 {
+                9117628995231594
+              } else {
+                32772357653342248
+              }
+            }
+          } else {
+            if idx <= 32 {
+              31042650872750121
+            } else {
+              if idx <= 33 {
+                32772357649672564
+              } else {
+                11294600592173088
+              }
+            }
+          }
+        }
+      } else {
+        if idx <= 40 {
+          if idx <= 37 {
+            if idx <= 35 {
+              26857089312235562
+            } else {
+              if idx <= 36 {
+                9113991308207220
+              } else {
+                11585731761809762
+              }
+            }
+          } else {
+            if idx <= 38 {
+              9093262350170890
+            } else {
+              if idx <= 39 {
+                9122044355553290
+              } else {
+                31647724890368305
+              }
+            }
+          }
+        } else {
+          if idx <= 43 {
+            if idx <= 41 {
+              28539095779717408
+            } else {
+              if idx <= 42 {
+                27915936428289123
+              } else {
+                26870004552265327
+              }
+            }
+          } else {
+            if idx <= 44 {
+              9018372418062624
+            } else {
+              if idx <= 45 {
+                11270172097605442
+              } else {
+                12777898841105764
+              }
+            }
+          }
+        }
+      }
+    }
+  } else {
+    if idx <= 70 {
+      if idx <= 58 {
+        if idx <= 52 {
+          if idx <= 49 {
+            if idx <= 47 {
+              9112160209630566
+            } else {
+              if idx <= 48 {
+                9135216276810024
+              } else {
+                31366052212975648
+              }
+            }
+          } else {
+            if idx <= 50 {
+              28555912036229228
+            } else {
+              if idx <= 51 {
+                11575702056891506
+              } else {
+                30506389901505140
+              }
+            }
+          }
+        } else {
+          if idx <= 55 {
+            if idx <= 53 {
+              9135221193074035
+            } else {
+              if idx <= 54 {
+                24242286764240168
+              } else {
+                23735498155499587
+              }
+            }
+          } else {
+            if idx <= 56 {
+              23157172271652896
+            } else {
+              if idx <= 57 {
+                23157185087283284
+              } else {
+                19175621692181574
+              }
+            }
+          }
+        }
+      } else {
+        if idx <= 64 {
+          if idx <= 61 {
+            if idx <= 59 {
+              22326980982560329
+            } else {
+              if idx <= 60 {
+                29400345807948320
+              } else {
+                32476446918783264
+              }
+            }
+          } else {
+            if idx <= 62 {
+              31006367295890803
+            } else {
+              if idx <= 63 {
+                11270170968355951
+              } else {
+                32419561574066275
+              }
+            }
+          }
+        } else {
+          if idx <= 67 {
+            if idx <= 65 {
+              31367039686374497
+            } else {
+              if idx <= 66 {
+                27347096846803056
+              } else {
+                9074527835284590
+              }
+            }
+          } else {
+            if idx <= 68 {
+              9117624493940784
+            } else {
+              if idx <= 69 {
+                9056849617566760
+              } else {
+                14417020727865650
+              }
+            }
+          }
+        }
+      }
+    } else {
+      if idx <= 82 {
+        if idx <= 76 {
+          if idx <= 73 {
+            if idx <= 71 {
+              9052417361982518
+            } else {
+              if idx <= 72 {
+                14973287326891048
+              } else {
+                16099273131764021
+              }
+            }
+          } else {
+            if idx <= 74 {
+              14981061603113268
+            } else {
+              if idx <= 75 {
+                15538509618096425
+              } else {
+                11601171432290356
+              }
+            }
+          }
+        } else {
+          if idx <= 79 {
+            if idx <= 77 {
+              15257047628062761
+            } else {
+              if idx <= 78 {
+                15537435844031543
+              } else {
+                13851858832800048
+              }
+            }
+          } else {
+            if idx <= 80 {
+              32773616209307957
+            } else {
+              if idx <= 81 {
+                11593388583102496
+              } else {
+                31078135946815529
+              }
+            }
+          }
+        }
+      } else {
+        if idx <= 88 {
+          if idx <= 85 {
+            if idx <= 83 {
+              28464631435898213
+            } else {
+              if idx <= 84 {
+                9056849616382047
+              } else {
+                29943430329149992
+              }
+            }
+          } else {
+            if idx <= 86 {
+              11294692014847071
+            } else {
+              if idx <= 87 {
+                31364068999324004
+              } else {
+                28191616601170020
+              }
+            }
+          }
+        } else {
+          if idx <= 91 {
+            if idx <= 89 {
+              32760423165227881
+            } else {
+              if idx <= 90 {
+                17236116616521760
+              } else {
+                17238315639908384
+              }
+            }
+          } else {
+            if idx <= 92 {
+              11294614789105696
+            } else {
+              if idx <= 93 {
+                9075631641883247
+              } else {
+                1600479094
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+@guaranteed
+fn smt_tpl_span(idx: u32) -> r: SmtSpan
+  post r.off + r.slen <= 662
+{
+  if idx <= 24 {
+    if idx <= 11 {
+      if idx <= 5 {
+        if idx <= 2 {
+          if idx <= 0 {
+            {off: 0, slen: 267}
+          } else {
+            if idx <= 1 {
+              {off: 267, slen: 6}
+            } else {
+              {off: 273, slen: 10}
+            }
+          }
+        } else {
+          if idx <= 3 {
+            {off: 283, slen: 8}
+          } else {
+            if idx <= 4 {
+              {off: 291, slen: 17}
+            } else {
+              {off: 308, slen: 6}
+            }
+          }
+        }
+      } else {
+        if idx <= 8 {
+          if idx <= 6 {
+            {off: 314, slen: 7}
+          } else {
+            if idx <= 7 {
+              {off: 321, slen: 14}
+            } else {
+              {off: 335, slen: 8}
+            }
+          }
+        } else {
+          if idx <= 9 {
+            {off: 343, slen: 9}
+          } else {
+            if idx <= 10 {
+              {off: 352, slen: 8}
+            } else {
+              {off: 360, slen: 2}
+            }
+          }
+        }
+      }
+    } else {
+      if idx <= 17 {
+        if idx <= 14 {
+          if idx <= 12 {
+            {off: 362, slen: 1}
+          } else {
+            if idx <= 13 {
+              {off: 363, slen: 1}
+            } else {
+              {off: 364, slen: 4}
+            }
+          }
+        } else {
+          if idx <= 15 {
+            {off: 368, slen: 5}
+          } else {
+            if idx <= 16 {
+              {off: 373, slen: 5}
+            } else {
+              {off: 378, slen: 3}
+            }
+          }
+        }
+      } else {
+        if idx <= 20 {
+          if idx <= 18 {
+            {off: 381, slen: 6}
+          } else {
+            if idx <= 19 {
+              {off: 387, slen: 6}
+            } else {
+              {off: 393, slen: 8}
+            }
+          }
+        } else {
+          if idx <= 22 {
+            if idx <= 21 {
+              {off: 401, slen: 10}
+            } else {
+              {off: 411, slen: 10}
+            }
+          } else {
+            if idx <= 23 {
+              {off: 421, slen: 23}
+            } else {
+              {off: 444, slen: 23}
+            }
+          }
+        }
+      }
+    }
+  } else {
+    if idx <= 37 {
+      if idx <= 30 {
+        if idx <= 27 {
+          if idx <= 25 {
+            {off: 467, slen: 11}
+          } else {
+            if idx <= 26 {
+              {off: 478, slen: 24}
+            } else {
+              {off: 502, slen: 6}
+            }
+          }
+        } else {
+          if idx <= 28 {
+            {off: 508, slen: 6}
+          } else {
+            if idx <= 29 {
+              {off: 514, slen: 13}
+            } else {
+              {off: 527, slen: 13}
+            }
+          }
+        }
+      } else {
+        if idx <= 33 {
+          if idx <= 31 {
+            {off: 540, slen: 23}
+          } else {
+            if idx <= 32 {
+              {off: 563, slen: 8}
+            } else {
+              {off: 571, slen: 4}
+            }
+          }
+        } else {
+          if idx <= 35 {
+            if idx <= 34 {
+              {off: 575, slen: 14}
+            } else {
+              {off: 589, slen: 3}
+            }
+          } else {
+            if idx <= 36 {
+              {off: 592, slen: 3}
+            } else {
+              {off: 595, slen: 3}
+            }
+          }
+        }
+      }
+    } else {
+      if idx <= 43 {
+        if idx <= 40 {
+          if idx <= 38 {
+            {off: 598, slen: 10}
+          } else {
+            if idx <= 39 {
+              {off: 608, slen: 10}
+            } else {
+              {off: 618, slen: 3}
+            }
+          }
+        } else {
+          if idx <= 41 {
+            {off: 621, slen: 10}
+          } else {
+            if idx <= 42 {
+              {off: 631, slen: 3}
+            } else {
+              {off: 634, slen: 4}
+            }
+          }
+        }
+      } else {
+        if idx <= 46 {
+          if idx <= 44 {
+            {off: 638, slen: 3}
+          } else {
+            if idx <= 45 {
+              {off: 641, slen: 4}
+            } else {
+              {off: 645, slen: 5}
+            }
+          }
+        } else {
+          if idx <= 48 {
+            if idx <= 47 {
+              {off: 650, slen: 4}
+            } else {
+              {off: 654, slen: 4}
+            }
+          } else {
+            if idx <= 49 {
+              {off: 658, slen: 2}
+            } else {
+              {off: 660, slen: 2}
+            }
+          }
+        }
+      }
+    }
+  }
+}
+@guaranteed
+fn smt_set_leb_slot(lb: LebBytes, idx: u8, val: u8) -> r: LebBytes
+  post r.nbytes == lb.nbytes
+{
+  if idx <= 4 {
+    if idx == 0 { return {lb with b0: val}; }
+    if idx == 1 { return {lb with b1: val}; }
+    if idx == 2 { return {lb with b2: val}; }
+    if idx == 3 { return {lb with b3: val}; }
+    return {lb with b4: val};
+  }
+  if idx <= 7 {
+    if idx == 5 { return {lb with b5: val}; }
+    if idx == 6 { return {lb with b6: val}; }
+    return {lb with b7: val};
+  }
+  if idx == 8 { return {lb with b8: val}; }
+  {lb with b9: val}
+}
+@guaranteed
+fn smt_u64_to_dec(val: u64) -> r: Dec20
+  post 1 <= r.nbytes <= 20
+{
+  let z: LebBytes = leb_zero();
+  if val == 0 { return {nbytes: 1, hi: z, lo: {z with b0: 48}}; }
+  let mut cur: u64 = val;
+  let mut cnt: u8 = 0;
+  let mut r_hi: LebBytes = z;
+  let mut r_lo: LebBytes = z;
+  while cur > 0 and cnt < 20
+    inv cnt <= 20
+    inv cur == 0 => 1 <= cnt
+    measure 20 - cnt
+  {
+    let dig: u8 = u8(48 + cur % 10);
+    if cnt < 10 {
+      r_lo = smt_set_leb_slot(r_lo, cnt, dig);
+    } else {
+      r_hi = smt_set_leb_slot(r_hi, cnt - 10, dig);
+    }
+    cur = cur / 10;
+    cnt = cnt + 1;
+  }
+  let safe_n: u8 = if cnt == 0 { 1 } else { cnt };
+  {nbytes: safe_n, hi: r_hi, lo: r_lo}
+}
+@guaranteed
+fn smt_dec_byte(d: Dec20, idx: u32) -> r: u8
+  pre idx < u32(d.nbytes)
+  post true
+{
+  let rev: u32 = u32(d.nbytes) - 1 - idx;
+  if rev < 10 { return leb_byte_at(d.lo, rev); }
+  leb_byte_at(d.hi, rev - 10)
+}
+@guaranteed
+fn sh_read_u64_le(src: SrcBuf, off: u32) -> r: u64
+  pre off <= src.used and 8 <= src.used - off
+  post true
+{
+  let b0: u64 = u64(src.data[off]);
+  let b1: u64 = u64(src.data[off + 1]) * 256;
+  let b2: u64 = u64(src.data[off + 2]) * 65536;
+  let b3: u64 = u64(src.data[off + 3]) * 16777216;
+  let b4: u64 = u64(src.data[off + 4]) * 4294967296;
+  let b5: u64 = u64(src.data[off + 5]) * 1099511627776;
+  let b6: u64 = u64(src.data[off + 6]) * 281474976710656;
+  let b7: u64 = u64(src.data[off + 7]);
+  let lo7: u64 = b0 + b1 + b2 + b3 + b4 + b5 + b6;
+  if b7 > 255 { return lo7; }
+  if b7 > (9223372036854775807 * 2 + 1 - lo7) / 72057594037927936 {
+    return 9223372036854775807 * 2 + 1;
+  }
+  lo7 + b7 * 72057594037927936
+}
+fn sh_farkas_step(acc: ShSums, weight: u64, mag: u64, is_neg: u8) -> r: ShSums ! ShCompileErr
+  post r is ok(nx) => weight >= 1 and nx.pos_s >= acc.pos_s and nx.neg_s >= acc.neg_s
+{
+  if weight == 0 { return err(type_mismatch(1)); }
+  if mag == 0 { return ok(acc); }
+  if mag > (9223372036854775807 * 2 + 1) / weight { return err(num_overflow(1, 1)); }
+  let prod: u64 = weight * mag;
+  if is_neg == 0 {
+    if acc.pos_s > 9223372036854775807 * 2 + 1 - prod {
+      return err(num_overflow(1, 1));
+    }
+    return ok({pos_s: acc.pos_s + prod, neg_s: acc.neg_s});
+  }
+  if acc.neg_s > 9223372036854775807 * 2 + 1 - prod { return err(num_overflow(1, 1)); }
+  ok({pos_s: acc.pos_s, neg_s: acc.neg_s + prod})
+}
+fn verify_farkas_cert_bytes(src: SrcBuf) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => 4 <= wb.used and wb.used <= 262144
+{
+  if src.used < 7 { return err(syntax_err(1, 1)); }
+  if src.data[0] != 68 or src.data[1] != 65 or src.data[2] != 74 or src.data[3] != 67 or src.data[4] != 1 {
+    return err(syntax_err(1, 1));
+  }
+  let n_rows: u32 = u32(src.data[5]);
+  let n_vars: u32 = u32(src.data[6]);
+  if n_rows == 0 or n_rows > 64 or n_vars > 32 { return err(table_full(1)); }
+  let row_stride: u32 = 17 + n_vars * 9;
+  let expected_len: u32 = 7 + n_rows * row_stride;
+  if src.used != expected_len { return err(syntax_err(1, 2)); }
+  let mut r_chk: u32 = 0;
+  while r_chk < n_rows
+    inv r_chk <= n_rows and n_rows <= 64 and row_stride == 17 + n_vars * 9 and n_vars <= 32
+    inv 7 + n_rows * row_stride == src.used
+    measure n_rows - r_chk
+  {
+    let r_off: u32 = 7 + r_chk * row_stride;
+    let w_val: u64 = sh_read_u64_le(src, r_off);
+    if w_val == 0 or src.data[r_off + 8] > 1 { return err(type_mismatch(r_chk + 1)); }
+    r_chk = r_chk + 1;
+  }
+  let mut vj: u32 = 0;
+  while vj < n_vars
+    inv vj <= n_vars and n_vars <= 32 and n_rows <= 64 and row_stride == 17 + n_vars * 9
+    inv 7 + n_rows * row_stride == src.used
+    measure n_vars - vj
+  {
+    let mut acc: ShSums = {pos_s: 0, neg_s: 0};
+    let mut ri: u32 = 0;
+    while ri < n_rows
+      inv ri <= n_rows and vj < n_vars and n_vars <= 32 and n_rows <= 64
+      inv row_stride == 17 + n_vars * 9 and 7 + n_rows * row_stride == src.used
+      measure n_rows - ri
+    {
+      let r_off: u32 = 7 + ri * row_stride;
+      let w_val: u64 = sh_read_u64_le(src, r_off);
+      let c_off: u32 = r_off + 17 + vj * 9;
+      let c_neg: u8 = src.data[c_off];
+      if c_neg > 1 { return err(syntax_err(ri + 1, vj + 1)); }
+      let c_mag: u64 = sh_read_u64_le(src, c_off + 1);
+      acc = try sh_farkas_step(acc, w_val, c_mag, c_neg);
+      ri = ri + 1;
+    }
+    if acc.pos_s != acc.neg_s { return err(type_mismatch(vj + 100)); }
+    vj = vj + 1;
+  }
+  let mut c_acc: ShSums = {pos_s: 0, neg_s: 0};
+  let mut cri: u32 = 0;
+  while cri < n_rows
+    inv cri <= n_rows and n_rows <= 64 and n_vars <= 32
+    inv row_stride == 17 + n_vars * 9 and 7 + n_rows * row_stride == src.used
+    measure n_rows - cri
+  {
+    let r_off: u32 = 7 + cri * row_stride;
+    let w_val: u64 = sh_read_u64_le(src, r_off);
+    let c_neg: u8 = src.data[r_off + 8];
+    let c_mag: u64 = sh_read_u64_le(src, r_off + 9);
+    c_acc = try sh_farkas_step(c_acc, w_val, c_mag, c_neg);
+    cri = cri + 1;
+  }
+  if c_acc.pos_s <= c_acc.neg_s { return err(type_mismatch(999)); }
+  let margin: u64 = c_acc.pos_s - c_acc.neg_s;
+  let d_m: Dec20 = smt_u64_to_dec(margin);
+  let mut out: [262144]u8 = zeros(262144);
+  out[0] = 79;
+  out[1] = 75;
+  out[2] = 58;
+  let mut pos: u32 = 3;
+  let dn: u32 = u32(d_m.nbytes);
+  let mut di: u32 = 0;
+  while di < dn
+    inv di <= dn and dn <= 20 and pos == 3 + di
+    measure dn - di
+  {
+    out[pos] = smt_dec_byte(d_m, di);
+    pos = pos + 1;
+    di = di + 1;
+  }
+  out[pos] = 10;
+  pos = pos + 1;
+  ok({used: pos, data: out})
+}
+fn serialize_smt_cmds(cmds: SmtCmdBuf) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => wb.used <= 262144
+{
+  let mut out: [262144]u8 = zeros(262144);
+  let mut pos: u32 = 0;
+  let mut ci: u32 = 0;
+  while ci < cmds.used
+    inv ci <= cmds.used and pos <= 262144
+    measure cmds.used - ci
+  {
+    let op: u8 = cmds.ops[ci];
+    if op <= 50 {
+      let sp: SmtSpan = smt_tpl_span(u32(op));
+      if pos > 262144 - sp.slen { return err(code_buf_full(1)); }
+      let mut bi: u32 = 0;
+      while bi < sp.slen
+        inv bi <= sp.slen and sp.off + sp.slen <= 662 and pos + (sp.slen - bi) <= 262144
+        measure sp.slen - bi
+      {
+        let ix: u32 = sp.off + bi;
+        out[pos] = ds_unpack7(smt_tpl_chunk(ix / 7), ix % 7);
+        pos = pos + 1;
+        bi = bi + 1;
+      }
+    } else {
+      if pos > 262122 { return err(code_buf_full(1)); }
+      if op >= 52 {
+        out[pos] = if op == 52 { 118 } else { 101 };
+        out[pos + 1] = 95;
+        pos = pos + 2;
+      }
+      let d: Dec20 = smt_u64_to_dec(cmds.args[ci]);
+      let mut bi: u32 = 0;
+      while bi < u32(d.nbytes)
+        inv bi <= u32(d.nbytes) and pos + (u32(d.nbytes) - bi) <= 262144
+        measure u32(d.nbytes) - bi
+      {
+        out[pos] = smt_dec_byte(d, bi);
+        pos = pos + 1;
+        bi = bi + 1;
+      }
+    }
+    ci = ci + 1;
+  }
+  ok({used: pos, data: out})
+}
