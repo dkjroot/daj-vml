@@ -1,0 +1,5 @@
+fn is_even(x: u32) -> r: bool
+  post r == (x % 2 == 0)
+{
+  x % 2 == 0
+}

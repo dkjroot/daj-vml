@@ -180,6 +180,7 @@ assert not {'z3', 'domain_library', 'canonical_wasm'} & sys.modules.keys()
         result = compile_project_with_stage2(self.source, "wide", wasm_out=self.wasm)
         self.assertTrue(result["ok"], result.get("error"))
         self.assertTrue(result["matches_python_canonical_bit_for_bit"])
+        self.assertEqual(result["linker"], "stage2")
         store = wasmtime.Store()
         module = wasmtime.Module(store.engine, self.wasm.read_bytes())
         run = wasmtime.Instance(store, module, []).exports(store)["run"]

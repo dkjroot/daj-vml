@@ -29,6 +29,7 @@ def main() -> int:
     parser.add_argument("--with-proof", action="store_true", help="require Z3 and run proof tests")
     parser.add_argument("--with-wasm", action="store_true", help="include proofs, Wasmtime and bundled Chromium")
     parser.add_argument("--with-gpu", action="store_true", help="include Wasm and require a physical WebGPU adapter")
+    parser.add_argument("--with-native", action="store_true", help="build the native DAJ kit and test Python-free child processes")
     parser.add_argument("--no-browser", action="store_true",
                         help="skip Playwright loopback browser tests in socket-restricted sandboxes")
     checks = CHECKS.copy()
@@ -157,6 +158,9 @@ def main() -> int:
                            TOOLS / "core"))
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],
                        TOOLS / "core"))
+    if options.with_native:
+        checks.append(("native DAJ bootstrap and applications", [sys.executable, "-m", "unittest", "-q",
+                       "test_m73_native"], TOOLS / "core"))
     failed = []
     for name, cmd, cwd in checks:
         result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")

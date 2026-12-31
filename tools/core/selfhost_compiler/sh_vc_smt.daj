@@ -353,6 +353,47 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   if result.used == 0 or result.data[0] != 40 { return err(code_buf_full(1)); }
   ok(result)
 }
+# The native scalar launcher must know the exact argument and result types.
+# Never expose an entry whose preconditions it cannot check.
+fn scalar_entry_abi(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => wb.used > 0 and 1 <= wb.data[0] <= 5
+{
+  let toks: TokStream = try desugar_and_lex_512k(src);
+  let mt: ModTable = try parse_module_table(toks);
+  let f: u32 = mt_lookup_decl(mt, entry_sym);
+  if f >= mt.decl_count or mt.d_kinds[f] != 4 { return err(entry_not_found(1)); }
+  let line: u32 = mt.d_lines[f];
+  let rtype: u8 = mt.d_ret_ty[f];
+  if rtype == 0 or rtype > 5 or mt.d_err_tsym[f] != 0 {
+    return err(unsupported_codegen(line));
+  }
+  let mut h: u32 = mt.d_hdr_start[f];
+  let stop: u32 = mt.d_body_start[f];
+  if h > stop or stop > toks.used { return err(syntax_err(line, 1)); }
+  while h < stop
+    inv h <= stop
+    measure stop - h
+  {
+    if toks.kws[h] == 18 { return err(unsupported_vc(toks.lines[h])); }
+    h = h + 1;
+  }
+  let mut data: [262144]u8 = zeros(262144);
+  let first: u32 = mt.d_first_item[f];
+  let count: u32 = mt.d_item_cnt[f];
+  if first > 2048 or count > 2048 - first { return err(table_full(line)); }
+  let mut i: u32 = 0;
+  while i < count
+    inv i <= count and first + count <= 2048
+    measure count - i
+  {
+    let ty: u8 = mt.it_tys[first + i];
+    if ty == 0 or ty > 5 { return err(unsupported_codegen(line)); }
+    data[i + 1] = ty;
+    i = i + 1;
+  }
+  data[0] = rtype;
+  ok({used: count + 1, data: data})
+}
 fn selfhost_toolchain_run(mode: u8, src: SrcBuf, entry_sym: u64, indices: [256]u32) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => wb.used <= 262144
 {
@@ -381,6 +422,10 @@ fn selfhost_toolchain_run(mode: u8, src: SrcBuf, entry_sym: u64, indices: [256]u
   if mode == 4 {
     let obj: WasmBin = try compile_daj_object(src, entry_sym, indices);
     return ok(obj);
+  }
+  if mode == 5 {
+    let abi: WasmBin = try scalar_entry_abi(src, entry_sym);
+    return ok(abi);
   }
   if mode != 3 { return err(unsupported_vc(1)); }
   let cert_wb: WasmBin = try verify_farkas_cert_bytes(src);

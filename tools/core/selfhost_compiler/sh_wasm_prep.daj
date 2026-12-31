@@ -2,8 +2,8 @@
 use sh_verify;
 type ShCompileErr = ShCheckErr | entry_not_found(line: u32) | code_buf_full(line: u32) | unsupported_codegen(line: u32) | unsupported_vc(line: u32) valid true
 type LebBytes = {nbytes: u8, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8, b8: u8, b9: u8} valid 1 <= nbytes <= 10
-type DirectCallees = {cnt: u32, ids: [128]u32} valid cnt <= 128
-type LinkPlan = {cnt: u32, decl_ids: [128]u32, wasm_idxs: [256]u32} valid cnt <= 128
+type DirectCallees = {cnt: u32, ids: [256]u32} valid cnt <= 256
+type LinkPlan = {cnt: u32, decl_ids: [256]u32, wasm_idxs: [256]u32} valid cnt <= 256
 type AstTypes = {ty_c: [12288]u8, ty_s: [12288]u64, ty_k: [12288]u32, err_s: [12288]u64} valid true
 @guaranteed
 fn encode_leb128(val: u64, mode: u8) -> r: LebBytes
@@ -103,16 +103,16 @@ fn encode_leb128(val: u64, mode: u8) -> r: LebBytes
 @guaranteed
 fn scan_fn_direct_callees(mt: ModTable, ast: FnAst) -> r: DirectCallees
   pre ast.root_blk < ast.used
-  post r.cnt <= 128
+  post r.cnt <= 256
 {
-  let mut ids: [128]u32 = zeros(128);
+  let mut ids: [256]u32 = zeros(256);
   let mut cnt: u32 = 0;
   let mut stk: [2048]u32 = zeros(2048);
   stk[0] = ast.root_blk;
   let mut sp: u32 = 1;
   let mut steps: u32 = 0;
   while sp > 0 and steps < 65536
-    inv sp <= 2048 and cnt <= 128 and steps <= 65536
+    inv sp <= 2048 and cnt <= 256 and steps <= 65536
     measure 65536 - steps
   {
     steps = steps + 1;
@@ -171,11 +171,11 @@ fn scan_fn_direct_callees(mt: ModTable, ast: FnAst) -> r: DirectCallees
             } else {
               if ast.ops[n] == 0 {
                 let cid: u32 = mt_lookup_decl(mt, ast.syms[n]);
-                if cid < mt.decl_count and mt.d_kinds[cid] == 4 and cnt < 128 {
+                if cid < mt.decl_count and mt.d_kinds[cid] == 4 and cnt < 256 {
                   let mut dup: bool = false;
                   let mut di: u32 = 0;
                   while di < cnt
-                    inv di <= cnt and cnt < 128
+                    inv di <= cnt and cnt < 256
                     measure cnt - di
                   {
                     if ids[di] == cid { dup = true; }
@@ -310,14 +310,14 @@ fn scan_fn_direct_callees(mt: ModTable, ast: FnAst) -> r: DirectCallees
   {cnt: cnt, ids: ids}
 }
 fn collect_linked_fns(toks: TokStream, mt: ModTable, entry_sym: u64) -> r: LinkPlan ! ShCompileErr
-  post r is ok(lp) => 1 <= lp.cnt and lp.cnt <= 128
+  post r is ok(lp) => 1 <= lp.cnt and lp.cnt <= 256
 {
   let entry_d: u32 = mt_lookup_decl(mt, entry_sym);
   if entry_d >= mt.decl_count or mt.d_kinds[entry_d] != 4 {
     return err(entry_not_found(1));
   }
   let mut seen: [256]u8 = zeros(256);
-  let mut decl_ids: [128]u32 = zeros(128);
+  let mut decl_ids: [256]u32 = zeros(256);
   let mut wasm_idxs: [256]u32 = zeros(256);
   let mut dfs_stk: [2048]u32 = zeros(2048);
   dfs_stk[0] = entry_d;
@@ -327,14 +327,14 @@ fn collect_linked_fns(toks: TokStream, mt: ModTable, entry_sym: u64) -> r: LinkP
   let mut err_k: u8 = 0;
   let mut err_ln: u32 = 1;
   while err_k == 0 and dfs_sp > 0 and steps < 2048
-    inv dfs_sp <= 2048 and cnt <= 128 and steps <= 2048
+    inv dfs_sp <= 2048 and cnt <= 256 and steps <= 2048
     measure 2048 - steps
   {
     steps = steps + 1;
     dfs_sp = dfs_sp - 1;
     let fd: u32 = dfs_stk[dfs_sp];
     if fd < mt.decl_count and seen[fd] == 0 {
-      if cnt >= 128 {
+      if cnt >= 256 {
         err_k = 1;
         err_ln = mt.d_lines[fd];
       } else {
@@ -350,7 +350,7 @@ fn collect_linked_fns(toks: TokStream, mt: ModTable, entry_sym: u64) -> r: LinkP
         } else {
           let f_ast: FnAst = try parse_token_slice_ast(toks, b_s, b_e, true);
           let dc: DirectCallees = scan_fn_direct_callees(mt, f_ast);
-          if dc.cnt == 128 or dfs_sp + dc.cnt > 2048 {
+          if dc.cnt == 256 or dfs_sp + dc.cnt > 2048 {
             err_k = 1;
             err_ln = mt.d_lines[fd];
           } else {

@@ -13,6 +13,7 @@ tools/core/.runs/
 *.wasm
 *.dajpkg.json
 /outputs/*.wgsl
+/outputs/native/
 __pycache__/
 .venv/
 

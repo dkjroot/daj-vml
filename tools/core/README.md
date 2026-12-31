@@ -13,6 +13,8 @@ certificate checker, compile unified `.daj` modules through SSA VIR to
 [experimental ISO C99 emitter](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests),
 or run the [self-hosted 3-stage DAJ-to-Wasm compiler](#multi-module-daj-builds-daj-3-stage-wasm-bootstrap).
 
+If you want to build an executable, [try the native driver](#try-the-native-daj-driver).
+
 ## Run it
 
 Start at the repository root with Python 3.11 or later. The basic checks,
@@ -2414,7 +2416,7 @@ The self-hosted front-end is part of a verified
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 85 verified functions):**
+- **Twelve Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 86 verified functions):**
   [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
@@ -2463,6 +2465,93 @@ Linux
 .venv/bin/python tools/core/daj.py selfhost bootstrap
 .venv/bin/python tools/core/daj.py selfhost compile tools/core/selfhost_compiler/sh_fmt.daj --entry format_source_128k --wasm-out sh_fmt.wasm
 ~~~
+
+## Try the native DAJ driver
+
+If someone has given you a native kit for your machine, put it in
+`outputs/native` and skip the bootstrap. The kit includes the DAJ compiler
+as `stage2.wasm`, a small C++ driver, a program launcher, Wasmtime and Z3.
+Use a kit you trust. The driver runs the compiler it finds beside it.
+
+To make the kit from scratch you need Python 3.11 or later and the
+[Wasm dependencies](#build-and-run-wasm). You can skip the browser install.
+On Windows x64 install Visual Studio 2022 or Build Tools with Desktop
+development with C++. On Linux use a C++17 compiler and binutils, for
+example `build-essential` and `binutils` on Ubuntu. Build on the target
+platform. Use a fresh directory and run from the repository root.
+
+Windows bootstrap (PowerShell)
+
+~~~powershell
+.venv\Scripts\python.exe tools\core\bootstrap_native.py --out outputs\native
+~~~
+
+Linux bootstrap
+
+~~~bash
+.venv/bin/python tools/core/bootstrap_native.py --out outputs/native
+~~~
+
+The bootstrap verifies the DAJ compiler, builds the native host and asks
+it to reproduce the compiler twice with only the kit on its search path.
+Everything below runs without Python. Use fresh names for outputs.
+
+Windows (PowerShell)
+
+~~~powershell
+$daj = ".\outputs\native\daj.exe"
+& $daj bootstrap tools\core\selfhost_compiler\sh_vc_smt.daj --out outputs\native\next.wasm
+& $daj fmt tools\core\examples\is_even.daj
+& $daj check tools\core\examples\step.daj
+& $daj compile tools\core\examples\step.daj --entry step --out outputs\native\step.wasm
+& $daj build tools\core\examples\is_even.daj --entry is_even --exe outputs\native\even.exe
+.\outputs\native\even.exe 42
+~~~
+
+Linux
+
+~~~bash
+daj=./outputs/native/daj
+"$daj" bootstrap tools/core/selfhost_compiler/sh_vc_smt.daj --out outputs/native/next.wasm
+"$daj" fmt tools/core/examples/is_even.daj
+"$daj" check tools/core/examples/step.daj
+"$daj" compile tools/core/examples/step.daj --entry step --out outputs/native/step.wasm
+"$daj" build tools/core/examples/is_even.daj --entry is_even --exe outputs/native/even
+./outputs/native/even 42
+~~~
+
+The answer should be `true`. Try 43. To run it elsewhere, copy the
+executable and the Wasmtime shared library beside it (`_wasmtime.dll` on
+Windows or the Wasmtime `.so` and any matching symlink on Linux). The
+launcher contains the compiled Wasm and argument types. It doesn't need
+Z3, the compiler or the source files.
+
+To repeat the Linux isolation check, install Bubblewrap and run
+`bash tools/core/native/check-isolated.sh outputs/native` from the
+repository root. This needs unprivileged user namespaces. The script
+gives DAJ a minimal filesystem without Python or network access, rebuilds
+the compiler, compares it with the seed and uses the new compiler to
+build the example. It runs the program twice in a separate filesystem
+without the compiler, source files or Z3.
+
+- `fmt` writes formatted source to standard output. `bootstrap` checks that
+  the newly compiled compiler reproduces itself. It doesn't prove the
+  compiler's contracts again.
+- `compile` emits import-free Wasm for the Stage 2 language subset. It
+  follows `use` from the entry directory and checks types. **It doesn't
+  discharge proofs.** The native driver grows whole-module working space
+  by rebuilding the compiler and checking that it reproduces itself.
+  The reference driver also checks enlarged compilers with Z3 and has a
+  separate linker for projects that won't fit in Wasm32 memory.
+- `smt` prints the [Stage 2 proof queries](#stage-2-proofs-and-wasm-packages).
+  `check` asks Z3 to answer them. `build --exe` requires every answer to
+  be `unsat`. These commands currently cover straight-line integer and
+  boolean code. Unsupported proofs stop the build.
+- The launcher accepts decimal `u8`, `u32`, `i32`, `u64` and `true` or
+  `false`. An entry must accept all values of its argument types.
+  [step.daj](examples/step.daj) has a precondition so you can check it
+  but can't use it as a command-line entry. Use the reference tools for
+  general proofs, file capabilities, packages and GPU programs.
 
 ## Stage 2 proofs and Wasm packages
 
@@ -2554,8 +2643,7 @@ the values you actually use.
 `selfhost compile` tries the whole project first. If it runs out of room,
 DAJ checks and compiles one function at a time. Python supplies the call
 indices, builds the Wasm sections and checks the result byte for byte.
-This also handles functions with more parameters than the bootstrap
-compiler's prebuilt set of Wasm signatures.
+The DAJ linker now generates wider function signatures itself.
 
 If a single function and its interfaces still won't fit, the driver asks
 DAJ to build a compiler with larger working arrays. Z3 verifies that

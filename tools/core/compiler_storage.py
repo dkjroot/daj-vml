@@ -19,11 +19,11 @@ _SITES = {
     "sh_parser": {1000: 4, 1024: 29, 12288: 155, 524288: 3},
     "sh_check": {256: 23, 1000: 2, 2048: 85, 12288: 7, 524288: 3},
     "sh_verify": {256: 1, 2048: 3},
-    "sh_wasm_prep": {256: 24, 2048: 58, 12288: 15, 65536: 3, 524288: 3},
+    "sh_wasm_prep": {256: 40, 2048: 58, 12288: 15, 65536: 3, 524288: 3},
     "sh_wasm_fn": {256: 15, 2048: 31, 12288: 5, 65500: 7, 65536: 10, 524288: 3, 524300: 6},
-    "sh_wasm": {256: 1, 65536: 1, 258000: 5, 262144: 11},
+    "sh_wasm": {256: 2, 2048: 5, 65536: 1, 258000: 5, 262144: 26},
     "sh_vc_expr": {49152: 3, 262122: 1, 262144: 10},
-    "sh_vc_smt": {256: 1, 2048: 9, 49100: 1, 49136: 1, 49140: 1, 49148: 1, 49152: 13, 262144: 5},
+    "sh_vc_smt": {256: 1, 2048: 12, 49100: 1, 49136: 1, 49140: 1, 49148: 1, 49152: 13, 262144: 7},
 }
 
 # Preserve space for headers, final instructions and one-past-end cursors.
@@ -32,18 +32,25 @@ _BASE = {524289: 524288, 524284: 524288, 524300: 524288, 65500: 65536,
 _TOKEN = re.compile(r'#.*|"[^"\n]*"|\b[0-9]+\b')
 
 
-def specialize(module: str, source: str, factor: int) -> str:
+def storage_sites(module: str, source: str):
+    """Reviewed source offsets and growth increments, also used by the native host."""
     expected = _SITES[module]
     seen = Counter()
-
-    def resize(match):
+    sites = []
+    for match in _TOKEN.finditer(source):
         text = match[0]
-        if not text.isdecimal() or (n := int(text)) not in expected:
-            return text
-        seen[n] += 1
-        return str(n + _BASE.get(n, n) * (factor - 1))
-
-    result = _TOKEN.sub(resize, source)
+        if text.isdecimal() and (n := int(text)) in expected:
+            seen[n] += 1
+            sites.append((match.start(), match.end(), n, _BASE.get(n, n)))
     if seen != expected:
         raise ValueError(f"Review compiler storage in {module}: {dict(seen)}")
-    return result
+    return sites
+
+
+def specialize(module: str, source: str, factor: int) -> str:
+    parts = []
+    pos = 0
+    for start, stop, n, stride in storage_sites(module, source):
+        parts.extend((source[pos:start], str(n + stride * (factor - 1))))
+        pos = stop
+    return "".join([*parts, source[pos:]])

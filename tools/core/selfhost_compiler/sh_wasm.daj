@@ -228,80 +228,154 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
   out[6] = 0;
   out[7] = 0;
   let mut pos: u32 = 8;
-  # 2. Fixed Type Section (161 bytes = 23 chunks of 7 bytes)
-  let mut tc_i: u32 = 0;
-  let mut tc_rem: u32 = 161;
-  while tc_i < 23 and tc_rem > 0
-    inv tc_i <= 23 and tc_rem <= 161 and pos == 8 + (161 - tc_rem)
-    measure 23 - tc_i
+  # Keep the original 19 signatures and append wider arities in ascending order.
+  # Index extras by arity minus one. Every parameter occupies a module item.
+  let mut extras: [2048]u32 = zeros(2048);
+  let mut max_arity: u32 = 12;
+  let mut fi: u32 = 0;
+  while fi < lp.cnt
+    inv fi <= lp.cnt and 12 <= max_arity and max_arity <= 2048
+    measure lp.cnt - fi
   {
-    let cw: u64 = type_sec_chunk(tc_i);
-    let mut jb: u32 = 0;
-    while jb < 7 and tc_rem > 0
-      inv jb <= 7 and tc_rem <= 161 and pos == 8 + (161 - tc_rem)
-      measure 7 - jb
-    {
-      out[pos] = ds_unpack7(cw, jb);
-      pos = pos + 1;
-      tc_rem = tc_rem - 1;
-      jb = jb + 1;
+    let fd: u32 = lp.decl_ids[fi];
+    if fd >= mt.decl_count { return err(syntax_err(1, 1)); }
+    let arity: u32 = mt.d_item_cnt[fd];
+    if arity > 2048 { return err(table_full(1)); }
+    if arity > 12 {
+      extras[arity - 1] = 1;
+      if arity > max_arity { max_arity = arity; }
     }
-    tc_i = tc_i + 1;
+    fi = fi + 1;
   }
-  # 3. Function Section (Section 3): 17 prelude funcs + lp.cnt user funcs
   let total_fns: u32 = 17 + lp.cnt;
   let cnt_leb: LebBytes = encode_leb128(u64(total_fns), 0);
-  let fsec_pay_len: u32 = u32(cnt_leb.nbytes) + total_fns;
-  let fsec_len_leb: LebBytes = encode_leb128(u64(fsec_pay_len), 0);
-  let zseg: EmitSeg = seg_none();
-  let fs_hdr0: EmitSeg = seg_with_leb(1, 3, 0, 0, 0, 0, 0, 0, fsec_len_leb);
-  let fs_hdr1: EmitSeg = seg_with_leb(0, 0, 0, 0, 0, 0, 0, 0, cnt_leb);
-  let fs_hdr_len: u32 = seg_len(fs_hdr0) + seg_len(fs_hdr1);
-  let base_fhi: u32 = pos;
-  let mut fhi: u32 = 0;
-  while fhi < fs_hdr_len
-    inv fhi <= fs_hdr_len and fs_hdr_len <= 34 and 8 <= base_fhi and base_fhi <= 169 and pos == base_fhi + fhi
-    measure fs_hdr_len - fhi
+  let mut sec: u32 = 0;
+  while sec < 2
+    inv sec <= 2 and 8 <= pos and pos <= 262144
+    measure 2 - sec
   {
-    out[pos] = seg4_byte_at(fs_hdr0, fs_hdr1, zseg, zseg, fhi);
-    pos = pos + 1;
-    fhi = fhi + 1;
+    let mut payload: [262144]u8 = zeros(262144);
+    let mut size: u32 = 0;
+    let mut entries: u32 = 19;
+    if sec == 0 {
+      # Skip the old section id, length and signature count.
+      while size < 157
+        inv size <= 157
+        measure 157 - size
+      {
+        let off: u32 = size + 4;
+        payload[size] = ds_unpack7(type_sec_chunk(off / 7), off % 7);
+        size = size + 1;
+      }
+      let mut ai: u32 = 12;
+      while ai < max_arity
+        inv ai <= max_arity and entries <= 19 + ai and size <= 262144
+        measure max_arity - ai
+      {
+        if extras[ai] != 0 {
+          extras[ai] = entries;
+          entries = entries + 1;
+          let ar: LebBytes = encode_leb128(u64(ai + 1), 0);
+          if size + ai + 14 > 262144 { return err(code_buf_full(1)); }
+          payload[size] = 96;
+          size = size + 1;
+          let mut k: u32 = 0;
+          while k < u32(ar.nbytes)
+            inv k <= u32(ar.nbytes) and size + ai + 13 <= 262144 + k
+            measure u32(ar.nbytes) - k
+          {
+            payload[size] = leb_byte_at(ar, k);
+            size = size + 1;
+            k = k + 1;
+          }
+          let mut left: u32 = ai + 1;
+          while left > 0
+            inv left <= ai + 1 and size + left + 2 <= 262144
+            measure left
+          {
+            payload[size] = 126;
+            size = size + 1;
+            left = left - 1;
+          }
+          payload[size] = 1;
+          payload[size + 1] = 126;
+          size = size + 2;
+        }
+        ai = ai + 1;
+      }
+    } else {
+      entries = total_fns;
+      while size < 17
+        inv size <= 17
+        measure 17 - size
+      {
+        payload[size] = prelude_func_type_idx(size);
+        size = size + 1;
+      }
+      let mut ui: u32 = 0;
+      while ui < lp.cnt
+        inv ui <= lp.cnt and size <= 262144
+        measure lp.cnt - ui
+      {
+        let f: u32 = lp.decl_ids[ui];
+        if f >= mt.decl_count { return err(syntax_err(1, 1)); }
+        let n: u32 = mt.d_item_cnt[f];
+        if n > 2048 { return err(table_full(1)); }
+        let idx: u32 = if n <= 12 { 6 + n } else { extras[n - 1] };
+        let ti: LebBytes = encode_leb128(u64(idx), 0);
+        let mut j: u32 = 0;
+        while j < u32(ti.nbytes)
+          inv j <= u32(ti.nbytes) and size <= 262144
+          measure u32(ti.nbytes) - j
+        {
+          if size == 262144 { return err(code_buf_full(1)); }
+          payload[size] = leb_byte_at(ti, j);
+          size = size + 1;
+          j = j + 1;
+        }
+        ui = ui + 1;
+      }
+    }
+    let count: LebBytes = encode_leb128(u64(entries), 0);
+    let length: LebBytes = encode_leb128(u64(size + u32(count.nbytes)), 0);
+    let id: u8 = if sec == 0 { 1 } else { 3 };
+    let head: EmitSeg = seg_with_leb(1, id, 0, 0, 0, 0, 0, 0, length);
+    let hlen: u32 = seg_len(head);
+    let stop: u32 = hlen + u32(count.nbytes) + size;
+    let mut j: u32 = 0;
+    while j < stop
+      inv j <= stop and 8 <= pos and pos <= 262144
+      measure stop - j
+    {
+      if pos == 262144 { return err(code_buf_full(1)); }
+      out[pos] = if j < hlen {
+        seg_byte_at(head, j)
+      } else {
+        if j < hlen + u32(count.nbytes) {
+          leb_byte_at(count, j - hlen)
+        } else {
+          payload[j - hlen - u32(count.nbytes)]
+        }
+      };
+      pos = pos + 1;
+      j = j + 1;
+    }
+    sec = sec + 1;
   }
-  let base_pfi: u32 = pos;
-  let mut pfi: u32 = 0;
-  while pfi < 17
-    inv pfi <= 17 and 8 <= base_pfi and base_pfi <= 203 and pos == base_pfi + pfi
-    measure 17 - pfi
-  {
-    out[pos] = prelude_func_type_idx(pfi);
-    pos = pos + 1;
-    pfi = pfi + 1;
-  }
-  let base_ufi: u32 = pos;
-  let mut ufi: u32 = 0;
-  while ufi < lp.cnt
-    inv ufi <= lp.cnt and lp.cnt <= 128 and 8 <= base_ufi and base_ufi <= 220 and pos == base_ufi + ufi
-    measure lp.cnt - ufi
-  {
-    let fd: u32 = lp.decl_ids[ufi];
-    if fd >= mt.decl_count or mt.d_item_cnt[fd] > 12 { return err(code_buf_full(1)); }
-    out[pos] = u8(6 + mt.d_item_cnt[fd]);
-    pos = pos + 1;
-    ufi = ufi + 1;
-  }
+  if pos > 262144 - 117 { return err(code_buf_full(1)); }
   # 4. Fixed Memory + Global + Export Sections (117 bytes = 17 chunks of 7 bytes)
   let base_after_fsec: u32 = pos;
   let mut mg_i: u32 = 0;
   let mut mg_rem: u32 = 117;
   while mg_i < 17 and mg_rem > 0
-    inv mg_i <= 17 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 348
+    inv mg_i <= 17 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 262144 - 117
     inv pos == base_after_fsec + (117 - mg_rem)
     measure 17 - mg_i
   {
     let cw: u64 = mem_glob_exp_chunk(mg_i);
     let mut jb: u32 = 0;
     while jb < 7 and mg_rem > 0
-      inv jb <= 7 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 348
+      inv jb <= 7 and mg_rem <= 117 and 8 <= base_after_fsec and base_after_fsec <= 262144 - 117
       inv pos == base_after_fsec + (117 - mg_rem)
       measure 7 - jb
     {
@@ -418,7 +492,7 @@ fn compile_daj_object(src: SrcBuf, entry_sym: u64, indices: [256]u32) -> r: Wasm
   let checked: CheckSummary = try check_and_verify_module(toks, mt, fd);
   if checked.fn_count != 1 { return err(entry_not_found(ln)); }
   let aty: AstTypes = try annotate_fn_ast_types(mt, fd, ast);
-  let lp: LinkPlan = {cnt: 0, decl_ids: zeros(128), wasm_idxs: indices};
+  let lp: LinkPlan = {cnt: 0, decl_ids: zeros(256), wasm_idxs: indices};
   let fc: FnCode = try emit_fn_code(mt, lp, fd, indices[fd] == 17, ast, aty);
   let mut out: [262144]u8 = zeros(262144);
   let mut i: u32 = 0;

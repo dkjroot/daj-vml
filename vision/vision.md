@@ -1140,6 +1140,48 @@ The [self-hosted compiler](../tools/core/README.md#how-large-can-a-program-be)
 can now rebuild itself with more scratch space for a single large function.
 The driver verifies the larger compiler and checks binary parity before use.
 
+### Milestone 73. Develop and deploy without Python
+
+A DAJ installation should be able to build its own successor and ordinary
+applications on a clean machine. Python can seed the first compiler and
+serve as a separate reference implementation. No installed or bundled
+Python interpreter should be needed after that.
+
+The [native driver](../tools/core/README.md#try-the-native-daj-driver) is
+the first part of this milestone. DAJ generates Wasm signatures for wide
+functions, describes scalar entry points, generates proof queries and
+rebuilds the compiler. The C++ host handles local files, Wasmtime and Z3.
+The full verifier, separate linker, capability packages and GPU toolchain
+still need the reference tools.
+
+The acceptance test is a clean Windows machine and a clean Linux machine
+without Python. On each, install the published kit offline, rebuild the
+compiler twice from source and compare bytes. Use the rebuilt compiler to
+format, check, prove, test, build and run representative multi-module
+projects including the standard library, host tools and GPU examples.
+Check failed proofs, malformed inputs, denied capabilities and builds
+that need more workspace. Copy the applications and their declared
+runtime dependencies to a second clean machine and run them without the
+compiler, solver or development tools. Test the reference implementation
+separately for parity. An isolated search path is an early regression
+check and cannot establish the clean-machine result.
+
+### Standard library and local model follow-ups
+
+- Implement a pure DAJ HTTP/1.1 request and response parser and framer
+  over [NetStream](../tools/core/layer0/net.spec.daj). Check fragmented
+  reads, ambiguous lengths, chunk boundaries and premature EOF. Move
+  framing and integrity checks out of the Python host. Cover SHA-256,
+  HMAC and authenticated encryption with independent known-answer tests.
+  Keep functional proofs and evidence of constant-time behaviour on
+  each target separate.
+- Refresh the [seven-kind training kit](../tools/core/README.md#verified-layer-1-standard-library-and-7-kind-training-kit)
+  with M57–M69 examples including host recursion, properties, models,
+  derived codecs and imports. Run the [24 GB local QLoRA experiment](../tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace)
+  on an open-weight base model. Use the same held-out tasks and budgets
+  for the base and tuned models, with and without the reference card.
+  Report verified completions and repairs separately.
+
 ### Long-term goal: DAJ builds DAJ
 
 Rewrite the whole DAJ toolchain in DAJ, including the parser, type checker,
