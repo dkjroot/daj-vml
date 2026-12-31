@@ -16,6 +16,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import time
+from tempfile import NamedTemporaryFile
 import z3
 
 from core_ir import Domain, Function, type_name, walk
@@ -25,6 +26,27 @@ from domain_run import Machine
 
 
 PROOF_RULE_VERSION = "daj-proof-rules-v1"
+
+
+def write_cache_json(path: Path, data: dict) -> None:
+    """Replace an index atomically, tolerating briefly open Windows handles."""
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    stream = NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(text.encode("utf-8"))
+        for delay in (0.01, 0.03, 0.09):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32):
+                    raise
+                time.sleep(delay)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def referenced_types(fn: Function, types: dict[str, Domain]) -> dict[str, str]:
@@ -119,13 +141,7 @@ class ProofCache:
 
     def store_raw(self, key: str, report: dict) -> None:
         p = self._entry_path(key)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"proof_key": key, "report": report}, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        tmp.replace(p)
+        write_cache_json(p, {"proof_key": key, "report": report})
 
     def _load_index(self) -> dict[str, dict]:
         if not self._index_path.exists():
@@ -133,9 +149,7 @@ class ProofCache:
         return json.loads(self._index_path.read_text(encoding="utf-8"))
 
     def _save_index(self, index: dict[str, dict]) -> None:
-        tmp = self._index_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        tmp.replace(self._index_path)
+        write_cache_json(self._index_path, index)
 
     def explain_invalidation(self, fn_name: str, components: dict) -> list[str]:
         index = self._load_index()

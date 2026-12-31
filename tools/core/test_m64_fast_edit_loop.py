@@ -20,6 +20,32 @@ from tree import Diagnostic
 
 class FastEditLoopTests(unittest.TestCase):
 
+    def test_cache_retries_temporary_windows_locks_and_preserves_old_data(self):
+        from unittest.mock import patch
+        from proof_cache import write_cache_json
+
+        locked = PermissionError("open handle")
+        locked.winerror = 5
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "index.json"
+            replace = Path.replace
+            attempts = []
+
+            def after_unlock(src, dest):
+                attempts.append(src)
+                if len(attempts) == 1:
+                    raise locked
+                return replace(src, dest)
+
+            with patch.object(Path, "replace", after_unlock):
+                write_cache_json(path, {"keys": ["old"]})
+                self.assertEqual(len(attempts), 2)
+            with patch.object(Path, "replace", autospec=True, side_effect=locked):
+                with self.assertRaises(PermissionError):
+                    write_cache_json(path, {"keys": ["new"]})
+            self.assertEqual(json.loads(path.read_text()), {"keys": ["old"]})
+            self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
     def test_split_frontend_and_proof_passes_modular_rechecks_and_open_proof_honesty(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

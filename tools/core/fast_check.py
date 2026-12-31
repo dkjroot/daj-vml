@@ -40,7 +40,7 @@ from host_grants import GrantRequest
 from library_io import read
 from parser import parse
 from planes import infer_function_plane
-from proof_cache import ProofCache, compute_proof_key
+from proof_cache import ProofCache, compute_proof_key, write_cache_json
 from tree import At, Diagnostic, Node
 from unified_frontend import (
     AdtInfo,
@@ -413,13 +413,7 @@ class FastEditSession:
         if self._fe_disk_path is None:
             return
         self._fe_disk_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._fe_disk_path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"keys": sorted(self._disk_fe_keys)}, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        tmp.replace(self._fe_disk_path)
+        write_cache_json(self._fe_disk_path, {"keys": sorted(self._disk_fe_keys)})
 
     def close(self) -> None:
         if self._executor is not None:
