@@ -6,7 +6,7 @@ DAJ uses Rust-style syntax. It is built for a workflow where a human decides wha
 
 ## Main features
 
-These cover the full DAJ design across what runs today and what is planned:
+Everything below runs end to end in the repository today:
 
 - **Verifiable contracts and proofs.** Functions declare preconditions, postconditions, loop invariants and state-change frames. Implementations come with machine-checked proofs, and integer proofs can be saved as standalone `.dajcert` certificates that verify without an SMT solver installed.
 - **Interfaces are enough to use a library.** A module's interface states its validated types, contracts, required capabilities and error set. Callers and agents work from compact body-free interface views (under a quarter of the full source tokens) without reading implementation code.
@@ -29,7 +29,7 @@ DAJ separates those jobs. The human is the **designer**, deciding behaviour and 
 
 ## What's implemented and what's still to do
 
-DAJ is currently a Python 3.11 prototype toolchain, test suite and local model-training kit rather than a production compiler. Each link below jumps to a runnable walkthrough.
+DAJ now has a full end-to-end verified pipeline—from `.daj` specs, Z3 proofs, solver-free `.dajcert` certificates and offline MCP agent tooling through SSA VIR to WebAssembly, WebGPU/WGSL and a self-hosted 3-stage DAJ-to-Wasm compiler—alongside end-to-end sample apps, verified CLI tools and a local model-training kit. Python 3.11+ still drives the outer CLI, Z3 obligation generation, WGSL/platform lowering and host shims while the remaining compiler passes move into DAJ, so it is a working reference and bootstrap compiler rather than a finished standalone production release. Each link below jumps to a runnable walkthrough.
 
 ### Implemented today
 
@@ -44,14 +44,14 @@ DAJ is currently a Python 3.11 prototype toolchain, test suite and local model-t
 
 ### Still to do
 
-- **Native compiler and wider automatic proofs.** Replace the Python prototype drivers with a fast native toolchain and discharge more proof obligations automatically without helper lemmas.
+- **Retiring the Python driver and completing self-hosting ("DAJ builds DAJ").** Move the remaining Python-driven passes—`[n, m]T` size polymorphism, `arena`/`buf`/`symmap` and `@derive` lowering, `persist`/`migrate`/`scope` synthesis, VIR optimisations, `@device` WGSL emission, solver/certificate orchestration and the CLI/MCP server—into the self-hosted `.daj` compiler, lift its fixed static buffer caps, and pair it with a small audited standalone Wasmtime/WebGPU capability host (`daj build --exe`) so projects build and run without Python installed.
+- **Wider automatic proofs and Core mechanisation.** Discharge more proof obligations (quantified arrays, nonlinear bounds and richer invariants) automatically without helper `lemma`s, widen solver-free `.dajcert` certificates beyond linear integer arithmetic, and mechanise the Core soundness proof.
 - **Standard-library breadth and external tool comparisons.** Fill out standard-library modules for HTTP/1.1–2, general relational SQL, retained UI widgets, verified TLS/cryptography and arbitrary-size streaming/compression, and run head-to-head `daj bench-tools` comparisons on Windows and Linux hosts with `ripgrep`, `jq`, `fd` and a C compiler on `PATH`.
 - **Completed local-model training runs.** Run full QLoRA and reinforcement-learning passes on a 24 GB GPU so a local open-weight model beats the base model plus reference card on held-out verified tasks and repairs without human help.
-- **Wider self-hosting ("DAJ builds DAJ").** Extend the self-hosted `.daj` compiler beyond the 9-module `.wasm` fixed-point subset to cover full solver/certificate proof discharge, VIR optimisations, WGSL `@device` emission, capability-shimmed CLI/MCP host drivers and further mechanisation of Core.
 
 ## Trying it out
 
-You need Python 3.11 or newer. The interpreter, contract checker and default test suite use only the Python standard library, with no model, extra packages or downloads.
+You need Python 3.11 or newer for the outer `daj` CLI driver. The reference interpreter, contract checker and default test suite use only the Python standard library (with no model, extra packages or downloads); installing the optional Z3, Wasmtime and WebGPU packages enables the full proof, Wasm, self-hosting bootstrap and GPU pipeline.
 
 ### Run a `.daj` example
 

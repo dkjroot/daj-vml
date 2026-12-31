@@ -7,9 +7,11 @@ and on the server.
 The quickest way to see what this does is to run binary search, change
 the input and try it again. Write new code in Rust-style DAJ. We've kept
 the old spelling for replaying the Stage 0 comparison.
-There's a Python interpreter and a [Wasm compiler](#build-and-run-wasm)
-for the pure Core subset. The [Stage 0 language](../stage0/card.md)
-also describes features the compiler doesn't handle yet.
+From `daj.py` you can run the Core interpreter, Z3 verifier and `.dajcert`
+certificate checker, compile unified `.daj` modules through SSA VIR to
+[WebAssembly](#build-and-run-wasm), [WebGPU / WGSL](#run-a-kernel) and the
+[experimental ISO C99 emitter](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests),
+or run the [self-hosted 3-stage DAJ-to-Wasm compiler](#multi-module-daj-builds-daj-3-stage-wasm-bootstrap).
 
 ## Run it
 

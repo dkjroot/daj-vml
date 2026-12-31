@@ -1,12 +1,14 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit, [reference toolchain](../tools/core/README.md),
-[Wasm compiler](core.md#first-wasm-compiler), [WebGPU kernels](core.md#verified-integer-kernels),
+Status: draft vision, December 2026. The Stage 0 kit, [verified toolchain](../tools/core/README.md),
+[Wasm compiler](core.md#first-wasm-compiler),
+[3-stage self-hosted DAJ-to-Wasm compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap),
+[WebGPU kernels](core.md#verified-integer-kernels),
 [local order desk](../tools/core/README.md#run-the-order-desk),
 [Spec Studio](../tools/core/README.md#self-hosted-daj-in-daj-bootstrap-and-spec-studio-workbench),
 [paper-trading bot](../tools/core/README.md#run-the-verified-paper-trading-bot) and
 [24 GB QLoRA training setup](../tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace)
-run in the Python prototype today. A production compiler and general verifier remain proposals.
+all run end to end today (driven from Python 3.11+ alongside Z3 and Wasmtime). Retiring the Python outer driver into a standalone production release and widening automatic verification remain active work.
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
