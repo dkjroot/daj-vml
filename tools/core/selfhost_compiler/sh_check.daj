@@ -156,6 +156,11 @@ fn plan_eval_expr(mt: ModTable, ast: FnAst, fn_idx: u32, n: u32, exp_c: u8, exp_
   let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
   let fn_plane: u8 = mt.d_plane[fn_idx];
   let fn_has_meas: bool = mt.d_has_meas[fn_idx] == 1;
+  if ntag == 36 {
+    let b: u32 = ast.lefts[n];
+    if b >= n or ast.tags[b] != 35 { return ep_err(2, nln); }
+    return {err_code: 0, err_ln: 0, add_vc: 1, bind_ok: 0, push_v: 0, vc: 0, vs: 0, vk: 0, w_cnt: 5, w0: ws(20, 0, 0, n, 0, 0, 0, ast.syms[n], nln), w1: ws(2, 2, 0, 0, 0, 0, 0, 0, nln), w2: ws(1, 2, 0, ast.rights[b], 0, 0, 0, 0, nln), w3: ws(2, 2, 0, 0, 0, 0, 0, 0, nln), w4: ws(1, 2, 0, ast.lefts[b], 0, 0, 0, 0, nln)};
+  }
   if ntag == 1 {
     let v64: u64 = ast.nums[n];
     let out_c: u8 = if 1 <= exp_c <= 4 { exp_c } else { 2 };
@@ -465,6 +470,37 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
             sc_caps[sc_cnt] = fn_ret_k;
             sc_muts[sc_cnt] = 0;
             sc_cnt = sc_cnt + 1;
+          }
+          if ntag == 14 and ast.ops[fn0] != 1 and include_res_var {
+            let source_sym: u64 = if ast.ops[fn0] == 2 { fn_err_s } else { fn_ret_s };
+            let adt: u32 = mt_lookup_decl(mt, source_sym);
+            if adt >= mt.decl_count or mt.d_kinds[adt] != 3 {
+              err_kind = 2;
+              err_ln = ast.lines[fn0];
+            } else {
+              let slot: u32 = mt_find_adt_variant(mt, adt, ast.syms[fn0]);
+              let mut b: u32 = ast.rights[fn0];
+              let mut ix: u32 = slot;
+              while b < fn0 and err_kind == 0
+                inv fn0 < ast.used and sc_cnt <= 256 and ix <= 2048
+                measure 4294967295 - b
+              {
+                if slot >= 2048 or ix >= 2048 - 1 or sc_cnt >= 256 or ast.rights[b] <= b {
+                  err_kind = if sc_cnt >= 256 { 9 } else { 2 };
+                  err_ln = ast.lines[fn0];
+                  b = fn0;
+                } else {
+                  ix = ix + 1;
+                  sc_syms[sc_cnt] = ast.syms[b];
+                  sc_tys[sc_cnt] = mt.it_tys[ix];
+                  sc_tsyms[sc_cnt] = mt.it_tsyms[ix];
+                  sc_caps[sc_cnt] = mt.it_caps[ix];
+                  sc_muts[sc_cnt] = 0;
+                  sc_cnt = sc_cnt + 1;
+                  b = ast.rights[b];
+                }
+              }
+            }
           }
           if pl.push_v == 1 {
             if vsp >= 2048 {
@@ -1431,14 +1467,67 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
                 }
               }
             } else {
-              if fk == 19 and vsp < 2048 {
-                vs_c[vsp] = fc1;
-                vs_s[vsp] = fs0;
-                vs_k[vsp] = fn0;
-                vsp = vsp + 1;
+              if fk == 20 {
+                if fn0 >= ast.used or wsp + 4 > 2048 or sc_cnt >= 256 {
+                  err_kind = 9;
+                } else {
+                  let mut q: u32 = 0;
+                  while q < sc_cnt
+                    inv q <= sc_cnt and sc_cnt < 256
+                    measure sc_cnt - q
+                  {
+                    if sc_syms[q] == fs0 { err_kind = 2; }
+                    q = q + 1;
+                  }
+                  if not is_contract {
+                    let mut stop: u32 = fn0 + 1;
+                    while stop < ast.used and (ast.tags[stop] < 21 or ast.tags[stop] > 30)
+                      inv stop <= ast.used
+                      measure ast.used - stop
+                    {
+                      stop = stop + 1;
+                    }
+                    if stop >= ast.used or ast.tags[stop] != 26 and ast.tags[stop] != 30 {
+                      err_kind = 2;
+                    }
+                  }
+                  wk_kind[wsp] = 17;
+                  wk_n0[wsp] = sc_cnt;
+                  wsp = wsp + 1;
+                  wk_kind[wsp] = 19;
+                  wk_c1[wsp] = 5;
+                  wk_s0[wsp] = 0;
+                  wk_n0[wsp] = 0;
+                  wsp = wsp + 1;
+                  wk_kind[wsp] = 2;
+                  wk_c1[wsp] = 5;
+                  wk_s0[wsp] = 0;
+                  wk_n0[wsp] = 0;
+                  wk_ln[wsp] = fln;
+                  wsp = wsp + 1;
+                  wk_kind[wsp] = 1;
+                  wk_c1[wsp] = 5;
+                  wk_s0[wsp] = 0;
+                  wk_n0[wsp] = ast.rights[fn0];
+                  wk_n1[wsp] = 0;
+                  wsp = wsp + 1;
+                  sc_syms[sc_cnt] = fs0;
+                  sc_tys[sc_cnt] = 2;
+                  sc_tsyms[sc_cnt] = 0;
+                  sc_caps[sc_cnt] = 0;
+                  sc_muts[sc_cnt] = 0;
+                  sc_cnt = sc_cnt + 1;
+                }
               } else {
-                err_kind = 9;
-                err_ln = fln;
+                if fk == 19 and vsp < 2048 {
+                  vs_c[vsp] = fc1;
+                  vs_s[vsp] = fs0;
+                  vs_k[vsp] = fn0;
+                  vsp = vsp + 1;
+                } else {
+                  err_kind = 9;
+                  err_ln = fln;
+                }
               }
             }
           }

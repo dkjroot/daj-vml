@@ -1119,7 +1119,7 @@ Three of Blood's ideas aren't being adopted:
 
 The [thirteen-module compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
 adds integer buffers, scalar refinements and opaque type representations.
-All 94 functions take part in the verified build. Stage 2 can emit one
+All 99 functions take part in the verified build. Stage 2 can emit one
 function at a time for projects that exceed its whole-program buffers.
 The host supplies the call indices and assembles the result in this case.
 The normal bootstrap still rebuilds the whole compiler in DAJ.
@@ -1127,7 +1127,7 @@ The normal bootstrap still rebuilds the whole compiler in DAJ.
 [Proof export and packages](../tools/core/README.md#stage-2-proofs-and-wasm-packages)
 cover SMT-LIB generation, replay of Farkas witnesses and a
 Python Wasmtime host for trusted local packages. General proof generation,
-the full CLI and the separate linker still use Python.
+the full CLI and JSON packages still use Python.
 
 Program size should depend on the resources available to build it. A
 compiler's initial buffer size, a convenient test case or a proof budget
@@ -1147,21 +1147,19 @@ applications on a clean machine. Python can seed the first compiler and
 serve as a separate reference implementation. No installed or bundled
 Python interpreter should be needed after that.
 
-The [native driver](../tools/core/README.md#try-the-native-daj-driver) is
-the first part of this milestone. DAJ generates Wasm signatures for wide
-functions, describes scalar entry points and rebuilds the compiler.
-It verifies cross-module calls, branches, mutable locals, early returns,
-loop induction and explicit measures for direct and mutual recursion.
-It checks array bounds and the validity of nested records at construction
-and update. A record can hold fixed-size arrays of scalars. The verifier
-checks that each validity predicate is safe to evaluate before relying
-on it. Entries with preconditions get a separately verified input
-predicate. The native `run` command and built programs use the same launcher logic. The C++
-host handles local files, Wasmtime and Z3.
-The native verifier still lacks general proof support for arrays of
-records, payload variants, quantified formulas, calls inside contracts and stack
-bounds. The separate linker, capability packages and GPU toolchain also
-need the reference tools.
+The [native driver](../tools/core/README.md#try-the-native-daj-driver) can
+rebuild the compiler, link separate function bodies, prove contracts,
+run inline examples and build standalone applications. DAJ checks
+arrays of records, bounded quantifiers, payloads and early returns
+through `try`. Preconditions can call helpers. An optional frame budget
+checks the measure of each recursive component.
+
+The native host includes a byte-buffer file launcher and an optional
+hardware WebGPU launcher for independent integer map lanes. It uses
+Wasmtime and Z3. The [offline checks](../tools/core/README.md#running-the-kit-offline)
+exercise the kit and the application-only directory separately.
+Wider language coverage, certificate tooling, JSON packages and
+other GPU operations still need the reference implementation.
 
 The acceptance test is a clean Windows machine and a clean Linux machine
 without Python. On each, install the published kit offline, rebuild the

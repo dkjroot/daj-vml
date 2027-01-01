@@ -73,7 +73,7 @@ def msvc_env():
     return dict(s.split("=", 1) for s in result.splitlines() if "=" in s and not s.startswith("="))
 
 
-def compile_host(work, dest, wasm, solver, include):
+def compile_host(work, dest, wasm, solver, include, with_gpu=False):
     if WINDOWS:
         env = {k.upper(): v for k, v in msvc_env().items()}
         compiler = Path(shutil.which("cl.exe", path=env["PATH"]))
@@ -98,14 +98,45 @@ def compile_host(work, dest, wasm, solver, include):
         runtime = [f"-l:{wasm.name}"]
         proofs = [f"-l:{solver.name}"]
 
-    for name, filename, libs in [("runner", "daj-runner.bin", runtime),
-                                 ("daj", COMMAND, runtime + proofs)]:
+    targets = [("runner", "daj-runner.bin", runtime), ("daj", COMMAND, runtime + proofs)]
+    if with_gpu:
+        resources = Path(importlib.metadata.distribution("wgpu").locate_file("wgpu/resources"))
+        gpu = resources / ("wgpu_native-release.dll" if WINDOWS else "libwgpu_native-release.so")
+        shutil.copy2(gpu, dest)
+        if WINDOWS:
+            common.append(f"/I{resources}")
+            libs = [import_lib(gpu, NATIVE / "gpu_runner.cpp", r"\bwgpu[A-Z]\w+")]
+        else:
+            common.append(f"-I{resources}")
+            libs = [f"-l:{gpu.name}", "-ldl"]
+        targets.append(("gpu_runner", "daj-gpu.bin", runtime + libs))
+    for name, filename, libs in targets:
         target = dest / filename
         output = [f"/Fe:{target}"] if WINDOWS else ["-o", target]
         subprocess.run([*common, *output, NATIVE / f"{name}.cpp", *libs], cwd=work, env=env, check=True)
 
 
-def build(dest, *, cache_dir=None):
+def offline_sources(dest, bundle):
+    """Include just the DAJ sources used to rebuild and exercise this kit."""
+    compiler = dest / "compiler"
+    compiler.mkdir()
+    for _, path, text in bundle.dag_modules:
+        (compiler / path.name).write_text(text, encoding="utf-8", newline="\n")
+    samples = dest / "samples"
+    samples.mkdir()
+    for name in ("step", "advance", "echo", "rows", "filled", "checked_steps", "parity",
+                 "snapshot", "guarded_step", "is_even", "capped", "distance", "fill"):
+        shutil.copyfile(NATIVE.parent / "examples" / f"{name}.daj", samples / f"{name}.daj")
+    for name in ("gcd_u32", "clamp_u32"):
+        shutil.copyfile(NATIVE.parent / "stdlib" / f"{name}.daj", samples / f"{name}.daj")
+    for name in ("average", "luma", "invert", "savings"):
+        shutil.copyfile(NATIVE.parent / "examples/kernels" / f"{name}.daj", samples / f"{name}.daj")
+    script = "check-kit.ps1" if WINDOWS else "check-kit.sh"
+    shutil.copy2(NATIVE / script, dest / script)
+    return compiler
+
+
+def build(dest, *, cache_dir=None, with_gpu=False):
     if sys.platform not in ("win32", "linux") or sys.byteorder != "little":
         raise RuntimeError("Native bootstrap supports Windows x64 and little-endian Linux")
     bundle = load_selfhost_compiler_bundle(cache_dir=cache_dir)
@@ -127,7 +158,7 @@ def build(dest, *, cache_dir=None):
             match = re.search(r"SONAME.*\[(.+?)\]", dynamic)
             if match and match[1] != library.name:
                 (dest / match[1]).symlink_to(library.name)
-    for package in ("wasmtime", "z3-solver"):
+    for package in ["wasmtime", "z3-solver"] + (["wgpu"] if with_gpu else []):
         for file in importlib.metadata.files(package) or []:
             if file.name.lower().startswith("license"):
                 shutil.copyfile(file.locate(), dest / f"{package}-LICENSE.txt")
@@ -136,12 +167,9 @@ def build(dest, *, cache_dir=None):
     with TemporaryDirectory() as temp:
         work = Path(temp)
         (work / "compiler_abi.hpp").write_text(compiler_header(bundle), encoding="utf-8", newline="\n")
-        compile_host(work, dest, runtime, solver, z3_dir / "include")
+        compile_host(work, dest, runtime, solver, z3_dir / "include", with_gpu)
         # Require the new driver to reproduce the verified seed twice before use.
-        source = work / "compiler"
-        source.mkdir()
-        for _, path, text in bundle.dag_modules:
-            (source / path.name).write_text(text, encoding="utf-8", newline="\n")
+        source = offline_sources(dest, bundle)
         clean = {"PATH": str(dest), **{k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ}}
         rebuilt = work / "rebuilt.wasm"
         subprocess.run([dest / COMMAND, "bootstrap", source / "sh_vc_smt.daj", "--out", rebuilt],
@@ -155,5 +183,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="fresh output directory")
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--with-gpu", action="store_true", help="include the native WebGPU launcher")
     args = parser.parse_args()
-    build(args.out, cache_dir=args.cache_dir)
+    build(args.out, cache_dir=args.cache_dir, with_gpu=args.with_gpu)

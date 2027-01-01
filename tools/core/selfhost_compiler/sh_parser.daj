@@ -3,7 +3,7 @@
 use sh_modtable;
 type FnAst = {used: u32, root_blk: u32, tags: [12288]u8, ops: [12288]u8, tys: [12288]u8, lines: [12288]u32, nums: [12288]u64, syms: [12288]u64, tsyms: [12288]u64, lefts: [12288]u32, rights: [12288]u32, extras: [12288]u32} valid used <= 12288 and root_blk <= 12288
 type AtomStep = {err_code: u8, err_ln: u32, err_cl: u32, emit_tag: u8, emit_op: u8, emit_ln: u32, emit_num: u64, emit_sym: u64, emit_tsym: u64, push_ck: u8, ck_op1: u8, ck_op2: u8, ck_minp: u8, ck_n0: u32, ck_n1: u32, ck_n2: u32, ck_s0: u64, ck_s1: u64, ck_ln: u32, next_pos: u32, next_minp: u8, next_mode: u8} valid err_code <= 2 and 1 <= next_mode <= 3
-type IsPatScan = {ok_flag: u8, pat_op: u8, pat_sym: u64, b_cnt: u8, b0: u64, b1: u64, b2: u64, b3: u64, bl0: u32, bl1: u32, bl2: u32, bl3: u32, next_pos: u32} valid ok_flag <= 1 and b_cnt <= 4
+type IsPatScan = {ok_flag: u8, pat_op: u8, pat_sym: u64, b_cnt: u32, first_binder: u32, next_pos: u32} valid ok_flag <= 1 and b_cnt <= 12288
 @shared
 @guaranteed
 fn sh_bin_prec(k: u8, kw: u8) -> r: u8
@@ -141,6 +141,15 @@ fn step_parse_atom(toks: TokStream, pos: u32, end_pos: u32, cur_minp: u8) -> r: 
     }
     return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: tk_ln, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: 6, ck_op1: 8, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: ty_s, ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 2, next_minp: 1, next_mode: 1};
   }
+  # A quantified clause has a u32 index and a half-open range.
+  # Parse the bounds before bringing the binder into scope.
+  if tk_k == 1 and pos + 3 < end_pos and toks.kinds[pos + 1] == 1 and (toks.syms[pos] == 2016757332 or toks.syms[pos] == 2016757859) {
+    let short: bool = toks.kinds[pos + 2] == 29;
+    if not short and (toks.kinds[pos + 2] != 1 or toks.syms[pos + 2] != 1478499641) {
+      return sh_atom_err(1, tk_ln, tk_cl, pos);
+    }
+    return {err_code: 0, err_ln: 0, err_cl: 0, emit_tag: 0, emit_op: 0, emit_ln: 0, emit_num: 0, emit_sym: 0, emit_tsym: 0, push_ck: if short { 20 } else { 19 }, ck_op1: if toks.syms[pos] == 2016757332 { 1 } else { 2 }, ck_op2: 0, ck_minp: cur_minp, ck_n0: 12288, ck_n1: 12288, ck_n2: 0, ck_s0: toks.syms[pos + 1], ck_s1: 0, ck_ln: tk_ln, next_pos: pos + 3, next_minp: 1, next_mode: 1};
+  }
   if tk_k == 1 {
     let id_s: u64 = toks.syms[pos];
     if pos + 1 < end_pos and toks.kinds[pos + 1] == 10 {
@@ -157,10 +166,10 @@ fn step_parse_atom(toks: TokStream, pos: u32, end_pos: u32, cur_minp: u8) -> r: 
 @guaranteed
 fn scan_is_pattern(toks: TokStream, pos: u32, end_pos: u32) -> r: IsPatScan
   pre pos < end_pos and end_pos <= toks.used
-  post r.ok_flag <= 1 and r.b_cnt <= 4
+  post r.ok_flag <= 1 and r.b_cnt <= 12288
   post r.ok_flag == 1 => pos < r.next_pos and r.next_pos <= end_pos
 {
-  let bad: IsPatScan = {ok_flag: 0, pat_op: 0, pat_sym: 0, b_cnt: 0, b0: 0, b1: 0, b2: 0, b3: 0, bl0: 0, bl1: 0, bl2: 0, bl3: 0, next_pos: pos};
+  let bad: IsPatScan = {ok_flag: 0, pat_op: 0, pat_sym: 0, b_cnt: 0, first_binder: 0, next_pos: pos};
   if pos + 1 >= end_pos { return bad; }
   let mut p_cur: u32 = pos + 1;
   let ptk_k: u8 = toks.kinds[p_cur];
@@ -169,7 +178,7 @@ fn scan_is_pattern(toks: TokStream, pos: u32, end_pos: u32) -> r: IsPatScan
     if p_cur + 3 >= end_pos or toks.kinds[p_cur + 1] != 10 or toks.kinds[p_cur + 2] != 1 or toks.kinds[p_cur + 3] != 11 {
       return bad;
     }
-    return {ok_flag: 1, pat_op: 1, pat_sym: toks.syms[p_cur + 2], b_cnt: 0, b0: 0, b1: 0, b2: 0, b3: 0, bl0: 0, bl1: 0, bl2: 0, bl3: 0, next_pos: p_cur + 4};
+    return {ok_flag: 1, pat_op: 1, pat_sym: toks.syms[p_cur + 2], b_cnt: 0, first_binder: 0, next_pos: p_cur + 4};
   }
   let is_err_w: bool = ptk_k == 3 and ptk_kw == 23;
   let pat_op: u8 = if is_err_w { 2 } else { 3 };
@@ -183,64 +192,31 @@ fn scan_is_pattern(toks: TokStream, pos: u32, end_pos: u32) -> r: IsPatScan
   if p_cur >= end_pos or toks.kinds[p_cur] != 1 { return bad; }
   let pat_sym: u64 = toks.syms[p_cur];
   p_cur = p_cur + 1;
-  let mut b_cnt: u8 = 0;
-  let mut b0: u64 = 0;
-  let mut b1: u64 = 0;
-  let mut b2: u64 = 0;
-  let mut b3: u64 = 0;
-  let mut bl0: u32 = 0;
-  let mut bl1: u32 = 0;
-  let mut bl2: u32 = 0;
-  let mut bl3: u32 = 0;
+  let mut b_cnt: u32 = 0;
+  let first_binder: u32 = p_cur + 1;
   if p_cur < end_pos and toks.kinds[p_cur] == 10 {
-    let pb_start: u32 = p_cur + 1;
-    let mut pb_pos: u32 = pb_start;
-    while pb_pos < end_pos and toks.kinds[pb_pos] != 11
-      inv pb_start <= pb_pos and pb_pos <= end_pos and b_cnt <= 4
-      measure end_pos - pb_pos
+    p_cur = p_cur + 1;
+    while p_cur < end_pos and toks.kinds[p_cur] != 11
+      inv pos < p_cur and p_cur <= end_pos and b_cnt <= 12288
+      measure end_pos - p_cur
     {
-      if toks.kinds[pb_pos] != 1 or b_cnt >= 4 { return bad; }
-      let bs: u64 = toks.syms[pb_pos];
-      let bl: u32 = toks.lines[pb_pos];
-      if b_cnt == 0 {
-        b0 = bs;
-        bl0 = bl;
-      } else {
-        if b_cnt == 1 {
-          b1 = bs;
-          bl1 = bl;
-        } else {
-          if b_cnt == 2 {
-            b2 = bs;
-            bl2 = bl;
-          } else {
-            b3 = bs;
-            bl3 = bl;
-          }
-        }
-      }
+      if toks.kinds[p_cur] != 1 or b_cnt >= 12288 { return bad; }
       b_cnt = b_cnt + 1;
-      pb_pos = pb_pos + 1;
-      if pb_pos < end_pos and toks.kinds[pb_pos] == 16 { pb_pos = pb_pos + 1; }
+      p_cur = p_cur + 1;
+      if p_cur < end_pos and toks.kinds[p_cur] != 11 {
+        if toks.kinds[p_cur] != 16 { return bad; }
+        p_cur = p_cur + 1;
+        if p_cur >= end_pos or toks.kinds[p_cur] == 11 { return bad; }
+      }
     }
-    if pb_pos >= end_pos or toks.kinds[pb_pos] != 11 { return bad; }
-    p_cur = pb_pos + 1;
-  } else {
-    let g_start: u32 = p_cur;
-    let mut g_pos: u32 = g_start;
-    while g_pos + 1 < end_pos and toks.kinds[g_pos] == 39 and toks.kinds[g_pos + 1] == 1
-      inv g_start <= g_pos and g_pos <= end_pos
-      measure end_pos - g_pos
-    {
-      g_pos = g_pos + 2;
-    }
-    p_cur = g_pos;
+    if p_cur >= end_pos or b_cnt == 0 { return bad; }
+    p_cur = p_cur + 1;
   }
   if is_err_w {
     if p_cur >= end_pos or toks.kinds[p_cur] != 11 { return bad; }
     p_cur = p_cur + 1;
   }
-  {ok_flag: 1, pat_op: pat_op, pat_sym: pat_sym, b_cnt: b_cnt, b0: b0, b1: b1, b2: b2, b3: b3, bl0: bl0, bl1: bl1, bl2: bl2, bl3: bl3, next_pos: p_cur}
+  {ok_flag: 1, pat_op: pat_op, pat_sym: pat_sym, b_cnt: b_cnt, first_binder: first_binder, next_pos: p_cur}
 }
 @guaranteed
 fn step_parse_stmt_head(toks: TokStream, pos: u32, end_pos: u32, blk_head: u32, blk_tail: u32) -> r: AtomStep
@@ -444,48 +420,31 @@ fn parse_token_slice_ast(toks: TokStream, start_pos: u32, end_pos: u32, is_block
             } else {
               if pos < end_pos and pk == 3 and pkw == 29 and 6 >= cur_min_prec {
                 let ips: IsPatScan = scan_is_pattern(toks, pos, end_pos);
-                let need_n: u32 = u32(ips.b_cnt) + 1;
-                if ips.ok_flag == 0 or used > 12288 - need_n {
+                let need_n: u32 = ips.b_cnt + 1;
+                if ips.ok_flag == 0 or need_n > 12288 or used > 12288 - need_n {
                   err_kind = if ips.ok_flag == 0 { 1 } else { 2 };
                   err_ln = pln;
                   err_cl = pcl;
                 } else {
                   let pb_head: u32 = if ips.b_cnt > 0 { used } else { 12288 };
-                  if ips.b_cnt >= 1 {
+                  let original_used: u32 = used;
+                  let mut binder: u32 = 0;
+                  while binder < ips.b_cnt
+                    inv original_used <= used and binder <= ips.b_cnt and used <= 12288 and used + ips.b_cnt - binder < 12288
+                    measure ips.b_cnt - binder
+                  {
+                    if ips.first_binder >= toks.used or ips.first_binder + 2 * binder >= toks.used {
+                      return err(syntax_err(pln, pcl));
+                    }
+                    let tok: u32 = ips.first_binder + 2 * binder;
                     tags[used] = 20;
-                    lines[used] = ips.bl0;
-                    syms[used] = ips.b0;
+                    lines[used] = toks.lines[tok];
+                    syms[used] = toks.syms[tok];
                     lefts[used] = 12288;
-                    rights[used] = if ips.b_cnt >= 2 { used + 1 } else { 12288 };
+                    rights[used] = if binder + 1 < ips.b_cnt { used + 1 } else { 12288 };
                     extras[used] = 12288;
                     used = used + 1;
-                  }
-                  if ips.b_cnt >= 2 {
-                    tags[used] = 20;
-                    lines[used] = ips.bl1;
-                    syms[used] = ips.b1;
-                    lefts[used] = 12288;
-                    rights[used] = if ips.b_cnt >= 3 { used + 1 } else { 12288 };
-                    extras[used] = 12288;
-                    used = used + 1;
-                  }
-                  if ips.b_cnt >= 3 {
-                    tags[used] = 20;
-                    lines[used] = ips.bl2;
-                    syms[used] = ips.b2;
-                    lefts[used] = 12288;
-                    rights[used] = if ips.b_cnt == 4 { used + 1 } else { 12288 };
-                    extras[used] = 12288;
-                    used = used + 1;
-                  }
-                  if ips.b_cnt == 4 {
-                    tags[used] = 20;
-                    lines[used] = ips.bl3;
-                    syms[used] = ips.b3;
-                    lefts[used] = 12288;
-                    rights[used] = 12288;
-                    extras[used] = 12288;
-                    used = used + 1;
+                    binder = binder + 1;
                   }
                   tags[used] = 14;
                   ops[used] = ips.pat_op;
@@ -938,94 +897,124 @@ fn parse_token_slice_ast(toks: TokStream, start_pos: u32, end_pos: u32, is_block
                             }
                           }
                         } else {
-                          if fk == 17 {
-                            if pos < end_pos and toks.kinds[pos] == 23 {
-                              ck_kind[sp] = 18;
-                              ck_n0[sp] = cur_node;
-                              ck_n1[sp] = fn0;
-                              ck_n2[sp] = fn1;
-                              ck_ln[sp] = fln;
-                              sp = sp + 1;
-                              pos = pos + 1;
-                              cur_min_prec = 1;
-                              mode = 1;
-                            } else {
-                              if used >= 12288 {
+                          if fk >= 19 {
+                            if fk == 21 {
+                              if used >= 12288 or fn0 >= used {
                                 err_kind = 2;
+                              } else {
+                                tags[used] = 36;
+                                ops[used] = fop1;
+                                lines[used] = fln;
+                                lefts[used] = fn0;
+                                rights[used] = cur_node;
+                                syms[used] = fs0;
+                                cur_node = used;
+                                used = used + 1;
+                                cur_min_prec = fmin;
+                              }
+                            } else {
+                              let delimiter: u8 = if fk == 19 { 37 } else { 17 };
+                              if pos >= end_pos or toks.kinds[pos] != delimiter {
+                                err_kind = 1;
                                 err_ln = fln;
                               } else {
-                                let etag: u8 = tags[cur_node];
-                                let mut st_tag: u8 = 0;
-                                if etag == 9 and pos < end_pos and toks.kinds[pos] == 18 {
-                                  st_tag = 28;
-                                  pos = pos + 1;
+                                if used > 12288 - 2 {
+                                  err_kind = 2;
                                 } else {
-                                  if etag == 13 and extras[cur_node] == 12288 {
-                                    st_tag = 28;
+                                  if fk == 19 {
+                                    ck_kind[sp] = 20;
+                                    ck_n0[sp] = cur_node;
                                   } else {
-                                    if pos < end_pos and toks.kinds[pos] == 13 {
-                                      st_tag = 29;
-                                    } else {
-                                      if etag == 13 { st_tag = 28; }
+                                    let mut lo: u32 = fn0;
+                                    if lo == 12288 {
+                                      lo = used;
+                                      tags[used] = 1;
+                                      lines[used] = fln;
+                                      used = used + 1;
                                     }
+                                    tags[used] = 35;
+                                    lines[used] = fln;
+                                    syms[used] = fs0;
+                                    ops[used] = fop1;
+                                    lefts[used] = lo;
+                                    rights[used] = cur_node;
+                                    ck_kind[sp] = 21;
+                                    ck_n0[sp] = used;
+                                    used = used + 1;
                                   }
-                                }
-                                if st_tag == 0 {
-                                  err_kind = 1;
-                                  err_ln = fln;
-                                  err_cl = 1;
-                                } else {
-                                  let st_id: u32 = used;
-                                  tags[st_id] = st_tag;
-                                  lines[st_id] = fln;
-                                  lefts[st_id] = cur_node;
-                                  rights[st_id] = 12288;
-                                  extras[st_id] = 12288;
-                                  used = used + 1;
-                                  if fn1 < st_id and fn0 < st_id {
-                                    extras[fn1] = st_id;
-                                    blk_head = fn0;
-                                  } else {
-                                    blk_head = st_id;
-                                  }
-                                  blk_tail = st_id;
-                                  mode = 3;
+                                  sp = sp + 1;
+                                  pos = pos + 1;
+                                  cur_min_prec = 1;
+                                  mode = 1;
                                 }
                               }
                             }
                           } else {
-                            if fk == 18 and pos < end_pos and toks.kinds[pos] == 18 and fn0 < used and used < 12288 {
-                              let ltag: u8 = tags[fn0];
-                              let st_id: u32 = used;
-                              if ltag == 3 {
-                                tags[st_id] = 23;
-                                lines[st_id] = fln;
-                                syms[st_id] = syms[fn0];
-                                lefts[st_id] = cur_node;
-                                rights[st_id] = 12288;
-                                extras[st_id] = 12288;
-                                used = used + 1;
-                                if fn2 < st_id and fn1 < st_id {
-                                  extras[fn2] = st_id;
-                                  blk_head = fn1;
-                                } else {
-                                  blk_head = st_id;
-                                }
-                                blk_tail = st_id;
+                            if fk == 17 {
+                              if pos < end_pos and toks.kinds[pos] == 23 {
+                                ck_kind[sp] = 18;
+                                ck_n0[sp] = cur_node;
+                                ck_n1[sp] = fn0;
+                                ck_n2[sp] = fn1;
+                                ck_ln[sp] = fln;
+                                sp = sp + 1;
                                 pos = pos + 1;
-                                mode = 3;
+                                cur_min_prec = 1;
+                                mode = 1;
                               } else {
-                                let lbase: u32 = lefts[fn0];
-                                if ltag != 8 or lbase >= used or tags[lbase] != 3 {
-                                  err_kind = 1;
+                                if used >= 12288 {
+                                  err_kind = 2;
                                   err_ln = fln;
-                                  err_cl = 1;
                                 } else {
-                                  tags[st_id] = 24;
+                                  let etag: u8 = tags[cur_node];
+                                  let mut st_tag: u8 = 0;
+                                  if etag == 9 and pos < end_pos and toks.kinds[pos] == 18 {
+                                    st_tag = 28;
+                                    pos = pos + 1;
+                                  } else {
+                                    if etag == 13 and extras[cur_node] == 12288 {
+                                      st_tag = 28;
+                                    } else {
+                                      if pos < end_pos and toks.kinds[pos] == 13 {
+                                        st_tag = 29;
+                                      } else {
+                                        if etag == 13 { st_tag = 28; }
+                                      }
+                                    }
+                                  }
+                                  if st_tag == 0 {
+                                    err_kind = 1;
+                                    err_ln = fln;
+                                    err_cl = 1;
+                                  } else {
+                                    let st_id: u32 = used;
+                                    tags[st_id] = st_tag;
+                                    lines[st_id] = fln;
+                                    lefts[st_id] = cur_node;
+                                    rights[st_id] = 12288;
+                                    extras[st_id] = 12288;
+                                    used = used + 1;
+                                    if fn1 < st_id and fn0 < st_id {
+                                      extras[fn1] = st_id;
+                                      blk_head = fn0;
+                                    } else {
+                                      blk_head = st_id;
+                                    }
+                                    blk_tail = st_id;
+                                    mode = 3;
+                                  }
+                                }
+                              }
+                            } else {
+                              if fk == 18 and pos < end_pos and toks.kinds[pos] == 18 and fn0 < used and used < 12288 {
+                                let ltag: u8 = tags[fn0];
+                                let st_id: u32 = used;
+                                if ltag == 3 {
+                                  tags[st_id] = 23;
                                   lines[st_id] = fln;
-                                  syms[st_id] = syms[lbase];
-                                  lefts[st_id] = rights[fn0];
-                                  rights[st_id] = cur_node;
+                                  syms[st_id] = syms[fn0];
+                                  lefts[st_id] = cur_node;
+                                  rights[st_id] = 12288;
                                   extras[st_id] = 12288;
                                   used = used + 1;
                                   if fn2 < st_id and fn1 < st_id {
@@ -1037,12 +1026,36 @@ fn parse_token_slice_ast(toks: TokStream, start_pos: u32, end_pos: u32, is_block
                                   blk_tail = st_id;
                                   pos = pos + 1;
                                   mode = 3;
+                                } else {
+                                  let lbase: u32 = lefts[fn0];
+                                  if ltag != 8 or lbase >= used or tags[lbase] != 3 {
+                                    err_kind = 1;
+                                    err_ln = fln;
+                                    err_cl = 1;
+                                  } else {
+                                    tags[st_id] = 24;
+                                    lines[st_id] = fln;
+                                    syms[st_id] = syms[lbase];
+                                    lefts[st_id] = rights[fn0];
+                                    rights[st_id] = cur_node;
+                                    extras[st_id] = 12288;
+                                    used = used + 1;
+                                    if fn2 < st_id and fn1 < st_id {
+                                      extras[fn2] = st_id;
+                                      blk_head = fn1;
+                                    } else {
+                                      blk_head = st_id;
+                                    }
+                                    blk_tail = st_id;
+                                    pos = pos + 1;
+                                    mode = 3;
+                                  }
                                 }
+                              } else {
+                                err_kind = 1;
+                                err_ln = fln;
+                                err_cl = 1;
                               }
-                            } else {
-                              err_kind = 1;
-                              err_ln = fln;
-                              err_cl = 1;
                             }
                           }
                         }

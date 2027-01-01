@@ -209,7 +209,7 @@ fn prelude_code_chunk(idx: u32) -> r: u64
   if idx == 59 { return 598181754703876; }
   11
 }
-fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
+fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64, separate: bool) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => 8 <= wb.used and wb.used <= 262144
 {
   let toks: TokStream = try desugar_and_lex_512k(src);
@@ -420,6 +420,68 @@ fn compile_daj_to_canonical_wasm(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! Sh
       jb = jb + 1;
     }
     pc_i = pc_i + 1;
+  }
+  # Emit the same module prefix and prelude once for separate compilation.
+  # Each declaration contributes its symbol, final slot and body byte span.
+  # A source rewritten by desugaring has no original byte spans. In this
+  # case pass the intact module to the object compiler.
+  if separate {
+    let prefix: u32 = pos;
+    let mut j: u32 = 0;
+    while j < c_used
+      inv j <= c_used and c_used <= 258000 and 8 <= pos and pos <= 262144
+      measure c_used - j
+    {
+      if pos == 262144 { return err(code_buf_full(1)); }
+      out[pos] = code_pay[j];
+      pos = pos + 1;
+      j = j + 1;
+    }
+    let original: TokStream = try lex_source_128k(src);
+    let spans: bool = ds_scan_sugar_flags(original) % 2 == 0;
+    let mut k: u32 = 0;
+    let words: u32 = mt.decl_count * 4 + 2;
+    while k < words
+      inv k <= words and 8 <= pos and pos <= 262144
+      measure words - k
+    {
+      let fd: u32 = k / 4;
+      let field: u32 = k % 4;
+      let mut v: u64 = if field == 0 { u64(prefix) } else { u64(mt.decl_count) };
+      if fd < mt.decl_count {
+        v = 0;
+        if mt.d_kinds[fd] == 4 {
+          if field == 0 { v = mt.d_syms[fd]; }
+          if field == 1 { v = u64(lp.wasm_idxs[fd]); }
+          if spans and field >= 2 {
+            let first: u32 = mt.d_body_start[fd];
+            let last: u32 = mt.d_body_end[fd];
+            if first >= last or last > toks.used {
+              return err(syntax_err(mt.d_lines[fd], 1));
+            }
+            v = if field == 2 {
+              u64(toks.starts[first])
+            } else {
+              u64(toks.starts[last - 1])
+            };
+          }
+        }
+      }
+      if v > 4294967295 { return err(unsupported_vc(1)); }
+      let mut byte: u32 = 0;
+      while byte < 4
+        inv byte <= 4 and 8 <= pos and pos <= 262144
+        measure 4 - byte
+      {
+        if pos == 262144 { return err(code_buf_full(1)); }
+        out[pos] = u8(v % (16 * 16));
+        pos = pos + 1;
+        v = v / (16 * 16);
+        byte = byte + 1;
+      }
+      k = k + 1;
+    }
+    return ok({used: pos, data: out});
   }
   let mut cfi: u32 = 0;
   while cfi < lp.cnt

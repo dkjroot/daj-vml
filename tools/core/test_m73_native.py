@@ -10,7 +10,6 @@ import unittest
 from bootstrap_native import build, COMMAND, WINDOWS
 from canonical_wasm import CanonicalWasmCompiler, compile_canonical_wasm_from_file
 from domain_library import Catalogue
-from selfhost_bootstrap import SELFHOST_COMPILER_DIR
 
 EXAMPLES = Path(__file__).with_name("examples")
 
@@ -22,7 +21,7 @@ class NativeTests(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         cls.kit = cls.root / "DAJ tools"
-        build(cls.kit)
+        build(cls.kit, with_gpu=os.environ.get("DAJ_TEST_NATIVE_GPU") == "1")
         cls.cli = cls.kit / COMMAND
 
     def setUp(self):
@@ -55,11 +54,11 @@ class NativeTests(unittest.TestCase):
         return self.execute(self.cli, "build", self.src, "--entry", entry, "--exe", self.app, **kw)
 
     def test_rebuild_then_build_with_new_seed(self):
-        self.assertFalse(any("python" in p.name.lower() or p.suffix == ".py" for p in self.kit.iterdir()))
+        self.assertFalse(any("python" in p.name.lower() or p.suffix == ".py" for p in self.kit.rglob("*")))
         kit = self.cwd / "second generation"
         shutil.copytree(self.kit, kit, ignore=shutil.ignore_patterns("stage2.wasm"))
         src = self.cwd / "src"
-        shutil.copytree(SELFHOST_COMPILER_DIR, src)
+        shutil.copytree(self.kit / "compiler", src)
         self.execute(self.cli, "bootstrap", src / "sh_vc_smt.daj", "--out", kit / "stage2.wasm")
         self.assertEqual((kit / "stage2.wasm").read_bytes(), (self.kit / "stage2.wasm").read_bytes())
         shutil.rmtree(src)
@@ -142,7 +141,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(self.execute(self.app, str(x)).stdout.strip(), str(x + 2 if x < 99 else x))
         self.app.unlink()
         self.source(advance.replace("if x < 99", "if x <= 99"))
-        self.program("advance", error="main.daj:7: CALL_PRE")
+        self.program("advance", error="main.daj:9: CALL_PRE")
         self.source(advance)
         helper.write_text(step.replace("= x + 1;", "= x + 2;"), newline="\n")
         self.program("advance", error="step.daj:3: POST")
@@ -406,6 +405,211 @@ fn update(x: u32) -> r: u32
         self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "update", "46").stdout, "46\n")
         self.reject(update.replace("with lo: x", "with lo: 100"), "update", "VALID")
 
+    def test_native_map_proofs(self):
+        for name in ("average", "invert", "luma", "savings"):
+            shader = self.execute(self.cli, "wgsl", EXAMPLES / "kernels" / (name + ".daj")).stdout
+            self.assertIn("@compute @workgroup_size(64)", shader)
+            self.assertIn("dst[id.x]", shader)
+        average = (EXAMPLES / "kernels" / "average.daj").read_text()
+        for old, new, error in [
+            ("halves + carry", "halves", "POST"),
+            ("halves + carry", "(a[i] + b[i]) / 2", "OVERFLOW"),
+            ("a[i]", "a[0]", "kernel expected"),
+            ("out[i] =", "out[i + 1] =", "kernel expected"),
+        ]:
+            with self.subTest(new=new):
+                self.source(average.replace(old, new))
+                self.execute(self.cli, "kernel", self.src, "--exe", self.app, error=error)
+                self.assertFalse(self.app.exists())
+
+    @unittest.skipUnless(os.environ.get("DAJ_TEST_NATIVE_GPU") == "1", "opt-in hardware GPU test")
+    def test_standalone_hardware_kernels(self):
+        self.copy_runtime()
+        for library in self.kit.glob("*wgpu_native*"):
+            shutil.copy2(library, self.cwd)
+        for name, args, answers in [
+            ("average", ["4294967295", "4294967295", "0", "4294967295"], [4294967295, 2147483647]),
+            ("invert", list(map(str, range(256))), list(reversed(range(256)))),
+            ("luma", ["1", "2", "3", "255", "255", "255"], [2, 255]),
+            ("savings", ["50", "40", "20", "40"], [10, 0]),
+        ]:
+            with self.subTest(name=name):
+                self.execute(self.cli, "kernel", EXAMPLES / "kernels" / (name + ".daj"), "--exe", self.app)
+                r = self.execute(self.app, *args)
+                self.assertIn("WebGPU:", r.stderr)
+                self.assertEqual(list(map(int, r.stdout.split())), answers)
+                if not WINDOWS and name == "average":
+                    env = {"PATH": str(self.cwd), "LIBGL_ALWAYS_SOFTWARE": "1"}
+                    # Only GL observes this switch. A real Vulkan adapter may
+                    # still be selected on machines outside WSL.
+                    if "D3D12 (" in r.stderr:
+                        rejected = subprocess.run([self.app, "1", "2"], env=env, cwd=self.cwd,
+                                                  capture_output=True, text=True)
+                        self.assertNotEqual(rejected.returncode, 0)
+                        self.assertIn("hardware WebGPU adapter required", rejected.stderr)
+                if name == "invert":
+                    self.execute(self.app, "256", error="out-of-range")
+                self.app.unlink()
+
+    def test_file_package_without_development_tools(self):
+        source = (EXAMPLES / "echo.daj").read_text()
+        command = ("package", self.src, "--entry", "echo", "--exe", self.app)
+        for bad, error in [
+            (source.replace('grant fs.write "output"', ''), "requires fs.read and fs.write"),
+            (source.replace('"output"', '"../outside"'), "invalid relative"),
+            (source.replace("post r.used", "pre b.used > 0\n  post r.used"), "unsupported_vc"),
+            (source.replace("post r.used == b.used", "post r.used == 0"), "POST"),
+        ]:
+            self.source(bad)
+            self.execute(self.cli, *command, error=error)
+            self.assertFalse(self.app.exists())
+        self.source(source)
+        self.execute(self.cli, *command)
+        self.src.unlink()
+        self.copy_runtime()
+        (self.cwd / "input").mkdir()
+        (self.cwd / "output").mkdir()
+        src = self.cwd / "input" / "a"
+        dst = self.cwd / "output" / "b"
+        args = ("--jail-dir", ".", "--read", "input/a", "--write", "output/b")
+        for payload in [b"", b"\x00\xffabc\n", bytes(range(16))]:
+            src.write_bytes(payload)
+            self.execute(self.app, *args)
+            self.assertEqual(dst.read_bytes(), payload)
+            self.execute(self.app, *args, error="fresh output")
+            dst.unlink()
+        src.write_bytes(bytes(17))
+        self.execute(self.app, *args, error="buffer capacity")
+        self.execute(self.app, *args[:-1], "output/../a", error="invalid relative")
+        self.execute(self.app, *args[:-1], "input/b", error="outside granted")
+        self.execute(self.app, *args[:3], "input2/a", *args[4:], error="outside granted")
+        self.execute(self.app, error="needs --jail-dir")
+        if not WINDOWS:
+            (self.cwd / "input" / "link").symlink_to(src)
+            self.execute(self.app, *args[:3], "input/link", *args[4:], error="links are not granted")
+        self.assertFalse(dst.exists())
+
+    def test_verified_standard_library(self):
+        for name, args, expected in [("gcd_u32", ["72", "24"], "24"),
+                                     ("clamp_u32", ["12", "2", "8"], "8")]:
+            source = EXAMPLES.parent / "stdlib" / (name + ".daj")
+            r = self.execute(self.cli, "run", source, "--entry", name, *args)
+            self.assertEqual(r.stdout.strip(), expected)
+
+    def test_native_link_and_inline_examples(self):
+        for name, entry in [("advance", "advance"), ("parity", "ping"), ("rows", "width"),
+                            ("filled", "filled")]:
+            src = EXAMPLES / (name + ".daj")
+            with self.subTest(name=name):
+                expected = compile_canonical_wasm_from_file(src, entry, catalogue=Catalogue.load(src))
+                self.execute(self.cli, "compile", src, "--separate", "--entry", entry, "--out", self.wasm)
+                self.assertEqual(self.wasm.read_bytes(), expected.binary)
+                self.wasm.unlink()
+        self.source((EXAMPLES / "advance.daj").read_text())
+        shutil.copy2(EXAMPLES / "step.daj", self.cwd)
+        self.execute(self.cli, "prove", self.src)
+        self.assertIn("2 examples passed", self.execute(self.cli, "test", self.src).stdout)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--separate", "--entry",
+                                      "advance", "98").stdout, "100\n")
+        src = self.src.read_text()
+        self.source(src.replace("example advance(98) == 100", "example advance(98) == 99"))
+        self.execute(self.cli, "test", self.src, error="example returned false")
+        self.source(src.replace("example advance(98) == 100", "example step(100) == 101"))
+        self.execute(self.cli, "test", self.src, error="CALL_PRE")
+        self.source(src + "fn broken() -> r: bool\n  post true\n{ 1 }\n")
+        self.execute(self.cli, "compile", self.src, "--separate", "--entry", "advance",
+                     "--out", self.wasm, error="type_mismatch")
+        self.assertFalse(self.wasm.exists())
+
+    def test_payload_patterns_and_try(self):
+        steps = (EXAMPLES / "checked_steps.daj").read_text()
+        five = """type Event = tick(one: u32, two: u32, three: u32, four: u32, five: u32) | stop valid true
+fn make(x: u32) -> r: Event
+  post r is tick(a, b, c, d, e) => e == x
+  post not (r is stop)
+{
+  tick(1, 2, 3, 4, x)
+}
+"""
+        for source, entry in [(steps, "twice"), (five, "make")]:
+            with self.subTest(entry=entry):
+                self.source(source)
+                expected = compile_canonical_wasm_from_file(self.src, entry, catalogue=Catalogue.load(self.src))
+                self.execute(self.cli, "prove", self.src)
+                self.compile(entry)
+                self.assertEqual(self.wasm.read_bytes(), expected.binary)
+                self.wasm.unlink()
+        for old, new in [
+            ("x >= 99", "x >= 100"),
+            ("v == x", "v != x"),
+            ("x + 2", "x + 1"),
+            ("return err(too_big(x))", "return err(missing)"),
+        ]:
+            with self.subTest(new=new):
+                self.reject(steps.replace(old, new), "twice", "POST")
+        self.reject(five.replace("e == x", "a == x"), "make", "POST")
+        self.reject(five.replace("valid true", "valid false"), "make", "unsupported_vc")
+
+    def test_record_array_contracts(self):
+        source = (EXAMPLES / "rows.daj").read_text()
+        self.source(source)
+        cat = Catalogue.load(self.src)
+        self.compile("width")
+        self.assertEqual(self.wasm.read_bytes(),
+                         compile_canonical_wasm_from_file(self.src, "width", catalogue=cat).binary)
+        self.execute(self.cli, "check", self.src)
+        for old, new, error in [
+            ("i < 4", "i <= 4", "BOUNDS"),
+            ("lo: 0", "lo: 1", "VALID"),
+            ("r[i].hi == x", "r[i].hi == 0", "POST"),
+        ]:
+            with self.subTest(new=new):
+                self.reject(source.replace(old, new), "width", error)
+        read = """fn span(t: Table, i: u32) -> r: u32
+  pre i < 4
+  post true
+{
+  t.rows[i].hi - t.rows[i].lo
+}
+"""
+        self.source(source + read)
+        self.execute(self.cli, "check", self.src)
+        self.reject(source.replace("lo <= hi", "true") + read, "width", "OVERFLOW")
+
+    def test_guard_call_and_stack_budget(self):
+        source = (EXAMPLES / "guarded_step.daj").read_text()
+        self.source(source)
+        self.copy_runtime()
+        self.program("guarded_step")
+        self.assertEqual(self.execute(self.app, "99").stdout, "100\n")
+        self.execute(self.app, "100", error="entry precondition failed")
+        self.app.unlink()
+        self.reject(source.replace("post r == (x < 100)", "post true"), "guarded_step", "OVERFLOW")
+        self.reject(source.replace("post r == (x < 100)", "post r == can_step(x)"),
+                    "guarded_step", "missing_measure")
+        self.source((EXAMPLES / "parity.daj").read_text())
+        self.execute(self.cli, "check", self.src, "--stack-frames", "101")
+        self.execute(self.cli, "check", self.src, "--stack-frames", "100", error="STACK")
+        self.execute(self.cli, "check", self.src, "--stack-frames", "0", error="positive integer")
+
+    def test_bounded_quantifiers(self):
+        source = self.verified_example("filled", "filled", [
+            ((0,), 0), ((42,), 42), ((2**32 - 1,), 2**32 - 1)])
+        for old, new, error in [
+            ("4..8", "4..9", "BOUNDS"),
+            ("4..8", "8..4", "ASSERT"),
+            ("j < 9", "any k < j: j == k", "POST"),
+            ("j < 9", "any j < 8: j == 3", "type_mismatch"),
+            ("j < 9", "j + 1", "type_mismatch"),
+            ("xs[i] = x", "xs[i] = 0", "PRESERVATION"),
+        ]:
+            with self.subTest(new=new):
+                self.reject(source.replace(old, new), "filled", error)
+        for predicate in ["any k in j..8: j == k", "all k in j..j: false",
+                          "j < 8 or 1 / 0 == 0"]:
+            self.source(source.replace("j < 9", predicate))
+            self.execute(self.cli, "check", self.src)
+
     def test_nested_domains_and_snapshots(self):
         source = self.verified_example("snapshot", "snapshot", [
             ((0,), 0), ((57,), 57), ((2**32 - 1,), 2**32 - 1)])
@@ -551,4 +755,20 @@ fn keep(x: u32) -> r: u32
         source = "".join(functions)
         self.source(source)
         self.assertIn("storage x2", self.compile("add299").stderr)
+        self.assertEqual(self.wasm.read_bytes(), CanonicalWasmCompiler([source]).compile_module("add299"))
+
+    def test_separate_link_exceeds_initial_source_and_output_storage(self):
+        # The final module exceeds the seed's 256 KiB output buffer. Each
+        # object and the shared declarations fit easily on their own.
+        steps = "".join(f"  let x{j}: u32 = x{j-1} + 1;\n" for j in range(1, 105))
+        source = "fn add0(x: u32) -> r: u32\n  post true\n{\n  x\n}\n"
+        source += "".join(f"fn add{i}(x: u32) -> r: u32\n  post true\n{{\n"
+                          f"  let x0: u32 = x;\n{steps}  add{i-1}(x104) + 1\n}}\n"
+                          for i in range(1, 300))
+        self.assertGreater(len(source), 524288)
+        self.source(source)
+        report = self.execute(self.cli, "compile", self.src, "--separate", "--entry", "add299",
+                              "--out", self.wasm)
+        self.assertIn("300 DAJ objects linked", report.stderr)
+        self.assertGreater(self.wasm.stat().st_size, 262144)
         self.assertEqual(self.wasm.read_bytes(), CanonicalWasmCompiler([source]).compile_module("add299"))

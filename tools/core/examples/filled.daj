@@ -1,0 +1,17 @@
+fn filled(x: u32) -> r: u32
+  post r == x
+  post all j < 8: j < 9
+{
+  let mut xs: [8]u32 = zeros(8);
+  let mut i: u32 = 0;
+  while i < 8
+    inv i <= 8
+    inv all j < i: xs[j] == x
+    measure 8 - i
+  {
+    xs[i] = x;
+    i = i + 1;
+  }
+  assert any k in 4..8: xs[k] == x;
+  xs[7]
+}

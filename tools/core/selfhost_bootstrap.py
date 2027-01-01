@@ -115,7 +115,9 @@ def load_selfhost_compiler_bundle(
 
     t0 = time.perf_counter()
     pc = ProofCache(cache_dir) if cache_dir is not None else None
-    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=25000, proof_cache=pc)
+    # Compiling the trusted toolchain has no wall-clock deadline. Every
+    # obligation still needs a definitive answer from the solver.
+    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=None, proof_cache=pc)
     dag = tuple(resolve_module_dag_sources(TOOLCHAIN_PATH))
     concat_src = "\n".join(src for _, _, src in dag)
     stage1_can = compile_canonical_wasm_from_file(
@@ -239,7 +241,7 @@ def verify_selfhost_bootstrap(
     t_total = time.perf_counter()
     pc = ProofCache(cache_dir) if cache_dir is not None else None
     t_z3 = time.perf_counter()
-    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=25000, proof_cache=pc)
+    cat = Catalogue.load(TOOLCHAIN_PATH, timeout_ms=None, proof_cache=pc)
     z3_sec = round(time.perf_counter() - t_z3, 3)
 
     dag = resolve_module_dag_sources(TOOLCHAIN_PATH)
@@ -445,7 +447,7 @@ class CompilerWorkspace:
                                                    encoding="utf-8", newline="\n")
             entry = Path(tmp) / TOOLCHAIN_PATH.name
             cache = ProofCache(self.cache_dir) if self.cache_dir is not None else None
-            cat = Catalogue.load(entry, timeout_ms=25000, proof_cache=cache)
+            cat = Catalogue.load(entry, timeout_ms=None, proof_cache=cache)
             sources = [src for _, _, src in resolve_module_dag_sources(entry)]
         # The standard DAJ compiler builds the larger compiler. Only use
         # its binary after verifying parity with the reference emitter.

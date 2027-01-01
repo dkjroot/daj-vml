@@ -27,11 +27,17 @@ public:
                 continue;
             }
             if (c == '"') {
+                auto start_quote = i-1;
                 while (i < s.size() && s[i] != '"' && s[i] != '\n') ++i;
                 if (i < s.size()) ++i;
-                return "\"";
+                return s.substr(start_quote, i-start_quote);
             }
             if (c == ':' && i < s.size() && s[i] == ':') { ++i; return "::"; }
+            if (i < s.size() && ((s[i] == '=' && (c == '!' || c == '=' || c == '<' || c == '>')) ||
+                (s[i] == '>' && (c == '-' || c == '=')) || (s[i] == '.' && c == '.'))) {
+                ++i;
+                return s.substr(i-2, 2);
+            }
             if (!identifier(c)) return string(1, c);
             size_t start = i - 1;
             while (i < s.size() && identifier(s[i])) ++i;
@@ -121,12 +127,16 @@ struct CompileError: runtime_error {
 };
 
 inline string invoke(const string& binary, Word factor, const string& source, Word mode,
-                     const string& entry) {
+                     const string& entry, Word extra = 0, const std::vector<Word>& slots = {}) {
     Wasm compiler(binary);
     Word data = compiler.put(source, source_capacity * factor);
     Word src = compiler.words({source.size(), data});
-    Word indices = compiler.call("alloc", {declaration_slots * factor});
-    Word reply = compiler.call("run", {mode, src, symbol(entry), indices});
+    auto capacity = declaration_slots * factor;
+    if (slots.size() > capacity) throw runtime_error("invalid declaration table");
+    auto layout = slots;
+    layout.resize(capacity);
+    Word indices = compiler.words(layout);
+    Word reply = compiler.call("run", {mode, src, mode == 7 || mode == 4 ? extra : symbol(entry), indices});
     if (compiler.word(reply, 0)) {
         Word error = compiler.word(reply, 2);
         Word tag = compiler.word(error, 0);
@@ -170,10 +180,10 @@ class Compiler {
     }
 public:
     explicit Compiler(const fs::path& path): seed(read_file(path)), image(seed) {}
-    string run(const string& source, Word mode, const string& entry = "") {
+    string run(const string& source, Word mode, const string& entry = "", Word extra = 0, const std::vector<Word>& slots = {}) {
         while (source.size() > source_capacity * factor) grow();
         for (;;) {
-            try { return invoke(image, factor, source, mode, entry); }
+            try { return invoke(image, factor, source, mode, entry, extra, slots); }
             catch (const CompileError& e) {
                 auto& k = e.variant;
                 if (k != "token_limit" && k != "table_full" && k != "ast_full" &&

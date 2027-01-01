@@ -37,7 +37,7 @@ fn sh_hash_slice(src: SrcBuf, start: u32, stop: u32) -> r: u64
 @guaranteed
 fn sh_classify_word(src: SrcBuf, start: u32, stop: u32, is_ann: bool) -> r: u8
   pre start < stop and stop <= src.used
-  post r <= 39
+  post r <= 40
 {
   let n: u32 = stop - start;
   let b0: u8 = src.data[start];
@@ -159,6 +159,9 @@ fn sh_classify_word(src: SrcBuf, start: u32, stop: u32, is_ann: bool) -> r: u8
     return 0;
   }
   if n == 7 {
+    if b0 == 101 and src.data[start + 1] == 120 and src.data[start + 2] == 97 and src.data[start + 3] == 109 and src.data[start + 4] == 112 and src.data[start + 5] == 108 and src.data[start + 6] == 101 {
+      return 40;
+    }
     if b0 == 109 and src.data[start + 1] == 101 and src.data[start + 2] == 97 and src.data[start + 3] == 115 and src.data[start + 4] == 117 and src.data[start + 5] == 114 and src.data[start + 6] == 101 {
       return 16;
     }
@@ -262,7 +265,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
           let t_line: u32 = line;
           let t_col: u32 = col;
           let ccls: u8 = sh_char_class(ch);
-          if ccls == 1 {
+          if ccls == 1 or ccls == 4 {
             let mut end_p: u32 = pos + 1;
             while end_p < src.used and (97 <= src.data[end_p] <= 122 or 65 <= src.data[end_p] <= 90 or 48 <= src.data[end_p] <= 57 or src.data[end_p] == 95)
               inv pos < end_p and end_p <= src.used
@@ -270,6 +273,7 @@ fn lex_source_128k(src: SrcBuf) -> r: TokStream ! ShLexErr
             {
               end_p = end_p + 1;
             }
+            if ccls == 4 and end_p != pos + 1 { return err(bad_char(line, col)); }
             let kw_id: u8 = sh_classify_word(src, t_start, end_p, false);
             let h: u64 = sh_hash_slice(src, t_start, end_p);
             let t_len: u32 = end_p - t_start;

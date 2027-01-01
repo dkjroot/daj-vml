@@ -15,13 +15,15 @@ class Inconclusive(Exception):
 
 class Budget:
     def __init__(self, timeout_ms, *, rlimit=0):
-        self.deadline = time.monotonic() + timeout_ms / 1000
+        self.deadline = None if timeout_ms is None else time.monotonic() + timeout_ms / 1000
         self.rlimit = int(rlimit or 0)
         self.steps = 0
         self.queries = 0
         self.rlimit_spent = 0
 
     def remaining(self):
+        if self.deadline is None:
+            return float("inf")
         ms = int(1000 * (self.deadline - time.monotonic()))
         if ms <= 0:
             raise Inconclusive("review time limit")
@@ -29,7 +31,8 @@ class Budget:
 
     def query(self, *conditions):
         solver = z3.Solver()
-        solver.set(timeout=self.remaining())
+        if self.deadline is not None:
+            solver.set(timeout=self.remaining())
         if self.rlimit > 0:
             rem = self.rlimit - self.rlimit_spent
             if rem <= 0:

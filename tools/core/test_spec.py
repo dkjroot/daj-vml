@@ -42,6 +42,19 @@ def finding(row, code):
 
 
 class SpecTests(unittest.TestCase):
+    def test_bootstrap_without_deadline_still_checks_solver_verdicts(self):
+        with patch("spec_logic.time.monotonic", side_effect=[0, 26]):
+            limited = Budget(25_000)
+            unlimited = Budget(None)
+            with self.assertRaises(Inconclusive):
+                limited.query(z3.BoolVal(False))
+            self.assertIsNotNone(unlimited.query(z3.BoolVal(True)))
+            self.assertIsNone(unlimited.query(z3.BoolVal(False)))
+        with patch.object(z3.Solver, "check", return_value=z3.unknown):
+            with self.assertRaises(Inconclusive):
+                Budget(None).query(z3.BoolVal(False))
+
+
     def test_replayable_fault_precedes_incomplete_expansion(self):
         row = single("""fn f(x: u32) -> r: bool
  post x == 0 => 1 / x == 1

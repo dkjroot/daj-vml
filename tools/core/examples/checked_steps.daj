@@ -1,0 +1,19 @@
+type Problem = too_big(value: u32) | missing valid true
+fn safe(x: u32) -> r: u32 ! Problem
+  post r is ok(y) => y == x + 1
+  post r is err(too_big(_)) == (x >= 100)
+  post r is err(too_big(v)) => v == x
+  post not (r is err(missing))
+{
+  if x >= 100 { return err(too_big(x)); }
+  ok(x + 1)
+}
+fn twice(x: u32) -> r: u32 ! Problem
+  post r is ok(y) => y == x + 2
+  post r is err(too_big(_)) == (x >= 99)
+  post not (r is err(missing))
+{
+  let y: u32 = try safe(x);
+  let z: u32 = try safe(y);
+  ok(z)
+}

@@ -88,12 +88,12 @@ fn vc_layout(ast: FnAst) -> r: VcLayout ! ShCompileErr
         cl = ast.rights[cl];
       }
     }
-    if t == 4 or t == 7 or t == 22 or t == 23 or t == 25 or t == 26 or t == 28 or t == 29 or t == 30 {
+    if t == 4 or t == 14 or t == 7 or t == 22 or t == 23 or t == 25 or t == 26 or t == 28 or t == 29 or t == 30 {
       if a >= i { return err(unsupported_vc(ln)); }
       gate[a] = g;
       if t == 28 and ast.tags[a] == 13 { arm[a] = 2; }
     }
-    if t == 8 or t == 24 {
+    if t == 8 or t == 24 or t == 35 or t == 36 {
       if a >= i or d >= i { return err(unsupported_vc(ln)); }
       gate[a] = g;
       gate[d] = g;
@@ -114,7 +114,7 @@ fn vc_layout(ast: FnAst) -> r: VcLayout ! ShCompileErr
       }
     }
     if t == 24 and a < i and a + 1 < i and ast.tags[a + 1] == 8 { gate[a + 1] = g; }
-    if t == 9 or t == 11 or t == 12 {
+    if t == 9 or t == 10 or t == 11 or t == 12 {
       let mut j: u32 = a;
       while j < i
         inv i < ast.used
@@ -246,7 +246,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
     let ln: u32 = ast.lines[i];
     let sym: u64 = ast.syms[i];
     if used > 12288 - 16 { return err(ast_full(ln)); }
-    if stage != 0 and (t == 9 and (op == 0 or op > 4) or t >= 22 and t != 27 and t != 29 and t != 30) {
+    if stage != 0 and (t == 9 and (op == 0 or op > 4) or t >= 22 and t != 27 and t != 29 and t != 30 and t != 35 and t != 36) {
       return err(unsupported_vc(ln));
     }
     # The parser stores the first comparison of a chain implicitly.
@@ -319,7 +319,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
     if t == 3 and binding < ast.used {
       refs[i] = values[binding];
     } else {
-      if t >= 1 and t <= 9 or t == 18 {
+      if t >= 1 and t <= 10 or t == 18 or t == 35 or t == 36 {
         tags[used] = t;
         ops[used] = op;
         tys[used] = ast.tys[i];
@@ -338,7 +338,13 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
         lefts[used] = lhs;
         rights[used] = rhs;
         if e < i { extras[used] = refs[e]; }
-        if t == 9 {
+        # Keep the constructor type selected by the Wasm annotator.
+        if t == 3 and types.ty_c[i] == 7 or t == 10 or t == 9 and op == 0 and mt_lookup_decl(mt, sym) >= mt.decl_count {
+          tsyms[used] = types.ty_s[i];
+          if t != 3 { tags[used] = 10; }
+        }
+        if t == 9 and (op == 6 or op == 7) { tags[used] = 40; }
+        if t == 9 or t == 10 {
           let mut arg: u32 = a;
           while arg < i
             inv i < ast.used
@@ -349,6 +355,55 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
             rights[refs[arg]] = if nxt < i { refs[nxt] } else { 12288 };
             arg = nxt;
           }
+        }
+        # try has two exits. Merge the error with prior early returns
+        # and carry just the success path to the next statement.
+        if t == 4 and op == 3 {
+          if a >= i or ast.tags[a] != 9 or ast.ops[a] != 0 {
+            return err(unsupported_vc(ln));
+          }
+          let callee: u32 = mt_lookup_decl(mt, ast.syms[a]);
+          if callee >= mt.decl_count or mt.d_err_tsym[callee] == 0 {
+            return err(unsupported_vc(ln));
+          }
+          let target: u32 = mt_lookup_decl(mt, types.err_s[a]);
+          if target >= mt.decl_count { return err(unsupported_vc(ln)); }
+          tags[used] = 37;
+          nums[used] = u64(callee);
+          used = used + 1;
+          tags[used] = 5;
+          ops[used] = 12;
+          lefts[used] = guard;
+          rights[used] = used - 1;
+          let failed: u32 = used;
+          used = used + 1;
+          tags[used] = 38;
+          nums[used] = u64(callee);
+          lefts[used] = lhs;
+          lines[used] = ln;
+          used = used + 1;
+          tags[used] = 13;
+          lefts[used] = failed;
+          rights[used] = used - 1;
+          extras[used] = if result < used { result } else { used - 1 };
+          result = used;
+          used = used + 1;
+          tags[used] = 4;
+          ops[used] = 1;
+          lefts[used] = failed;
+          used = used + 1;
+          tags[used] = 5;
+          ops[used] = 12;
+          lefts[used] = live;
+          rights[used] = used - 1;
+          live = used;
+          used = used + 1;
+          refs[i] = used;
+          tags[used] = 39;
+          nums[used] = u64(callee);
+          lefts[used] = lhs;
+          guards[used] = live;
+          lines[used] = ln;
         }
         used = used + 1;
       } else {
@@ -384,7 +439,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
       }
     }
     if t == 22 {
-      if ast.tys[i] == 0 or ast.tys[i] > 7 { return err(unsupported_vc(ln)); }
+      if ast.tys[i] == 0 or ast.tys[i] > 8 { return err(unsupported_vc(ln)); }
       if depth >= 12288 { return err(ast_full(ln)); }
       bindings[depth] = i;
       depth = depth + 1;
@@ -403,7 +458,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
       }
     }
     if t == 24 {
-      if binding >= i or ast.ops[binding] == 0 or ast.tys[binding] != 6 {
+      if binding >= i or ast.ops[binding] == 0 or ast.tys[binding] != 6 and ast.tys[binding] != 8 {
         return err(unsupported_vc(ln));
       }
       tags[used] = 24;
@@ -603,11 +658,13 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
 # Keep array lengths and element types through field access, calls and
 # branches. Record symbols name SMT sorts, declaration indices name
 # validity predicates, and field slots name selectors.
-type VcData = {records: [12288]u32, syms: [12288]u64, kinds: [12288]u8, slots: [12288]u32, elems: [12288]u8} valid true
-fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! ShCompileErr
+type VcData = {selectors: [12288]u64, origins: [12288]u32, records: [12288]u32, syms: [12288]u64, kinds: [12288]u8, slots: [12288]u32, elems: [12288]u8} valid true
+fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool, paths: VcPaths) -> r: VcData ! ShCompileErr
   pre fi < mt.decl_count
   post true
 {
+  let mut selectors: [12288]u64 = zeros(12288);
+  let mut origins: [12288]u32 = zeros(12288);
   let mut kinds: [12288]u8 = zeros(12288);
   let mut syms: [12288]u64 = zeros(12288);
   let mut caps: [12288]u32 = zeros(12288);
@@ -616,15 +673,110 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
   let first: u32 = mt.d_first_item[fi];
   let count: u32 = mt.d_item_cnt[fi];
   if first > 2048 or count > 2048 - first { return err(table_full(1)); }
+  let mut binders: [12288]u32 = zeros(12288);
+  let mut depth: u32 = 0;
   let mut i: u32 = 0;
   while i < ast.used
-    inv i <= ast.used
+    inv i <= ast.used and depth <= i
     measure ast.used - i
   {
     let t: u8 = ast.tags[i];
     let a: u32 = ast.lefts[i];
     let d: u32 = ast.rights[i];
     let ln: u32 = ast.lines[i];
+    if t == 35 {
+      if a >= i or d >= i { return err(unsupported_vc(ln)); }
+      binders[depth] = i;
+      depth = depth + 1;
+    }
+    if t == 36 {
+      if depth == 0 or a >= d or d >= i or binders[depth - 1] != a {
+        return err(unsupported_vc(ln));
+      }
+      depth = depth - 1;
+      slots[a] = i;
+      kinds[i] = 5;
+    }
+    if t == 14 {
+      if not post_clause or a >= i or ast.tags[a] != 3 or ast.syms[a] != mt.d_res_var[fi] {
+        return err(unsupported_vc(ln));
+      }
+      let op: u8 = ast.ops[i];
+      let checked: bool = mt.d_err_tsym[fi] != 0;
+      if checked and op == 3 or not checked and op != 3 {
+        return err(unsupported_vc(ln));
+      }
+      let mut binder: u32 = if op == 1 { i } else { d };
+      while binder <= i
+        inv i < ast.used
+        measure 4294967295 - binder
+      {
+        let name: u64 = ast.syms[binder];
+        if name == mt.d_res_var[fi] { return err(unsupported_vc(ln)); }
+        let mut j: u32 = 0;
+        while j < count
+          inv j <= count and first + count <= 2048
+          measure count - j
+        {
+          if mt.it_syms[first + j] == name { return err(unsupported_vc(ln)); }
+          j = j + 1;
+        }
+        if binder == i {
+          binder = i + 1;
+        } else {
+          if ast.rights[binder] <= binder { return err(unsupported_vc(ln)); }
+          binder = ast.rights[binder];
+        }
+      }
+      if op != 1 {
+        let sym: u64 = if checked { mt.d_err_tsym[fi] } else { mt.d_ret_tsym[fi] };
+        let adt: u32 = mt_lookup_decl(mt, sym);
+        if adt >= mt.decl_count or mt.d_kinds[adt] != 3 {
+          return err(unsupported_vc(ln));
+        }
+        let slot: u32 = mt_find_adt_variant(mt, adt, ast.syms[i]);
+        if slot >= 2048 { return err(unsupported_vc(ln)); }
+        slots[i] = slot;
+        let mut b: u32 = d;
+        let mut arity: u32 = 0;
+        while b < i
+          inv i < ast.used and arity <= i
+          measure 4294967295 - b
+        {
+          if ast.tags[b] != 20 or ast.rights[b] <= b or arity >= i {
+            return err(unsupported_vc(ln));
+          }
+          arity = arity + 1;
+          b = ast.rights[b];
+        }
+        if arity != u32(mt.it_tys[slot]) { return err(unsupported_vc(ln)); }
+      }
+      kinds[i] = 5;
+    }
+    if t == 10 or t == 3 and ast.tsyms[i] != 0 and ast.tsyms[i] != 1 {
+      let rd: u32 = mt_lookup_decl(mt, ast.tsyms[i]);
+      if rd >= mt.decl_count { return err(unsupported_vc(ln)); }
+      if mt.d_kinds[rd] == 3 {
+        let v: u32 = mt_find_adt_variant(mt, rd, ast.syms[i]);
+        if v < 2048 {
+          kinds[i] = 7;
+          syms[i] = ast.tsyms[i];
+          selectors[i] = 4294967296 + u64(v);
+        }
+      }
+    }
+    if t == 38 or t == 39 or t == 40 {
+      if t == 39 {
+        if ast.nums[i] >= u64(mt.decl_count) { return err(unsupported_vc(ln)); }
+        let callee: u32 = u32(ast.nums[i]);
+        kinds[i] = mt.d_ret_ty[callee];
+        syms[i] = mt.d_ret_tsym[callee];
+        caps[i] = mt.d_ret_cap[callee];
+      } else {
+        kinds[i] = 7;
+        syms[i] = 4294967296 + u64(fi);
+      }
+    }
     if t == 3 {
       let mut j: u32 = 0;
       while j < count
@@ -632,6 +784,7 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
         measure count - j
       {
         if mt.it_syms[first + j] == ast.syms[i] {
+          selectors[i] = 0;
           kinds[i] = mt.it_tys[first + j];
           syms[i] = mt.it_tsyms[first + j];
           caps[i] = mt.it_caps[first + j];
@@ -643,8 +796,75 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
         kinds[i] = mt.d_ret_ty[fi];
         syms[i] = mt.d_ret_tsym[fi];
         caps[i] = mt.d_ret_cap[fi];
+        if mt.d_err_tsym[fi] != 0 {
+          kinds[i] = 7;
+          syms[i] = 4294967296 + u64(fi);
+        }
+      }
+      # Payload names are available only on the true edge of a match.
+      if post_clause and kinds[i] == 0 {
+        let mut cursor: u32 = i;
+        while cursor > 0 and paths.gate[cursor] >= 2 and selectors[i] == 0
+          inv cursor <= i and i < ast.used
+          measure cursor
+        {
+          let edge: u32 = paths.gate[cursor];
+          if edge / 2 > cursor { return err(unsupported_vc(ln)); }
+          cursor = edge / 2 - 1;
+          if edge % 2 == 0 and ast.tags[cursor] == 14 {
+            let pat: u8 = ast.ops[cursor];
+            if pat == 1 and ast.syms[cursor] == ast.syms[i] {
+              selectors[i] = 8589934592 + 2 * u64(fi);
+              origins[i] = cursor;
+              kinds[i] = mt.d_ret_ty[fi];
+              caps[i] = mt.d_ret_cap[fi];
+              syms[i] = mt.d_ret_tsym[fi];
+            }
+            if pat != 1 {
+              let mut b: u32 = ast.rights[cursor];
+              let mut slot: u32 = slots[cursor];
+              while b < cursor
+                inv cursor <= i and i < ast.used
+                measure 4294967295 - b
+              {
+                if slot >= 2048 - 1 or ast.rights[b] <= b {
+                  return err(unsupported_vc(ln));
+                }
+                slot = slot + 1;
+                if ast.syms[b] == ast.syms[i] {
+                  if selectors[i] != 0 or ast.syms[i] == 2646238634 {
+                    return err(unsupported_vc(ln));
+                  }
+                  selectors[i] = u64(slot);
+                  origins[i] = cursor;
+                  kinds[i] = mt.it_tys[slot];
+                  caps[i] = mt.it_caps[slot];
+                  syms[i] = mt.it_tsyms[slot];
+                }
+                b = ast.rights[b];
+              }
+            }
+          }
+        }
+      }
+      let mut level: u32 = depth;
+      while level > 0
+        inv level <= i and i < ast.used
+        measure level
+      {
+        level = level - 1;
+        let b: u32 = binders[level];
+        if b >= i { return err(unsupported_vc(ln)); }
+        if ast.syms[b] == ast.syms[i] {
+          slots[i] = b + 1;
+          selectors[i] = 0;
+          kinds[i] = 2;
+          elems[i] = 0;
+          level = 0;
+        }
       }
     }
+    if t == 3 and post_clause and kinds[i] == 0 { return err(unsupported_vc(ln)); }
     if t == 31 or t == 33 or t == 9 and ast.ops[i] == 5 {
       if ast.nums[i] > 4294967295 { return err(unsupported_vc(ln)); }
       kinds[i] = if t == 31 {
@@ -665,6 +885,10 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       kinds[i] = mt.d_ret_ty[callee];
       syms[i] = mt.d_ret_tsym[callee];
       caps[i] = mt.d_ret_cap[callee];
+      if mt.d_err_tsym[callee] != 0 {
+        kinds[i] = 7;
+        syms[i] = 4294967296 + u64(callee);
+      }
     }
     if t == 13 or t == 24 or t == 34 or t == 21 or t == 29 {
       let from_id: u32 = if t == 13 { d } else { a };
@@ -683,7 +907,7 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       } else {
         u32(ast.nums[i])
       };
-      if slot >= 2048 or mt.it_tys[slot] == 0 or mt.it_tys[slot] > 7 {
+      if slot >= 2048 or mt.it_tys[slot] == 0 or mt.it_tys[slot] > 8 {
         return err(unsupported_vc(ln));
       }
       slots[i] = slot;
@@ -695,16 +919,29 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       }
     }
     if t == 8 or t == 24 {
-      if a >= i or d >= i or kinds[a] != 6 or syms[a] < 1 or syms[a] > 5 or caps[a] == 0 {
+      if a >= i or d >= i or caps[a] == 0 { return err(unsupported_vc(ln)); }
+      slots[i] = caps[a];
+      if kinds[a] == 8 {
+        elems[i] = 7;
+        if t == 8 {
+          kinds[i] = 7;
+          syms[i] = syms[a];
+        }
+      } else {
+        if kinds[a] != 6 or syms[a] < 1 or syms[a] > 5 {
+          return err(unsupported_vc(ln));
+        }
+        elems[i] = u8(syms[a]);
+      }
+    }
+    if (kinds[i] == 7 or kinds[i] == 8) and syms[i] < 4294967296 {
+      let rd: u32 = mt_lookup_decl(mt, syms[i]);
+      if rd >= mt.decl_count or mt.d_kinds[rd] != 1 and mt.d_kinds[rd] != 3 {
         return err(unsupported_vc(ln));
       }
-      slots[i] = caps[a];
-      elems[i] = u8(syms[a]);
-    }
-    if kinds[i] == 7 {
-      let rd: u32 = mt_lookup_decl(mt, syms[i]);
-      if rd >= mt.decl_count or mt.d_kinds[rd] != 1 { return err(unsupported_vc(ln)); }
-      caps[i] = rd;
+      if kinds[i] == 7 {
+        caps[i] = if mt.d_kinds[rd] == 3 { mt.decl_count } else { rd };
+      }
     }
     # Wasm equality on composite values is not structural equality.
     if t == 5 or t == 6 {
@@ -714,5 +951,674 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
     }
     i = i + 1;
   }
-  ok({records: caps, syms: syms, kinds: kinds, slots: slots, elems: elems})
+  ok({selectors: selectors, origins: origins, records: caps, syms: syms, kinds: kinds, slots: slots, elems: elems})
+}
+# Declare algebraic data and checked outcomes as disjoint constructors.
+# Source hashes fit in u32. Higher ranges distinguish generated names.
+fn vc_sum_sort(mt: ModTable, fi: u32, buf: SmtCmdBuf) -> r: SmtCmdBuf ! ShCompileErr
+  pre fi < mt.decl_count
+  post true
+{
+  let mut ops: [49152]u8 = buf.ops;
+  let mut args: [49152]u64 = buf.args;
+  let mut cc: u32 = buf.used;
+  let ln: u32 = mt.d_lines[fi];
+  let checked: bool = mt.d_kinds[fi] == 4;
+  let first: u32 = mt.d_first_item[fi];
+  let count: u32 = if checked { 2 } else { mt.d_item_cnt[fi] };
+  if first > 2048 or not checked and count > 2048 - first or count == 0 {
+    return err(unsupported_vc(ln));
+  }
+  if cc > 49140 { return err(code_buf_full(ln)); }
+  let name: u64 = if checked { 4294967296 + u64(fi) } else { mt.d_syms[fi] };
+  ops[cc] = 94;
+  cc = cc + 1;
+  ops[cc] = 95;
+  cc = cc + 1;
+  ops[cc] = 51;
+  args[cc] = name;
+  cc = cc + 1;
+  let mut i: u32 = 0;
+  while i < count
+    inv i <= count and count <= 2048 and first <= 2048 and cc <= 49152
+    measure count - i
+  {
+    let slot: u32 = first + i;
+    let mut fields: u32 = 1;
+    let mut ctor: u64 = 8589934592 + 2 * u64(fi) + u64(i);
+    if not checked {
+      if slot >= 2048 or mt.it_kinds[slot] != 3 { return err(unsupported_vc(ln)); }
+      fields = u32(mt.it_tys[slot]);
+      if fields >= count - i { return err(unsupported_vc(ln)); }
+      ctor = 4294967296 + u64(slot);
+    }
+    if cc > 49140 { return err(code_buf_full(ln)); }
+    ops[cc] = 96;
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = ctor;
+    cc = cc + 1;
+    let mut j: u32 = 0;
+    while j < fields
+      inv j <= fields and fields <= 255 and cc <= 49152
+      measure fields - j
+    {
+      let mut ty: u8 = if i == 0 { mt.d_ret_ty[fi] } else { 7 };
+      let mut sym: u64 = if i == 0 { mt.d_ret_tsym[fi] } else { mt.d_err_tsym[fi] };
+      let mut selector: u64 = ctor;
+      if not checked {
+        let ix: u32 = slot + 1 + j;
+        if ix >= 2048 or mt.it_kinds[ix] != 4 { return err(unsupported_vc(ln)); }
+        ty = mt.it_tys[ix];
+        sym = mt.it_tsyms[ix];
+        selector = u64(ix);
+      }
+      if ty == 0 or ty > 8 { return err(unsupported_vc(ln)); }
+      if cc > 49140 { return err(code_buf_full(ln)); }
+      ops[cc] = 97;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = selector;
+      cc = cc + 1;
+      if ty == 7 or ty == 8 {
+        ops[cc] = if ty == 7 { 98 } else { 105 };
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = sym;
+        cc = cc + 1;
+        ops[cc] = 13;
+        cc = cc + 1;
+      } else {
+        ops[cc] = if ty == 6 {
+          82
+        } else {
+          if ty == 5 {
+            60
+          } else {
+            59
+          }
+        };
+        cc = cc + 1;
+      }
+      j = j + 1;
+    }
+    if cc >= 49152 { return err(code_buf_full(ln)); }
+    ops[cc] = 13;
+    cc = cc + 1;
+    i = if checked { i + 1 } else { i + 1 + fields };
+  }
+  if cc > 49140 { return err(code_buf_full(ln)); }
+  ops[cc] = 13;
+  cc = cc + 1;
+  ops[cc] = 69;
+  cc = cc + 1;
+  ops[cc] = 107;
+  cc = cc + 1;
+  ops[cc] = 51;
+  args[cc] = name;
+  cc = cc + 1;
+  ops[cc] = 108;
+  cc = cc + 1;
+  ops[cc] = 51;
+  args[cc] = name;
+  cc = cc + 1;
+  ops[cc] = 69;
+  cc = cc + 1;
+  ok({used: cc, ops: ops, args: args})
+}
+# Declare each record before its array sort and before records that
+# contain either. Z3 needs the element sort when parsing an array field.
+fn vc_record_sorts(mt: ModTable) -> r: SmtCmdBuf ! ShCompileErr
+  post true
+{
+  let mut ops: [49152]u8 = zeros(49152);
+  let mut args: [49152]u64 = zeros(49152);
+  let mut cc: u32 = 1;
+  let mut done: [256]u8 = zeros(256);
+  let mut pending: bool = true;
+  let mut rounds: u32 = 0;
+  while pending and rounds < mt.decl_count
+    inv rounds <= mt.decl_count and cc <= 49152
+    measure mt.decl_count - rounds
+  {
+    pending = false;
+    let mut i: u32 = 0;
+    while i < mt.decl_count
+      inv i <= mt.decl_count and cc <= 49152
+      measure mt.decl_count - i
+    {
+      if (mt.d_kinds[i] == 1 or mt.d_kinds[i] == 3) and done[i] == 0 {
+        let ln: u32 = mt.d_lines[i];
+        let first: u32 = mt.d_first_item[i];
+        let count: u32 = mt.d_item_cnt[i];
+        if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
+        let mut k: u32 = 0;
+        let mut ready: bool = true;
+        while k < count
+          inv k <= count and first + count <= 2048
+          measure count - k
+        {
+          let ix: u32 = first + k;
+          if mt.it_kinds[ix] != 3 and (mt.it_tys[ix] == 7 or mt.it_tys[ix] == 8) {
+            let rd: u32 = mt_lookup_decl(mt, mt.it_tsyms[ix]);
+            if rd >= mt.decl_count or mt.d_kinds[rd] != 1 and mt.d_kinds[rd] != 3 {
+              return err(unsupported_vc(ln));
+            }
+            if done[rd] == 0 { ready = false; }
+          }
+          k = k + 1;
+        }
+        if ready and mt.d_kinds[i] == 3 {
+          let adt: SmtCmdBuf = try vc_sum_sort(mt, i, {used: cc, ops: ops, args: args});
+          ops = adt.ops;
+          args = adt.args;
+          cc = adt.used;
+          done[i] = 1;
+        }
+        if ready and mt.d_kinds[i] == 1 {
+          if cc > 49140 { return err(code_buf_full(ln)); }
+          ops[cc] = 94;
+          cc = cc + 1;
+          ops[cc] = 95;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[i];
+          cc = cc + 1;
+          ops[cc] = 96;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(i);
+          cc = cc + 1;
+          let mut j: u32 = 0;
+          while j < count
+            inv j <= count and first + count <= 2048 and cc <= 49152
+            measure count - j
+          {
+            let ix: u32 = first + j;
+            let ft: u8 = mt.it_tys[ix];
+            if ft == 0 or ft > 8 { return err(unsupported_vc(ln)); }
+            if cc > 49140 { return err(code_buf_full(ln)); }
+            ops[cc] = 97;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = u64(ix);
+            cc = cc + 1;
+            if ft == 7 or ft == 8 {
+              ops[cc] = if ft == 7 { 98 } else { 105 };
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = mt.it_tsyms[ix];
+              cc = cc + 1;
+              ops[cc] = 13;
+            } else {
+              ops[cc] = if ft == 6 {
+                82
+              } else {
+                if ft == 5 {
+                  60
+                } else {
+                  59
+                }
+              };
+            }
+            cc = cc + 1;
+            j = j + 1;
+          }
+          if cc > 49140 { return err(code_buf_full(ln)); }
+          ops[cc] = 69;
+          cc = cc + 1;
+          ops[cc] = 69;
+          cc = cc + 1;
+          ops[cc] = 107;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[i];
+          cc = cc + 1;
+          ops[cc] = 108;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[i];
+          cc = cc + 1;
+          ops[cc] = 69;
+          cc = cc + 1;
+          done[i] = 1;
+        }
+        if not ready { pending = true; }
+      }
+      i = i + 1;
+    }
+    rounds = rounds + 1;
+  }
+  if pending { return err(unsupported_vc(1)); }
+  # Every pure function has a stable mathematical result on identical
+  # inputs. Only its checked postconditions constrain this symbol.
+  let mut f: u32 = 0;
+  while f < mt.decl_count
+    inv f <= mt.decl_count and cc <= 49152
+    measure mt.decl_count - f
+  {
+    if mt.d_kinds[f] == 4 {
+      let line: u32 = mt.d_lines[f];
+      if mt.d_err_tsym[f] != 0 {
+        let outcome: SmtCmdBuf = try vc_sum_sort(mt, f, {used: cc, ops: ops, args: args});
+        ops = outcome.ops;
+        args = outcome.args;
+        cc = outcome.used;
+      }
+      let first: u32 = mt.d_first_item[f];
+      let count: u32 = mt.d_item_cnt[f];
+      if first > 2048 or count > 2048 - first { return err(table_full(line)); }
+      if cc > 49148 { return err(code_buf_full(line)); }
+      ops[cc] = 110;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = u64(f);
+      cc = cc + 1;
+      ops[cc] = 57;
+      cc = cc + 1;
+      let mut j: u32 = 0;
+      while j <= count
+        inv j <= count + 1 and first + count <= 2048 and cc <= 49152
+        measure count + 1 - j
+      {
+        if cc > 49148 { return err(code_buf_full(line)); }
+        let ty: u8 = if j < count {
+          mt.it_tys[first + j]
+        } else {
+          if mt.d_err_tsym[f] != 0 {
+            7
+          } else {
+            mt.d_ret_ty[f]
+          }
+        };
+        let sym: u64 = if j < count {
+          mt.it_tsyms[first + j]
+        } else {
+          if mt.d_err_tsym[f] != 0 {
+            4294967296 + u64(f)
+          } else {
+            mt.d_ret_tsym[f]
+          }
+        };
+        if j == count {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        if ty == 7 or ty == 8 {
+          ops[cc] = if ty == 7 { 98 } else { 105 };
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = sym;
+        } else {
+          ops[cc] = if ty == 6 {
+            115
+          } else {
+            if ty == 5 {
+              114
+            } else {
+              113
+            }
+          };
+        }
+        cc = cc + 1;
+        j = j + 1;
+      }
+      if cc >= 49152 { return err(code_buf_full(line)); }
+      ops[cc] = 11;
+      cc = cc + 1;
+    }
+    f = f + 1;
+  }
+  ok({used: cc, ops: ops, args: args})
+}
+# A quantified predicate must be safe at *every* index, even for any.
+# In the safety pass introduce a fresh, arbitrary in-range constant.
+# In a contract definition the predicate is already a sequence of lets.
+fn vc_quant_open(buf: SmtCmdBuf, macro: bool, id: u32, lo: u32, hi: u32, end_id: u32, universal: bool, guarded: bool, guard_id: u64, ln: u32) -> r: SmtCmdBuf ! ShCompileErr
+  post true
+{
+  let mut ops: [49152]u8 = buf.ops;
+  let mut args: [49152]u64 = buf.args;
+  let mut cc: u32 = buf.used;
+  if cc > 49100 { return err(code_buf_full(ln)); }
+  if macro {
+    ops[cc] = 62;
+    ops[cc + 1] = 51;
+    args[cc + 1] = u64(end_id);
+    ops[cc + 2] = 12;
+    cc = cc + 3;
+  } else {
+    ops[cc] = 18;
+    ops[cc + 1] = 51;
+    args[cc + 1] = u64(id);
+    ops[cc + 2] = 85;
+    ops[cc + 3] = 51;
+    args[cc + 3] = u64(ln);
+    ops[cc + 4] = 23;
+    cc = cc + 5;
+    if guarded {
+      ops[cc] = 48;
+      ops[cc + 1] = 53;
+      args[cc + 1] = guard_id;
+      ops[cc + 2] = 12;
+      cc = cc + 3;
+    }
+    ops[cc] = 46;
+    ops[cc + 1] = 25;
+    ops[cc + 2] = 53;
+    args[cc + 2] = u64(lo);
+    ops[cc + 3] = 27;
+    ops[cc + 4] = 53;
+    args[cc + 4] = u64(lo);
+    ops[cc + 5] = 29;
+    ops[cc + 6] = 12;
+    ops[cc + 7] = 25;
+    ops[cc + 8] = 53;
+    args[cc + 8] = u64(hi);
+    ops[cc + 9] = 27;
+    ops[cc + 10] = 53;
+    args[cc + 10] = u64(hi);
+    ops[cc + 11] = 29;
+    ops[cc + 12] = if guarded { 92 } else { 13 };
+    ops[cc + 13] = 24;
+    ops[cc + 14] = 2;
+    ops[cc + 15] = 68;
+    ops[cc + 16] = 51;
+    args[cc + 16] = u64(id);
+    ops[cc + 17] = 5;
+    ops[cc + 18] = 10;
+    cc = cc + 19;
+  }
+  if macro {
+    ops[cc] = if universal { 116 } else { 117 };
+    ops[cc + 1] = 51;
+    args[cc + 1] = u64(id);
+    ops[cc + 2] = 118;
+    ops[cc + 3] = if universal { 48 } else { 46 };
+    cc = cc + 4;
+  }
+  ops[cc] = 46;
+  ops[cc + 1] = 43;
+  ops[cc + 2] = 53;
+  args[cc + 2] = u64(lo);
+  ops[cc + 3] = 12;
+  ops[cc + 4] = 53;
+  args[cc + 4] = u64(id);
+  ops[cc + 5] = 91;
+  ops[cc + 6] = 53;
+  args[cc + 6] = u64(id);
+  ops[cc + 7] = 12;
+  ops[cc + 8] = 53;
+  args[cc + 8] = u64(hi);
+  ops[cc + 9] = 92;
+  ops[cc + 10] = if macro { 12 } else { 11 };
+  ok({used: cc + 11, ops: ops, args: args})
+}
+# Rebind the predicate's value definitions under the quantifier. Skip
+# path assumptions, safety queries and nested arbitrary-index scopes.
+fn vc_quant_close(buf: SmtCmdBuf, macro: bool, start: u32, lets: u32, binder: u32, body: u32, id: u32, universal: bool, ln: u32) -> r: SmtCmdBuf ! ShCompileErr
+  pre lets <= 12288
+  post true
+{
+  let mut ops: [49152]u8 = buf.ops;
+  let mut args: [49152]u64 = buf.args;
+  let mut cc: u32 = buf.used;
+  let mut count: u32 = 0;
+  if macro {
+    if start > lets { return err(unsupported_vc(ln)); }
+    count = lets - start;
+  } else {
+    if start < 11 or start > cc { return err(unsupported_vc(ln)); }
+    if cc > 49100 { return err(code_buf_full(ln)); }
+    ops[cc] = 3;
+    ops[cc + 1] = 34;
+    ops[cc + 2] = 51;
+    args[cc + 2] = u64(id);
+    ops[cc + 3] = 9;
+    ops[cc + 4] = if universal { 116 } else { 117 };
+    ops[cc + 5] = 51;
+    args[cc + 5] = u64(binder);
+    ops[cc + 6] = 118;
+    ops[cc + 7] = if universal { 48 } else { 46 };
+    cc = cc + 8;
+    # The ten range commands precede the closing assert.
+    let mut k: u32 = start - 11;
+    while k < start - 1
+      inv k <= start - 1 and start <= buf.used and start >= 11 and cc <= 49152
+      measure start - 1 - k
+    {
+      if cc >= 49152 { return err(code_buf_full(ln)); }
+      ops[cc] = buf.ops[k];
+      args[cc] = buf.args[k];
+      cc = cc + 1;
+      k = k + 1;
+    }
+    if cc >= 49152 { return err(code_buf_full(ln)); }
+    ops[cc] = 12;
+    cc = cc + 1;
+    let mut cursor: u32 = start;
+    let mut nested: u32 = 0;
+    while cursor < buf.used
+      inv cursor <= buf.used and nested <= cursor and cc <= 49152 and count <= cursor
+      measure buf.used - cursor
+    {
+      let token: u8 = buf.ops[cursor];
+      cursor = cursor + 1;
+      if token == 2 { nested = nested + 1; }
+      if token == 3 {
+        if nested == 0 { return err(unsupported_vc(ln)); }
+        nested = nested - 1;
+      }
+      if token == 34 and nested == 0 {
+        if cursor + 2 >= buf.used or buf.ops[cursor] != 51 {
+          return err(unsupported_vc(ln));
+        }
+        if buf.args[cursor] < 4294967296 {
+          if cc > 49148 { return err(code_buf_full(ln)); }
+          ops[cc] = 62;
+          ops[cc + 1] = 51;
+          args[cc + 1] = buf.args[cursor];
+          ops[cc + 2] = 12;
+          cc = cc + 3;
+          count = count + 1;
+          let sort: u8 = buf.ops[cursor + 1];
+          cursor = cursor + 2;
+          if sort == 99 or sort == 106 { cursor = cursor + 2; }
+          if cursor >= buf.used { return err(unsupported_vc(ln)); }
+          let before: u32 = cursor;
+          while cursor < buf.used and buf.ops[cursor] != 11
+            inv before <= cursor and cursor <= buf.used and cc <= 49152 and count <= cursor and nested <= cursor
+            measure buf.used - cursor
+          {
+            if cc >= 49152 { return err(code_buf_full(ln)); }
+            ops[cc] = buf.ops[cursor];
+            args[cc] = buf.args[cursor];
+            cursor = cursor + 1;
+            cc = cc + 1;
+          }
+          if cursor >= buf.used { return err(unsupported_vc(ln)); }
+          if cc >= 49152 { return err(code_buf_full(ln)); }
+          cursor = cursor + 1;
+          ops[cc] = 63;
+          cc = cc + 1;
+        }
+      }
+    }
+  }
+  if cc > 49148 { return err(code_buf_full(ln)); }
+  ops[cc] = 53;
+  args[cc] = u64(body);
+  cc = cc + 1;
+  while count > 0
+    inv cc <= 49152
+    measure count
+  {
+    if cc >= 49152 { return err(code_buf_full(ln)); }
+    ops[cc] = 13;
+    cc = cc + 1;
+    count = count - 1;
+  }
+  if cc > 49148 { return err(code_buf_full(ln)); }
+  ops[cc] = 92;
+  ops[cc + 1] = if macro { 63 } else { 11 };
+  ok({used: cc + 2, ops: ops, args: args})
+}
+# Emit a sum constructor, discriminator or guarded payload projection.
+fn vc_sum_term(mt: ModTable, fi: u32, ast: FnAst, meta: VcData, n: u32, base: u32, buf: SmtCmdBuf) -> r: SmtCmdBuf ! ShCompileErr
+  pre fi < mt.decl_count and n < ast.used and base <= 49152 - ast.used
+  post true
+{
+  let mut ops: [49152]u8 = buf.ops;
+  let mut args: [49152]u64 = buf.args;
+  let mut cc: u32 = buf.used;
+  let t: u8 = ast.tags[n];
+  let op: u8 = ast.ops[n];
+  let a: u32 = ast.lefts[n];
+  let ln: u32 = ast.lines[n];
+  let good: u64 = 8589934592 + 2 * u64(fi);
+  let bad: u64 = good + 1;
+  if cc > 49100 { return err(code_buf_full(ln)); }
+  if t == 3 and meta.origins[n] != 0 {
+    let b: u32 = meta.origins[n];
+    if b >= n or ast.lefts[b] >= b { return err(unsupported_vc(ln)); }
+    let wrapped: bool = ast.ops[b] == 2;
+    ops[cc] = 102;
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = meta.selectors[n];
+    cc = cc + 1;
+    ops[cc] = 12;
+    cc = cc + 1;
+    if wrapped {
+      ops[cc] = 102;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = bad;
+      cc = cc + 1;
+      ops[cc] = 12;
+      cc = cc + 1;
+    }
+    ops[cc] = 53;
+    args[cc] = u64(base + ast.lefts[b]);
+    cc = cc + 1;
+    ops[cc] = if wrapped { 92 } else { 13 };
+    cc = cc + 1;
+  }
+  if t == 3 and meta.origins[n] == 0 or t == 10 {
+    if meta.selectors[n] == 0 { return err(unsupported_vc(ln)); }
+    let mut arg: u32 = if t == 3 { 12288 } else { a };
+    let applied: bool = arg < n;
+    ops[cc] = if applied { 120 } else { 121 };
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = meta.selectors[n];
+    cc = cc + 1;
+    while arg < n
+      inv n < ast.used and cc <= 49152
+      measure 4294967295 - arg
+    {
+      if ast.lefts[arg] >= arg or ast.rights[arg] <= arg {
+        return err(unsupported_vc(ln));
+      }
+      if cc > 49148 { return err(code_buf_full(ln)); }
+      ops[cc] = 12;
+      cc = cc + 1;
+      ops[cc] = 53;
+      args[cc] = u64(base + ast.lefts[arg]);
+      cc = cc + 1;
+      arg = ast.rights[arg];
+    }
+    if applied {
+      if cc >= 49152 { return err(code_buf_full(ln)); }
+      ops[cc] = 13;
+      cc = cc + 1;
+    }
+  }
+  if t == 14 {
+    if a >= n { return err(unsupported_vc(ln)); }
+    if op == 2 {
+      ops[cc] = 46;
+      cc = cc + 1;
+      ops[cc] = 119;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = bad;
+      cc = cc + 1;
+      ops[cc] = 104;
+      cc = cc + 1;
+      ops[cc] = 53;
+      args[cc] = u64(base + a);
+      cc = cc + 1;
+      ops[cc] = 104;
+      cc = cc + 1;
+    }
+    ops[cc] = 119;
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = if op == 1 { good } else { 4294967296 + u64(meta.slots[n]) };
+    cc = cc + 1;
+    ops[cc] = 104;
+    cc = cc + 1;
+    if op == 2 {
+      ops[cc] = 102;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = bad;
+      cc = cc + 1;
+      ops[cc] = 12;
+      cc = cc + 1;
+    }
+    ops[cc] = 53;
+    args[cc] = u64(base + a);
+    cc = cc + 1;
+    ops[cc] = 13;
+    cc = cc + 1;
+    if op == 2 {
+      ops[cc] = 92;
+      cc = cc + 1;
+    }
+  }
+  if t == 40 {
+    if a >= n or ast.lefts[a] >= a { return err(unsupported_vc(ln)); }
+    ops[cc] = 120;
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = if op == 6 { good } else { bad };
+    cc = cc + 1;
+    ops[cc] = 12;
+    cc = cc + 1;
+    ops[cc] = 53;
+    args[cc] = u64(base + ast.lefts[a]);
+    cc = cc + 1;
+    ops[cc] = 13;
+    cc = cc + 1;
+  }
+  if t >= 37 and t <= 39 {
+    if a >= n or ast.nums[n] >= u64(mt.decl_count) { return err(unsupported_vc(ln)); }
+    let callee: u32 = u32(ast.nums[n]);
+    if mt.d_err_tsym[callee] != mt.d_err_tsym[fi] { return err(unsupported_vc(ln)); }
+    let success: u64 = 8589934592 + 2 * u64(callee);
+    if t == 38 {
+      ops[cc] = 120;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = bad;
+      cc = cc + 1;
+      ops[cc] = 12;
+      cc = cc + 1;
+    }
+    ops[cc] = if t == 37 { 119 } else { 102 };
+    cc = cc + 1;
+    ops[cc] = 51;
+    args[cc] = if t == 39 { success } else { success + 1 };
+    cc = cc + 1;
+    ops[cc] = if t == 37 { 104 } else { 12 };
+    cc = cc + 1;
+    ops[cc] = 53;
+    args[cc] = u64(base + a);
+    cc = cc + 1;
+    ops[cc] = if t == 38 { 92 } else { 13 };
+    cc = cc + 1;
+  }
+  ok({used: cc, ops: ops, args: args})
 }

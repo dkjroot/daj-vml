@@ -2416,7 +2416,7 @@ The self-hosted front-end is part of a verified
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Thirteen Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 94 verified functions):**
+- **Thirteen Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 99 verified functions):**
   [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
@@ -2504,6 +2504,9 @@ $daj = ".\outputs\native\daj.exe"
 & $daj bootstrap tools\core\selfhost_compiler\sh_vc_smt.daj --out outputs\native\next.wasm
 & $daj fmt tools\core\examples\is_even.daj
 & $daj check tools\core\examples\step.daj
+& $daj prove tools\core\examples\checked_steps.daj
+& $daj prove tools\core\examples\parity.daj --stack-frames 101
+& $daj test tools\core\examples\advance.daj
 & $daj run tools\core\examples\advance.daj --entry advance 98
 & $daj run tools\core\examples\capped.daj --entry capped 42
 & $daj run tools\core\examples\distance.daj --entry distance 3 42
@@ -2520,6 +2523,9 @@ daj=./outputs/native/daj
 "$daj" bootstrap tools/core/selfhost_compiler/sh_vc_smt.daj --out outputs/native/next.wasm
 "$daj" fmt tools/core/examples/is_even.daj
 "$daj" check tools/core/examples/step.daj
+"$daj" prove tools/core/examples/checked_steps.daj
+"$daj" prove tools/core/examples/parity.daj --stack-frames 101
+"$daj" test tools/core/examples/advance.daj
 "$daj" run tools/core/examples/advance.daj --entry advance 98
 "$daj" run tools/core/examples/capped.daj --entry capped 42
 "$daj" run tools/core/examples/distance.daj --entry distance 3 42
@@ -2547,7 +2553,7 @@ To repeat the Linux isolation check, install Bubblewrap and run
 repository root. This needs unprivileged user namespaces. The script
 gives DAJ a minimal filesystem without Python or network access, rebuilds
 the compiler, compares it with the seed and uses the new compiler to
-build eight examples, including two functions that call each other.
+build ten scalar examples and a file package.
 It checks accepted and rejected inputs in a separate filesystem without
 the compiler, source files or Z3.
 
@@ -2558,11 +2564,16 @@ the compiler, source files or Z3.
   follows `use` from the entry directory and checks types. **It doesn't
   discharge proofs.** The native driver grows whole-module working space
   by rebuilding the compiler and checking that it reproduces itself.
-  The reference driver also checks enlarged compilers with Z3 and has a
-  separate linker for projects that won't fit in Wasm32 memory.
+  Add `--separate` before `--entry` to `compile`, `run` or `build` to
+  compile one function body at a time. DAJ checks the whole project
+  and assigns final call indices. The host joins the objects in that
+  order. The source and link plan still need to fit in Wasm32 memory.
+  The reference tools can split the source earlier and recheck enlarged
+  compilers with Z3. Compiler bootstrap proofs run without a wall-clock
+  deadline. An inconclusive solver result still stops the build.
 - `smt` prints the [Stage 2 proof queries](#stage-2-proofs-and-wasm-packages).
-  `check` asks Z3 to answer them. `run` and `build --exe` require every
-  answer to be `unsat`. Unsupported proofs stop the build. Use `run` to
+  `check` and `prove` both ask Z3 to answer them. `run` and `build --exe`
+  require every answer to be `unsat`. Unsupported proofs stop the build. Use `run` to
   try a function without writing a file.
 - The launcher accepts decimal `u8`, `u32`, `i32`, `u64` and `true` or
   `false`. For an entry with preconditions, DAJ generates a boolean
@@ -2571,8 +2582,92 @@ the compiler, source files or Z3.
   For example, `step` accepts 99 and refuses 100. A precondition that
   needs arithmetic beyond the executable type's range can pass `check`
   but fail `build` when DAJ verifies the input check.
-- Use the reference tools for general proofs, file capabilities, packages
-  and GPU programs.
+- `test` checks and executes inline `example` expressions in fresh Wasm
+  instances. Try changing an expected result in [advance.daj](examples/advance.daj).
+  A wrong answer fails the test even if the function still meets its contract.
+
+### Running the kit offline
+
+The kit includes the compiler source, a few programs and a check you can
+run after unpacking it into a writable directory. You don't need the
+repository for this. The check rebuilds the compiler twice, compares
+both copies with the seed, then uses the rebuilt compiler. It tries
+a failed proof, malformed source, an input bigger than the initial
+workspace, separate compilation and a denied file write.
+
+On Windows, run `./check-kit.ps1` in PowerShell from the kit directory.
+On Linux, run `bash check-kit.sh`. The last line of the CPU check shows
+where the script put the applications. Copy that `apps` directory to
+another machine running the same operating system and architecture.
+From there run `./check-kit.ps1 -AppsOnly` or
+`bash check-kit.sh --apps-only`. You can repeat either check. Each run
+creates a fresh directory for its output. These checks can also run on a
+development machine. That alone doesn't establish that the kit works
+on a clean installation.
+
+For WebGPU, install [requirements-gpu.txt](requirements-gpu.txt) in the
+bootstrap environment and add `--with-gpu` to the bootstrap command.
+Add `-Gpu` on Windows or `--gpu` on Linux to either check to run the
+hardware comparison. The program fails if it can't get a hardware
+adapter. On WSL, Mesa can report an unknown adapter type for a D3D12
+renderer. The launcher only accepts that case if the WSL CUDA driver
+lists a device with the exact same name. With no GPU flag the kit still builds the kernel if the GPU
+launcher is present, and runs the CPU and file checks.
+
+### File packages and GPU programs
+
+[echo.daj](examples/echo.daj) gives the program read access under
+`input` and write access under `output`. You pick the directory and
+both filenames when you run it. This example declares a 16-byte buffer.
+The host rejects a larger file and refuses to overwrite an existing
+output. Use a directory you control and keep it stable while the
+program runs. The host checks paths for links and traversal but can't
+protect against someone concurrently replacing directories.
+
+Windows PowerShell, from the kit directory
+
+~~~powershell
+.\daj.exe package samples\echo.daj --entry echo --exe copy-bytes.exe
+New-Item -ItemType Directory demo\input, demo\output
+Set-Content demo\input\a.txt 'Hello' -NoNewline -Encoding ascii
+.\copy-bytes.exe --jail-dir demo --read input/a.txt --write output/b.txt
+Get-Content demo\output\b.txt
+.\daj.exe wgsl samples\average.daj
+.\daj.exe kernel samples\average.daj --exe mean.exe
+.\mean.exe 4294967295 4294967295 0 3
+~~~
+
+Linux, from the kit directory
+
+~~~bash
+./daj package samples/echo.daj --entry echo --exe copy-bytes
+mkdir -p demo/input demo/output
+printf Hello > demo/input/a.txt
+./copy-bytes --jail-dir demo --read input/a.txt --write output/b.txt
+cat demo/output/b.txt
+./daj wgsl samples/average.daj
+./daj kernel samples/average.daj --exe mean
+./mean 4294967295 4294967295 0 3
+~~~
+
+The native package is a standalone executable for a function taking
+and returning the same `buf` of `u8`, without entry preconditions.
+It needs one `fs.read` and one `fs.write` grant. For other types and
+the JSON package format use the reference package tools below.
+
+The last command processes two pairs of numbers. It prints
+`4294967295` and `1`, one per line. You can also pipe whitespace-separated
+numbers to the program. The native host translates independent
+same-index `u8` and `u32` maps to a scalar DAJ function and WGSL.
+DAJ proves the arbitrary lane safe and checks its postconditions.
+The launcher compares every GPU result with that function running in
+Wasmtime before printing anything. The comparison covers the inputs
+you supplied. The translation to WGSL is still trusted.
+Try [average](examples/kernels/average.daj),
+[invert](examples/kernels/invert.daj), [luma](examples/kernels/luma.daj)
+and [savings](examples/kernels/savings.daj). Copy the Wasmtime and
+wgpu-native libraries with the executable. Keep using the reference
+tools for reductions, workgroups and other GPU features.
 
 ## Stage 2 proofs and Wasm packages
 
@@ -2621,11 +2716,27 @@ it as an assumption. For instance, `n != 0 and total / n < 10` checks the
 divisor first. Swap the two tests and you get `DIV_ZERO`. The same rule
 applies to indexing an array inside a validity clause.
 
-Command-line arguments and results are still scalar. Helpers can pass
-and return nested records and fixed-size arrays of scalars. Keep using
-the reference verifier for arrays of records, payload variants,
-quantifiers, calls in contracts and stack bounds. An unsupported proof
-stops the build.
+- [rows.daj](examples/rows.daj) checks an array of records. Changing
+  one row still has to leave its lower bound at or below its upper bound.
+- [filled.daj](examples/filled.daj) uses `all` in a loop invariant and
+  `any` in an assertion. Each read must be safe throughout the range.
+  An empty range makes `all` true and `any` false.
+- [checked_steps.daj](examples/checked_steps.daj) checks both the value
+  in an error and which inputs cause the second step to fail.
+  A `try` returning early must still meet the caller's contract.
+- [guarded_step.daj](examples/guarded_step.daj) calls a helper in its
+  precondition. This is a native extension. The Python reference
+  rejects ordinary function calls in contracts.
+- For [parity.daj](examples/parity.daj), `--stack-frames 101` passes
+  and 100 fails. This optional check uses the starting measure plus one
+  as an upper bound for each group of mutually recursive functions.
+  It doesn't count other calls or measure the runtime stack in bytes.
+
+The scalar launcher still needs executable preconditions. Quantifiers
+are for proofs. Pattern bindings are supported in guarded result
+clauses on variants with `valid true`. Error propagation currently
+requires the same error type. Use the reference verifier for richer
+patterns, type refinements and general proofs.
 
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.

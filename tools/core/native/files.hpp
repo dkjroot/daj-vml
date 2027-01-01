@@ -54,7 +54,7 @@ inline void write_new(const fs::path& path, const string& bytes, bool program = 
 }
 
 // Executable trailer: Wasm bytes, scalar type codes with an optional NUL
-// and entry predicate Wasm, two little-endian lengths and magic.
+// and entry predicate Wasm (or B, u32 byte capacity, read scope, LF, write\n// scope for a file filter), two little-endian lengths and magic.
 inline const string magic = "DAJAPP01";
 inline string pack(string launcher, const string& wasm, const string& abi) {
     Word sizes[] = {wasm.size(), abi.size()};
@@ -62,5 +62,16 @@ inline string pack(string launcher, const string& wasm, const string& abi) {
     launcher += abi;
     launcher.append(reinterpret_cast<const char*>(sizes), sizeof sizes);
     return launcher + magic;
+}
+inline std::pair<string, string> unpack(const string& file) {
+    if (file.size() < 24 || file.compare(file.size()-8, 8, magic))
+        throw runtime_error("missing DAJ application");
+    Word sizes[2];
+    size_t end = file.size() - 24;
+    std::memcpy(sizes, file.data() + end, sizeof sizes);
+    if (!sizes[1] || sizes[1] > end || sizes[0] > end - sizes[1])
+        throw runtime_error("invalid DAJ application lengths");
+    size_t start = end - sizes[1];
+    return {file.substr(start-sizes[0], sizes[0]), file.substr(start, sizes[1])};
 }
 } // namespace daj

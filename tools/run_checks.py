@@ -5,6 +5,7 @@ output otherwise, and exits non-zero if anything failed.
 Usage: python tools/run_checks.py
 """
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -159,6 +160,8 @@ def main() -> int:
         checks.append(("hardware WebGPU", [sys.executable, "-m", "unittest", "-q", "test_gpu"],
                        TOOLS / "core"))
     if options.with_native:
+        if options.with_gpu:
+            os.environ["DAJ_TEST_NATIVE_GPU"] = "1"
         checks.append(("native DAJ bootstrap and applications", [sys.executable, "-m", "unittest", "-q",
                        "test_m73_native"], TOOLS / "core"))
     failed = []

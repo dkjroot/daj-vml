@@ -37,92 +37,6 @@ fn vc_ancestors(target: u32, callers: [49152]u32, callees: [49152]u32, edges: u3
   if changed { return err(unsupported_vc(1)); }
   ok({seen: seen})
 }
-# Declare the record types together so a field can refer to a later
-# declaration. A blank is only the starting point for a complete literal.
-# Its fields are replaced before the result is checked or made visible.
-fn vc_record_sorts(mt: ModTable) -> r: SmtCmdBuf ! ShCompileErr
-  post true
-{
-  let mut ops: [49152]u8 = zeros(49152);
-  let mut args: [49152]u64 = zeros(49152);
-  let mut cc: u32 = 1;
-  let mut i: u32 = 0;
-  while i < mt.decl_count
-    inv i <= mt.decl_count and cc <= 49152
-    measure mt.decl_count - i
-  {
-    if mt.d_kinds[i] == 1 {
-      let ln: u32 = mt.d_lines[i];
-      if cc > 49140 { return err(code_buf_full(ln)); }
-      if cc == 1 {
-        ops[cc] = 94;
-        cc = cc + 1;
-      }
-      ops[cc] = 95;
-      cc = cc + 1;
-      ops[cc] = 51;
-      args[cc] = mt.d_syms[i];
-      cc = cc + 1;
-      ops[cc] = 96;
-      cc = cc + 1;
-      ops[cc] = 51;
-      args[cc] = u64(i);
-      cc = cc + 1;
-      let first: u32 = mt.d_first_item[i];
-      let count: u32 = mt.d_item_cnt[i];
-      if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
-      let mut j: u32 = 0;
-      while j < count
-        inv j <= count and first + count <= 2048 and cc <= 49152
-        measure count - j
-      {
-        let ix: u32 = first + j;
-        let ft: u8 = mt.it_tys[ix];
-        if ft == 0 or ft > 7 { return err(unsupported_vc(ln)); }
-        if cc > 49140 { return err(code_buf_full(ln)); }
-        ops[cc] = 97;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = u64(ix);
-        cc = cc + 1;
-        if ft == 7 {
-          let child: u32 = mt_lookup_decl(mt, mt.it_tsyms[ix]);
-          if child >= mt.decl_count or mt.d_kinds[child] != 1 {
-            return err(unsupported_vc(ln));
-          }
-          ops[cc] = 98;
-          cc = cc + 1;
-          ops[cc] = 51;
-          args[cc] = mt.it_tsyms[ix];
-          cc = cc + 1;
-          ops[cc] = 13;
-        } else {
-          ops[cc] = if ft == 6 {
-            82
-          } else {
-            if ft == 5 {
-              60
-            } else {
-              59
-            }
-          };
-        }
-        cc = cc + 1;
-        j = j + 1;
-      }
-      if cc >= 49152 { return err(code_buf_full(ln)); }
-      ops[cc] = 69;
-      cc = cc + 1;
-    }
-    i = i + 1;
-  }
-  if cc > 1 {
-    if cc >= 49152 { return err(code_buf_full(1)); }
-    ops[cc] = 69;
-    cc = cc + 1;
-  }
-  ok({used: cc, ops: ops, args: args})
-}
 # Emit one body or contract clause into the module command buffer. The
 # caller tracks the expression namespace and the current function rank.
 fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [12288]u8, guards: [12288]u32, cyclic: [256]u8, phase: u8, macro: bool, line: u32, base: u32, rank_id: u32, buf_in: SmtCmdBuf) -> r: SmtCmdBuf ! ShCompileErr
@@ -131,13 +45,14 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
 {
   let body: bool = phase == 2;
   let ranking: bool = phase == 1;
-  let rt: u8 = mt.d_ret_ty[fi];
+  let rt: u8 = if mt.d_err_tsym[fi] != 0 { 7 } else { mt.d_ret_ty[fi] };
   let measured: bool = mt.d_has_meas[fi] == 1;
   let mut ops: [49152]u8 = buf_in.ops;
   let mut args: [49152]u64 = buf_in.args;
   let mut cc: u32 = buf_in.used;
-  let meta: VcData = try vc_data(mt, fi, ast, phase == 3);
+  let meta: VcData = try vc_data(mt, fi, ast, phase == 3, paths);
   let mut flags: [12288]u8 = zeros(12288);
+  let mut q_start: [12288]u32 = zeros(12288);
   let mut lets: u32 = 0;
   let mut returned: bool = false;
   let mut n: u32 = 0;
@@ -218,8 +133,9 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
     }
     if cc > 49100 { return err(code_buf_full(loc)); }
     let cast: bool = tag == 9 and 1 <= op <= 4;
-    if tag >= 1 and tag <= 8 or tag == 13 or cast or tag == 24 or tag == 33 or tag == 34 or tag == 9 and op == 5 {
-      let mut flag: bool = tag == 2 or tag == 4 and op == 1 or tag == 5 and op >= 6 or tag == 6;
+    let sum_term: bool = tag == 3 and meta.selectors[n] != 0 or tag == 10 or tag == 14 or tag >= 37 and tag <= 40;
+    if sum_term or tag >= 1 and tag <= 8 or tag == 13 or cast or tag == 24 or tag == 33 or tag == 34 or tag == 9 and op == 5 {
+      let mut flag: bool = tag == 14 or tag == 37 or tag == 39 and meta.kinds[n] == 5 or tag == 2 or tag == 4 and op == 1 or tag == 5 and op >= 6 or tag == 6;
       if tag == 3 and meta.kinds[n] == 5 { flag = true; }
       let mut yes: u32 = 0;
       let mut no: u32 = 0;
@@ -263,8 +179,8 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         ops[cc] = 51;
         args[cc] = u64(id);
         cc = cc + 1;
-        if meta.kinds[n] == 7 {
-          ops[cc] = 99;
+        if meta.kinds[n] == 7 or meta.kinds[n] == 8 {
+          ops[cc] = if meta.kinds[n] == 7 { 99 } else { 106 };
           cc = cc + 1;
           ops[cc] = 51;
           args[cc] = meta.syms[n];
@@ -302,13 +218,13 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         if a >= n or d >= n { return err(unsupported_vc(loc)); }
         let write: bool = tag == 24;
         let elem: u8 = meta.elems[n];
-        if elem < 1 or elem > 5 { return err(unsupported_vc(loc)); }
+        if elem < 1 or elem > 5 and elem != 7 { return err(unsupported_vc(loc)); }
         let boolean: bool = elem == 5;
         # An arbitrary SMT integer array can contain unrepresentable
         # values. Decode each cell into the element domain even inside
         # contract macros, where a separate assertion cannot be used.
         # Every real DAJ element maps to itself. Stores are type checked.
-        if not write {
+        if not write and elem != 7 {
           if boolean {
             ops[cc] = 40;
             cc = cc + 1;
@@ -350,7 +266,7 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         }
         ops[cc] = 13;
         cc = cc + 1;
-        if not write {
+        if not write and elem != 7 {
           if boolean {
             ops[cc] = 89;
             cc = cc + 1;
@@ -412,26 +328,40 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         ops[cc] = lit;
         cc = cc + 1;
       }
-      if tag == 3 {
-        if mt.d_kinds[fi] == 1 {
-          let slot: u32 = mt_find_record_field(mt, fi, name);
-          if slot >= 2048 { return err(unsupported_vc(loc)); }
-          ops[cc] = 102;
-          cc = cc + 1;
-          ops[cc] = 51;
-          args[cc] = u64(slot);
-          cc = cc + 1;
-          ops[cc] = 12;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = 0;
-          cc = cc + 1;
-          ops[cc] = 13;
+      if sum_term {
+        let term: SmtCmdBuf = try vc_sum_term(mt, fi, ast, meta, n, base, {used: cc, ops: ops, args: args});
+        cc = term.used;
+        ops = term.ops;
+        args = term.args;
+        if cc > 49100 { return err(code_buf_full(loc)); }
+      }
+      if tag == 3 and not sum_term {
+        if meta.slots[n] != 0 {
+          if meta.slots[n] > n { return err(unsupported_vc(loc)); }
+          ops[cc] = 53;
+          args[cc] = u64(base + meta.slots[n] - 1);
           cc = cc + 1;
         } else {
-          ops[cc] = 52;
-          args[cc] = name;
-          cc = cc + 1;
+          if mt.d_kinds[fi] == 1 {
+            let slot: u32 = mt_find_record_field(mt, fi, name);
+            if slot >= 2048 { return err(unsupported_vc(loc)); }
+            ops[cc] = 102;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = u64(slot);
+            cc = cc + 1;
+            ops[cc] = 12;
+            cc = cc + 1;
+            ops[cc] = 52;
+            args[cc] = 0;
+            cc = cc + 1;
+            ops[cc] = 13;
+            cc = cc + 1;
+          } else {
+            ops[cc] = 52;
+            args[cc] = name;
+            cc = cc + 1;
+          }
         }
       }
       if tag == 4 {
@@ -569,7 +499,7 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
       }
       # Field reads in validity predicates precede the enclosing
       # record assumption. Only rely on the declared field type here.
-      if not macro and (tag == 7 or tag == 3 and phase == 4) and meta.elems[n] < 5 {
+      if not macro and (tag == 7 or tag == 3 and phase == 4 and meta.slots[n] == 0) and meta.elems[n] < 5 {
         let elt: u8 = meta.elems[n];
         if elt < 1 or elt > 4 { return err(unsupported_vc(loc)); }
         if cc > 49136 { return err(code_buf_full(loc)); }
@@ -688,47 +618,83 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
       }
     } else {
       if tag == 9 {
-        if not body or op != 0 { return err(unsupported_vc(loc)); }
+        if phase == 4 or op != 0 { return err(unsupported_vc(loc)); }
         let callee: u32 = mt_lookup_decl(mt, name);
         if callee >= mt.decl_count or mt.d_kinds[callee] != 4 {
           return err(unsupported_vc(loc));
         }
         let rec_edge: bool = cyclic[callee] != 0;
-        if rec_edge and (not measured or mt.d_has_meas[callee] == 0 or mt.d_plane[fi] == 1 or mt.d_plane[fi] == 3) {
+        if rec_edge and (not body or ast.tsyms[n] != 0 or not measured or mt.d_has_meas[callee] == 0 or mt.d_plane[fi] == 1 or mt.d_plane[fi] == 3) {
           return err(unsupported_vc(loc));
         }
-        let ct: u8 = mt.d_ret_ty[callee];
-        if ct == 0 or ct > 7 { return err(unsupported_vc(loc)); }
+        let ct: u8 = meta.kinds[n];
+        if ct == 0 or ct > 8 { return err(unsupported_vc(loc)); }
         if ct == 5 { flags[n] = 1; }
-        let cs: u8 = if ct > 5 {
-          81
-        } else {
-          if ct == 5 {
-            6
-          } else {
-            5
-          }
-        };
         let arity: u32 = mt.d_item_cnt[callee];
-        # Give each call its own fresh result. Prove the preconditions
-        # before assuming anything about that result on this path.
-        ops[cc] = 68;
+        let first: u32 = mt.d_first_item[callee];
+        if first > 2048 or arity > 2048 - first { return err(table_full(loc)); }
+        # Clause macros only build the term. The second pass discharges
+        # each call site under the same short-circuit guard as its arguments.
+        ops[cc] = if macro { 62 } else { 34 };
         cc = cc + 1;
         ops[cc] = 51;
         args[cc] = u64(id);
         cc = cc + 1;
-        if ct == 7 {
-          ops[cc] = 98;
-          cc = cc + 1;
-          ops[cc] = 51;
-          args[cc] = mt.d_ret_tsym[callee];
-          cc = cc + 1;
-          ops[cc] = 11;
+        if macro {
+          lets = lets + 1;
+          ops[cc] = 12;
         } else {
-          ops[cc] = cs;
+          if ct == 7 or ct == 8 {
+            ops[cc] = if ct == 7 { 99 } else { 106 };
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = meta.syms[n];
+            cc = cc + 1;
+            ops[cc] = 12;
+          } else {
+            ops[cc] = if ct == 6 {
+              87
+            } else {
+              if ct == 5 {
+                9
+              } else {
+                8
+              }
+            };
+          }
         }
         cc = cc + 1;
-        let mut side: u32 = 0;
+        ops[cc] = if arity == 0 { 112 } else { 111 };
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(callee);
+        cc = cc + 1;
+        let mut actual: u32 = a;
+        let mut p: u32 = 0;
+        while p < arity
+          inv p <= arity and cc <= 49152
+          measure arity - p
+        {
+          if actual >= n or ast.tags[actual] != 18 or ast.lefts[actual] >= actual {
+            return err(unsupported_vc(loc));
+          }
+          if cc > 49148 { return err(code_buf_full(loc)); }
+          ops[cc] = 12;
+          cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = u64(base + ast.lefts[actual]);
+          cc = cc + 1;
+          actual = ast.rights[actual];
+          p = p + 1;
+        }
+        if cc > 49148 { return err(code_buf_full(loc)); }
+        if arity > 0 {
+          ops[cc] = 13;
+          cc = cc + 1;
+        }
+        ops[cc] = if macro { 63 } else { 11 };
+        cc = cc + 1;
+        let mut side: u32 = if macro { 3 } else { 0 };
         while side < 3
           inv side <= 3 and cc <= 49152
           measure 3 - side
@@ -835,22 +801,44 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
           side = if side == 0 and not rec_edge { 2 } else { side + 1 };
         }
       } else {
-        if tag == 21 or tag == 29 and not body and paths.arm[n] == 1 or tag == 18 {
+        if tag == 35 {
+          if a >= n or d >= n or meta.slots[n] >= ast.used {
+            return err(unsupported_vc(loc));
+          }
+          let entered: SmtCmdBuf = try vc_quant_open({used: cc, ops: ops, args: args}, macro, id, base + a, base + d, base + meta.slots[n], op == 1, guarded, guard_id, loc);
+          cc = entered.used;
+          ops = entered.ops;
+          args = entered.args;
+          q_start[n] = if macro { lets } else { cc };
+        }
+        if tag == 36 {
+          if a >= d or d >= n or flags[d] != 1 { return err(unsupported_vc(loc)); }
+          let closed: SmtCmdBuf = try vc_quant_close({used: cc, ops: ops, args: args}, macro, q_start[a], lets, base + a, base + d, id, op == 1, loc);
+          cc = closed.used;
+          ops = closed.ops;
+          args = closed.args;
+          flags[n] = 1;
+          if macro {
+            if q_start[a] > n { return err(unsupported_vc(loc)); }
+            lets = q_start[a] + 1;
+          }
+        }
+        if tag == 20 or tag == 35 or tag == 36 or tag == 21 or tag == 29 and not body and paths.arm[n] == 1 or tag == 18 {
           # Block, branch tail and argument nodes are consumed by their parents.
           if tag == 18 and a >= n { return err(unsupported_vc(loc)); }
         } else {
           if not body or a >= n { return err(unsupported_vc(loc)); }
           if tag == 31 {
             let ft: u8 = ast.tys[n];
-            if ft == 0 or ft > 7 { return err(unsupported_vc(loc)); }
+            if ft == 0 or ft > 8 { return err(unsupported_vc(loc)); }
             ops[cc] = 68;
             cc = cc + 1;
             ops[cc] = 51;
             args[cc] = u64(id);
             cc = cc + 1;
             if ft > 5 {
-              if ft == 7 {
-                ops[cc] = 98;
+              if ft == 7 or ft == 8 {
+                ops[cc] = if ft == 7 { 98 } else { 105 };
                 cc = cc + 1;
                 ops[cc] = 51;
                 args[cc] = meta.syms[n];
@@ -941,11 +929,15 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
               ops[cc] = 51;
               args[cc] = sym;
               cc = cc + 1;
-              if ty == 7 {
-                ops[cc] = 99;
+              if ty == 7 or ty == 8 {
+                ops[cc] = if ty == 7 { 99 } else { 106 };
                 cc = cc + 1;
                 ops[cc] = 51;
-                args[cc] = mt.d_ret_tsym[fi];
+                args[cc] = if mt.d_err_tsym[fi] != 0 {
+                  4294967296 + u64(fi)
+                } else {
+                  mt.d_ret_tsym[fi]
+                };
                 cc = cc + 1;
                 ops[cc] = 12;
               } else {
@@ -965,7 +957,7 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
     }
     # Fresh record values have their declared domain. Constructors
     # must establish it after all fields have been installed.
-    if not macro and meta.kinds[n] == 7 and (tag == 3 or tag == 7 or tag == 9 or tag == 31 or tag == 34 and op == 1) {
+    if not macro and meta.kinds[n] == 7 and meta.syms[n] < 4294967296 and meta.records[n] < mt.decl_count and (tag == 39 or tag == 3 or tag == 7 or tag == 8 or tag == 9 or tag == 31 or tag == 34 and op == 1) {
       if cc > 49136 { return err(code_buf_full(loc)); }
       if tag == 34 {
         ops[cc] = 18;
@@ -1070,7 +1062,7 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
   }
   ok({used: cc, ops: ops, args: args})
 }
-fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
+fn emit_module_vcs_smt2(src: SrcBuf, stack_budget: u64) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => wb.used > 0 and wb.data[0] == 40
 {
   let toks: TokStream = try desugar_and_lex_512k(src);
@@ -1094,136 +1086,142 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
     let macro: bool = pass_i < mt.decl_count;
     let fi: u32 = if macro { pass_i } else { pass_i - mt.decl_count };
     let ln: u32 = mt.d_lines[fi];
-    let rt: u8 = mt.d_ret_ty[fi];
-    if mt.d_kinds[fi] == 1 {
-      let start_valid: u32 = mt.d_hdr_start[fi];
-      let stop_valid: u32 = mt.d_body_start[fi];
-      if start_valid >= stop_valid or stop_valid > toks.used {
-        return err(unsupported_vc(ln));
-      }
-      if cc > 49136 { return err(code_buf_full(ln)); }
-      if macro {
-        ops[cc] = 100;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = u64(fi);
-        cc = cc + 1;
-        ops[cc] = 98;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = mt.d_syms[fi];
-        cc = cc + 1;
-        ops[cc] = 11;
-        cc = cc + 1;
-        ops[cc] = 55;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = u64(fi);
-        cc = cc + 1;
-        ops[cc] = 57;
-        cc = cc + 1;
-        ops[cc] = 58;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = 0;
-        cc = cc + 1;
-        ops[cc] = 98;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = mt.d_syms[fi];
-        cc = cc + 1;
-        ops[cc] = 13;
-        cc = cc + 1;
-        ops[cc] = 61;
-        cc = cc + 1;
-        # Keep scalar ranges with the predicate, including fields that
-        # aren't projected by the caller. For example, pos < limit and
-        # unsigned pos imply a positive limit even if only limit is read.
-        let first: u32 = mt.d_first_item[fi];
-        let count: u32 = mt.d_item_cnt[fi];
-        if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
-        let mut j: u32 = 0;
-        while j < count
-          inv j <= count and first + count <= 2048 and cc <= 49152
-          measure count - j
-        {
-          let slot: u32 = first + j;
-          let ft: u8 = mt.it_tys[slot];
-          if ft >= 1 and ft <= 4 {
-            if cc > 49136 { return err(code_buf_full(ln)); }
-            ops[cc] = if ft == 3 { 26 } else { 25 };
-            cc = cc + 1;
-            let mut side: u32 = 0;
-            while side < 2
-              inv side <= 2 and cc <= 49152 - (2 - side) * 6 and ft <= 4
-              measure 2 - side
-            {
-              ops[cc] = 102;
-              cc = cc + 1;
-              ops[cc] = 51;
-              args[cc] = u64(slot);
-              cc = cc + 1;
-              ops[cc] = 12;
-              cc = cc + 1;
-              ops[cc] = 52;
-              args[cc] = 0;
-              cc = cc + 1;
-              ops[cc] = 13;
-              cc = cc + 1;
-              ops[cc] = if side == 0 { 27 } else { 27 + ft };
-              cc = cc + 1;
-              side = side + 1;
-            }
-          }
-          j = j + 1;
+    let rt: u8 = if mt.d_err_tsym[fi] != 0 { 7 } else { mt.d_ret_ty[fi] };
+    if mt.d_kinds[fi] == 1 or mt.d_kinds[fi] == 3 {
+      if mt.d_kinds[fi] == 3 {
+        let valid_at: u32 = mt.d_hdr_start[fi];
+        if valid_at >= toks.used or valid_at + 1 != mt.d_body_start[fi] or toks.kws[valid_at] != 27 {
+          return err(unsupported_vc(ln));
         }
-      } else {
-        # Prove the predicate is defined for arbitrary typed fields.
-        # Never assume the enclosing validity predicate in this scope.
-        ops[cc] = 2;
-        cc = cc + 1;
-        ops[cc] = 4;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = 0;
-        cc = cc + 1;
-        ops[cc] = 98;
-        cc = cc + 1;
-        ops[cc] = 51;
-        args[cc] = mt.d_syms[fi];
-        cc = cc + 1;
-        ops[cc] = 11;
-        cc = cc + 1;
       }
-      # Literal predicates need no expression workspace. Keep the
-      # field types and range constraints from the declaration above.
-      let kw: u8 = toks.kws[start_valid];
-      if stop_valid == start_valid + 1 and toks.kinds[start_valid] == 3 and (kw == 27 or kw == 28) {
+      if mt.d_kinds[fi] == 1 {
+        let start_valid: u32 = mt.d_hdr_start[fi];
+        let stop_valid: u32 = mt.d_body_start[fi];
+        if start_valid >= stop_valid or stop_valid > toks.used {
+          return err(unsupported_vc(ln));
+        }
+        if cc > 49136 { return err(code_buf_full(ln)); }
         if macro {
-          if cc >= 49152 { return err(code_buf_full(ln)); }
-          ops[cc] = if kw == 27 { 14 } else { 15 };
+          ops[cc] = 100;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(fi);
+          cc = cc + 1;
+          ops[cc] = 98;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[fi];
+          cc = cc + 1;
+          ops[cc] = 11;
+          cc = cc + 1;
+          ops[cc] = 55;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = u64(fi);
+          cc = cc + 1;
+          ops[cc] = 57;
+          cc = cc + 1;
+          ops[cc] = 58;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = 0;
+          cc = cc + 1;
+          ops[cc] = 98;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[fi];
+          cc = cc + 1;
+          ops[cc] = 13;
+          cc = cc + 1;
+          ops[cc] = 61;
+          cc = cc + 1;
+          # Keep scalar ranges with the predicate, including fields that
+          # aren't projected by the caller. For example, pos < limit and
+          # unsigned pos imply a positive limit even if only limit is read.
+          let first: u32 = mt.d_first_item[fi];
+          let count: u32 = mt.d_item_cnt[fi];
+          if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
+          let mut j: u32 = 0;
+          while j < count
+            inv j <= count and first + count <= 2048 and cc <= 49152
+            measure count - j
+          {
+            let slot: u32 = first + j;
+            let ft: u8 = mt.it_tys[slot];
+            if ft >= 1 and ft <= 4 {
+              if cc > 49136 { return err(code_buf_full(ln)); }
+              ops[cc] = if ft == 3 { 26 } else { 25 };
+              cc = cc + 1;
+              let mut side: u32 = 0;
+              while side < 2
+                inv side <= 2 and cc <= 49152 - (2 - side) * 6 and ft <= 4
+                measure 2 - side
+              {
+                ops[cc] = 102;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = u64(slot);
+                cc = cc + 1;
+                ops[cc] = 12;
+                cc = cc + 1;
+                ops[cc] = 52;
+                args[cc] = 0;
+                cc = cc + 1;
+                ops[cc] = 13;
+                cc = cc + 1;
+                ops[cc] = if side == 0 { 27 } else { 27 + ft };
+                cc = cc + 1;
+                side = side + 1;
+              }
+            }
+            j = j + 1;
+          }
+        } else {
+          # Prove the predicate is defined for arbitrary typed fields.
+          # Never assume the enclosing validity predicate in this scope.
+          ops[cc] = 2;
+          cc = cc + 1;
+          ops[cc] = 4;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = 0;
+          cc = cc + 1;
+          ops[cc] = 98;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_syms[fi];
+          cc = cc + 1;
+          ops[cc] = 11;
           cc = cc + 1;
         }
-      } else {
-        let pred: FnAst = try parse_token_slice_ast(toks, start_valid, stop_valid, false);
-        let layout: VcLayout = try vc_layout(pred);
-        if pred.root_blk >= pred.used { return err(unsupported_vc(ln)); }
-        if macro {
-          let checks: u32 = try check_ast_tree(mt, fi, pred, true, false, 5, 0, 0);
-          if checks == 0 { return err(unsupported_vc(ln)); }
+        # Literal predicates need no expression workspace. Keep the
+        # field types and range constraints from the declaration above.
+        let kw: u8 = toks.kws[start_valid];
+        if stop_valid == start_valid + 1 and toks.kinds[start_valid] == 3 and (kw == 27 or kw == 28) {
+          if macro {
+            if cc >= 49152 { return err(code_buf_full(ln)); }
+            ops[cc] = if kw == 27 { 14 } else { 15 };
+            cc = cc + 1;
+          }
+        } else {
+          let pred: FnAst = try parse_token_slice_ast(toks, start_valid, stop_valid, false);
+          let layout: VcLayout = try vc_layout(pred);
+          if pred.root_blk >= pred.used { return err(unsupported_vc(ln)); }
+          if macro {
+            let checks: u32 = try check_ast_tree(mt, fi, pred, true, false, 5, 0, 0);
+            if checks == 0 { return err(unsupported_vc(ln)); }
+          }
+          let batch: SmtCmdBuf = try vc_emit_tree(mt, fi, pred, layout.paths, zeros(12288), zeros(12288), zeros(256), 4, macro, ln, 0, 0, {used: cc, ops: ops, args: args});
+          ops = batch.ops;
+          args = batch.args;
+          cc = batch.used;
         }
-        let batch: SmtCmdBuf = try vc_emit_tree(mt, fi, pred, layout.paths, zeros(12288), zeros(12288), zeros(256), 4, macro, ln, 0, 0, {used: cc, ops: ops, args: args});
-        ops = batch.ops;
-        args = batch.args;
-        cc = batch.used;
+        if cc >= 49152 { return err(code_buf_full(ln)); }
+        ops[cc] = if macro { 69 } else { 3 };
+        cc = cc + 1;
       }
-      if cc >= 49152 { return err(code_buf_full(ln)); }
-      ops[cc] = if macro { 69 } else { 3 };
-      cc = cc + 1;
     } else {
-      if mt.d_kinds[fi] != 4 or mt.d_err_tsym[fi] != 0 or rt == 0 or rt > 7 {
-        return err(unsupported_vc(ln));
-      }
+      if mt.d_kinds[fi] != 4 or rt == 0 or rt > 8 { return err(unsupported_vc(ln)); }
       let first: u32 = mt.d_first_item[fi];
       let count: u32 = mt.d_item_cnt[fi];
       if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
@@ -1253,10 +1251,10 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
           args[cc] = sym;
           cc = cc + 1;
         }
-        if ty == 6 or ty == 7 {
+        if ty == 6 or ty == 7 or ty == 8 {
           if not macro {
-            if ty == 7 {
-              ops[cc] = 98;
+            if ty == 7 or ty == 8 {
+              ops[cc] = if ty == 7 { 98 } else { 105 };
               cc = cc + 1;
               ops[cc] = 51;
               args[cc] = mt.it_tsyms[first + pi];
@@ -1314,17 +1312,31 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
         {
           if scan.tags[j] == 9 and scan.ops[j] == 0 {
             let g: u32 = mt_lookup_decl(mt, scan.syms[j]);
-            if g >= mt.decl_count { return err(unsupported_vc(ln)); }
-            if edges >= 49152 { return err(code_buf_full(ln)); }
-            callers[edges] = fi;
-            callees[edges] = g;
-            edges = edges + 1;
+            if g < mt.decl_count and mt.d_kinds[g] == 4 {
+              if edges >= 49152 { return err(code_buf_full(ln)); }
+              callers[edges] = fi;
+              callees[edges] = g;
+              edges = edges + 1;
+            }
           }
           j = j + 1;
         }
       } else {
         let ancestors: VcAncestors = try vc_ancestors(fi, callers, callees, edges);
         cyclic = ancestors.seen;
+      }
+      let mut recursive: bool = false;
+      if not macro and stack_budget != 0 {
+        let mut edge: u32 = 0;
+        while edge < edges
+          inv edge <= edges and edges <= 49152
+          measure edges - edge
+        {
+          let g: u32 = callees[edge];
+          if g >= mt.decl_count { return err(unsupported_vc(ln)); }
+          if callers[edge] == fi and cyclic[g] != 0 { recursive = true; }
+          edge = edge + 1;
+        }
       }
       let mut base: u32 = 0;
       let mut rank_id: u32 = 0;
@@ -1377,8 +1389,8 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             ops[cc] = 51;
             args[cc] = mt.it_syms[ix];
             cc = cc + 1;
-            if mt.it_tys[ix] == 7 {
-              ops[cc] = 98;
+            if mt.it_tys[ix] == 7 or mt.it_tys[ix] == 8 {
+              ops[cc] = if mt.it_tys[ix] == 7 { 98 } else { 105 };
               cc = cc + 1;
               ops[cc] = 51;
               args[cc] = mt.it_tsyms[ix];
@@ -1406,11 +1418,15 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             ops[cc] = 51;
             args[cc] = mt.d_res_var[fi];
             cc = cc + 1;
-            if rt == 7 {
-              ops[cc] = 98;
+            if rt == 7 or rt == 8 {
+              ops[cc] = if rt == 7 { 98 } else { 105 };
               cc = cc + 1;
               ops[cc] = 51;
-              args[cc] = mt.d_ret_tsym[fi];
+              args[cc] = if mt.d_err_tsym[fi] != 0 {
+                4294967296 + u64(fi)
+              } else {
+                mt.d_ret_tsym[fi]
+              };
               cc = cc + 1;
               ops[cc] = 13;
             } else {
@@ -1420,6 +1436,32 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
           }
           ops[cc] = if ranking { 76 } else { 61 };
           cc = cc + 1;
+          if phase == 0 {
+            let mut q: u32 = 0;
+            while q < count
+              inv q <= count and cc <= 49152
+              measure count - q
+            {
+              let ix: u32 = first + q;
+              let t: u8 = mt.it_tys[ix];
+              if t >= 1 and t <= 4 {
+                if cc > 49140 { return err(code_buf_full(ln)); }
+                ops[cc] = if t == 3 { 26 } else { 25 };
+                cc = cc + 1;
+                ops[cc] = 52;
+                args[cc] = mt.it_syms[ix];
+                cc = cc + 1;
+                ops[cc] = 27;
+                cc = cc + 1;
+                ops[cc] = 52;
+                args[cc] = mt.it_syms[ix];
+                cc = cc + 1;
+                ops[cc] = 27 + t;
+                cc = cc + 1;
+              }
+              q = q + 1;
+            }
+          }
           if phase == 3 and rt < 5 {
             if cc > 49140 { return err(code_buf_full(ln)); }
             let lower: u8 = if rt == 3 { 26 } else { 25 };
@@ -1453,7 +1495,7 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
           {
             last = last + 1;
           }
-          if not body and kw != 16 and kw != 18 and kw != 19 {
+          if not body and kw != 16 and kw != 18 and kw != 19 and kw != 40 {
             return err(unsupported_vc(line));
           }
           if body or ranking and kw == 16 or phase == 0 and kw == 18 or phase == 3 and kw == 19 {
@@ -1463,6 +1505,24 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             }
             if start >= last { return err(syntax_err(line, 1)); }
             let raw: FnAst = try parse_token_slice_ast(toks, start, last, body);
+            # Include specification edges when rejecting contract cycles.
+            if macro {
+              let mut j: u32 = 0;
+              while j < raw.used
+                inv j <= raw.used and edges <= 49152
+                measure raw.used - j
+              {
+                if raw.tags[j] == 9 and raw.ops[j] == 0 {
+                  let g: u32 = mt_lookup_decl(mt, raw.syms[j]);
+                  if g >= mt.decl_count { return err(unsupported_vc(line)); }
+                  if edges >= 49152 { return err(code_buf_full(line)); }
+                  callers[edges] = fi;
+                  callees[edges] = g;
+                  edges = edges + 1;
+                }
+                j = j + 1;
+              }
+            }
             let layout: VcLayout = try vc_layout(raw);
             let paths: VcPaths = layout.paths;
             let mut ast: FnAst = raw;
@@ -1482,7 +1542,40 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             ops = emitted.ops;
             args = emitted.args;
             cc = emitted.used;
-            if ranking { rank_id = base + ast.root_blk; }
+            if ranking {
+              rank_id = base + ast.root_blk;
+              if recursive {
+                # A nonnegative integer decreases on every recursive
+                # edge. Counting the entry frame gives at most rank + 1.
+                if cc > 49140 { return err(code_buf_full(line)); }
+                ops[cc] = 18;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = u64(rank_id);
+                cc = cc + 1;
+                ops[cc] = 109;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = u64(line);
+                cc = cc + 1;
+                ops[cc] = 23;
+                cc = cc + 1;
+                ops[cc] = 42;
+                cc = cc + 1;
+                ops[cc] = 53;
+                args[cc] = u64(rank_id);
+                cc = cc + 1;
+                ops[cc] = 12;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = stack_budget;
+                cc = cc + 1;
+                ops[cc] = 13;
+                cc = cc + 1;
+                ops[cc] = 24;
+                cc = cc + 1;
+              }
+            }
             base = base + ast.used;
           }
           cur = last;
@@ -1676,11 +1769,56 @@ fn scalar_entry_abi(src: SrcBuf, entry_sym: u64, with_guard: bool) -> r: WasmBin
   data[0] = rtype;
   ok({used: pos, data: data})
 }
+# A file filter accepts and returns the same declared byte buffer.
+# Its entry must be safe for every length up to the declared capacity.
+fn file_entry_abi(src: SrcBuf, entry_sym: u64) -> r: WasmBin ! ShCompileErr
+  post r is ok(wb) => wb.used == 4
+{
+  let toks: TokStream = try desugar_and_lex_512k(src);
+  let mt: ModTable = try parse_module_table(toks);
+  let f: u32 = mt_lookup_decl(mt, entry_sym);
+  if f >= mt.decl_count or mt.d_kinds[f] != 4 { return err(entry_not_found(1)); }
+  let line: u32 = mt.d_lines[f];
+  let slot: u32 = mt.d_first_item[f];
+  let buffer: u64 = mt.d_ret_tsym[f];
+  if mt.d_err_tsym[f] != 0 or mt.d_ret_ty[f] != 7 or mt.d_item_cnt[f] != 1 or slot >= 2048 or mt.it_tys[slot] != 7 or mt.it_tsyms[slot] != buffer {
+    return err(unsupported_codegen(line));
+  }
+  let mut h: u32 = mt.d_hdr_start[f];
+  let stop: u32 = mt.d_body_start[f];
+  if h > stop or stop > toks.used { return err(syntax_err(line, 1)); }
+  while h < stop
+    inv h <= stop
+    measure stop - h
+  {
+    if toks.kws[h] == 18 { return err(unsupported_vc(toks.lines[h])); }
+    h = h + 1;
+  }
+  let original: TokStream = try lex_source_128k(src);
+  let mut i: u32 = 0;
+  while i + 6 < original.used
+    inv i <= original.used
+    measure original.used - i
+  {
+    if original.kinds[i] == 1 and original.syms[i] == 2016825688 and original.kinds[i + 1] == 2 and original.syms[i + 1] == buffer and original.kinds[i + 2] == 14 and original.kinds[i + 3] == 4 and original.kinds[i + 4] == 15 and original.syms[i + 5] == 1478501175 and original.kws[i + 6] == 31 {
+      let size: u64 = original.nums[i + 3];
+      if size == 0 or size > 4294967295 { return err(unsupported_codegen(line)); }
+      let mut data: [262144]u8 = zeros(262144);
+      data[0] = u8(size % (16 * 16));
+      data[1] = u8(size / (16 * 16) % (16 * 16));
+      data[2] = u8(size / 65536 % (16 * 16));
+      data[3] = u8(size / 16777216);
+      return ok({used: 4, data: data});
+    }
+    i = i + 1;
+  }
+  err(unsupported_codegen(line))
+}
 fn selfhost_toolchain_run(mode: u8, src: SrcBuf, entry_sym: u64, indices: [256]u32) -> r: WasmBin ! ShCompileErr
   post r is ok(wb) => wb.used <= 262144
 {
-  if mode == 0 {
-    let wb: WasmBin = try compile_daj_to_canonical_wasm(src, entry_sym);
+  if mode == 0 or mode == 8 {
+    let wb: WasmBin = try compile_daj_to_canonical_wasm(src, entry_sym, mode == 8);
     return ok(wb);
   }
   if mode == 1 {
@@ -1697,8 +1835,8 @@ fn selfhost_toolchain_run(mode: u8, src: SrcBuf, entry_sym: u64, indices: [256]u
     }
     return ok({used: fs.used, data: out});
   }
-  if mode == 2 {
-    let smt_wb: WasmBin = try emit_module_vcs_smt2(src);
+  if mode == 2 or mode == 7 {
+    let smt_wb: WasmBin = try emit_module_vcs_smt2(src, if mode == 7 { entry_sym } else { 0 });
     return ok(smt_wb);
   }
   if mode == 4 {
@@ -1708,6 +1846,10 @@ fn selfhost_toolchain_run(mode: u8, src: SrcBuf, entry_sym: u64, indices: [256]u
   if mode == 5 or mode == 6 {
     let abi: WasmBin = try scalar_entry_abi(src, entry_sym, mode == 6);
     return ok(abi);
+  }
+  if mode == 9 {
+    let file_abi: WasmBin = try file_entry_abi(src, entry_sym);
+    return ok(file_abi);
   }
   if mode != 3 { return err(unsupported_vc(1)); }
   let cert_wb: WasmBin = try verify_farkas_cert_bytes(src);

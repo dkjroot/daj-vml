@@ -2,6 +2,8 @@ use step;
 fn advance(x: u32) -> r: u32
   post x < 99 => (r == x + 2)
   post x >= 99 => r == x
+  example advance(98) == 100
+  example advance(130) == 130
 {
   if x < 99 {
     step(step(x))

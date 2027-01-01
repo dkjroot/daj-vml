@@ -285,7 +285,7 @@ fn scan_one_top_decl(toks: TokStream, start_pos: u32) -> r: DeclScan
     let mut c_p: u32 = hdr_s;
     let mut has_meas: u8 = 0;
     let mut has_post: u8 = 0;
-    while c_p < toks.used and toks.kinds[c_p] == 3 and 16 <= toks.kws[c_p] <= 19
+    while c_p < toks.used and toks.kinds[c_p] == 3 and (16 <= toks.kws[c_p] <= 19 or toks.kws[c_p] == 40)
       inv hdr_s <= c_p and c_p <= toks.used
       measure toks.used - c_p
     {

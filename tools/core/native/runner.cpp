@@ -1,20 +1,22 @@
 #include "files.hpp"
 #include "scalar.hpp"
+#include "filter.hpp"
 
 using namespace daj;
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) try {
+    std::vector<string> args;
+    for (int i = 1; i < argc; ++i) args.push_back(fs::path(argv[i]).u8string());
+#else
 int main(int argc, char** argv) try {
-    string file = read_file(executable());
-    if (file.size() < 24 || file.compare(file.size()-8, 8, magic))
-        throw runtime_error("missing DAJ application");
-    Word sizes[2];
-    size_t end = file.size() - 24;
-    std::memcpy(sizes, file.data() + end, sizeof sizes);
-    if (!sizes[1] || sizes[1] > end || sizes[0] > end - sizes[1])
-        throw runtime_error("invalid DAJ application lengths");
-    size_t start = end - sizes[1];
-    Wasm app(file.substr(start - sizes[0], sizes[0]));
-    run_scalar(app, file.substr(start, sizes[1]), {argv + 1, argv + argc});
+    std::vector<string> args(argv+1, argv+argc);
+#endif
+    auto payload = unpack(read_file(executable()));
+    Wasm app(payload.first);
+    auto& abi = payload.second;
+    if (abi.front() == 'B') run_filter(app, abi, args);
+    else run_scalar(app, std::move(abi), args);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "daj app: " << e.what() << '\n';

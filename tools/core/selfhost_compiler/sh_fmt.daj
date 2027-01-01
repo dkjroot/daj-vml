@@ -13,7 +13,7 @@ fn sh_token_header_role(k: u8, kw: u8) -> r: u8
   if k == 6 or k == 3 and (kw == 1 or kw == 2 or kw == 3 or kw == 4 or kw == 5 or kw == 6 or kw == 7 or kw == 9) {
     return 1;
   }
-  if k == 3 and (kw == 16 or kw == 17 or kw == 18 or kw == 19) { return 2; }
+  if k == 3 and (kw == 16 or kw == 17 or kw == 18 or kw == 19 or kw == 40) { return 2; }
   if k == 3 and kw == 15 { return 3; }
   0
 }

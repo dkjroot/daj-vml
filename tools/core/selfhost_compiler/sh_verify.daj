@@ -58,6 +58,14 @@ fn check_and_verify_module(toks: TokStream, mt: ModTable, focus: u32) -> r: Chec
           c_e = c_e + 1;
         }
         if c_s >= c_e { return err(syntax_err(c_ln, 1)); }
+        # Parse examples separately. A concrete call to this function is
+        # a test case, not a recursive call in its implementation.
+        if c_kw == 40 {
+          let example_ast: FnAst = try parse_token_slice_ast(toks, c_s, c_e, false);
+          if example_ast.root_blk >= example_ast.used {
+            return err(syntax_err(c_ln, 1));
+          }
+        }
         if c_kw == 18 or c_kw == 19 {
           let c_ast: FnAst = try parse_token_slice_ast(toks, c_s, c_e, false);
           let c_vcs: u32 = try check_ast_tree(mt, d_i, c_ast, true, c_kw == 19, 5, 0, 0);

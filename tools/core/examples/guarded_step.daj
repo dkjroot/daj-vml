@@ -1,0 +1,11 @@
+fn can_step(x: u32) -> r: bool
+  post r == (x < 100)
+{
+  x < 100
+}
+fn guarded_step(x: u32) -> r: u32
+  pre can_step(x)
+  post r == x + 1
+{
+  x + 1
+}
