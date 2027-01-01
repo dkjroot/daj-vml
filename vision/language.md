@@ -2108,13 +2108,24 @@ checked domain programs into a common interpreter and independent type
 checker. The [long-term goal](vision.md#long-term-goal-daj-builds-daj)
 is to build the entire toolchain in DAJ.
 
-The [first working compiler](core.md#first-wasm-compiler) lowers the verified
-pure Core subset directly to Wasm. Its first [proof-driven optimisation](core.md#removing-proven-checks)
-eliminates repeated helper preconditions inside a verified graph while
-keeping every external entry check.
-The [first WGSL emitter](../tools/core/wgsl_emit.py) consumes typed lanes
-from that same Core. The diagram below shows the longer-term design.
-VIR, general rewrites and component packaging remain future work.
+There are two ways to build programs today.
+
+* The [native kit](../tools/core/README.md#try-the-native-daj-driver)
+runs the DAJ compiler in Wasmtime. It generates proof obligations and
+emits Wasm directly. The C++ driver sends those obligations to Z3 for
+`check`, `prove`, `test`, `run` and `build`. The lower-level `compile`
+command emits Wasm without discharging them. A native executable bundles
+the module with a launcher and loads Wasmtime at run time.
+* The [reference tools](../tools/core/README.md#unified-daj-modules-and-vir-to-wasmc99-pipeline)
+lower unified DAJ through SSA VIR to Wasm or experimental ISO C99.
+Python also supplies an independent canonical Wasm emitter for the
+[bootstrap comparison](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap).
+The [first Wasm compiler](core.md#first-wasm-compiler) and
+[first WGSL emitter](../tools/core/wgsl_emit.py) work directly on
+the smaller Core subset.
+
+The diagram shows the longer-term design for sharing verified
+intermediate code across targets.
 
 ```
 .daj source
@@ -2161,6 +2172,17 @@ draft builds, and serves as the semantic oracle for differential testing of
 both emitters.
 
 ## 14. Trusted computing base
+
+In the current kit, the [C++ driver](../tools/core/native/daj.cpp),
+[application launcher](../tools/core/native/runner.cpp) and optional
+[GPU launcher](../tools/core/native/gpu_runner.cpp) are trusted host code.
+The native file launcher enforces grants. The host translates supported
+integer maps into scalar DAJ and WGSL. Comparing each GPU result with
+the Wasm result checks the supplied inputs. The scalar proof alone
+cannot establish that the translation is correct.
+
+The table describes the target design. Moving the compiler into DAJ
+leaves the host, solver and runtimes in the trusted base.
 
 |Component|Trusted?|How we shrink or check it|
 |-|-|-|

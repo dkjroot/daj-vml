@@ -1,6 +1,13 @@
 # Trying DAJ on a small program
 
-For a working application, try the [order desk](#run-the-order-desk).
+**Have a native kit?** [Start with the DAJ driver](#try-the-native-daj-driver).
+You can rebuild the compiler, prove a program, run its examples and
+make an executable without Python or a source checkout. If you have
+the repository instead, you can [build the kit once](#build-the-kit-from-source).
+
+**Using the Python reference tools?** The examples below use `daj.py`
+unless they explicitly call the native driver. For a working application,
+try the [order desk](#run-the-order-desk).
 It uses the same compiled quotation and workflow rules in the browser
 and on the server.
 
@@ -12,8 +19,6 @@ certificate checker, compile unified `.daj` modules through SSA VIR to
 [WebAssembly](#build-and-run-wasm), [WebGPU / WGSL](#run-a-kernel) and the
 [experimental ISO C99 emitter](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests),
 or run the [self-hosted 3-stage DAJ-to-Wasm compiler](#multi-module-daj-builds-daj-3-stage-wasm-bootstrap).
-
-If you want to build an executable, [try the native driver](#try-the-native-daj-driver).
 
 ## Run it
 
@@ -2469,70 +2474,113 @@ Linux
 
 ## Try the native DAJ driver
 
-If someone has given you a native kit for your machine, put it in
-`outputs/native` and skip the bootstrap. The kit includes the DAJ compiler
-as `stage2.wasm`, a small C++ driver, a program launcher, Wasmtime and Z3.
-Use a kit you trust. The driver runs the compiler it finds beside it.
+The kit has everything you need to try the [two-call example](../../README.md#run-daj-without-python)
+offline. Use a kit you trust. The C++ driver loads the compiler
+(`stage2.wasm`), Wasmtime and Z3 from the kit. The `compiler` folder
+contains the DAJ source for that compiler. The `samples` folder has
+programs you can change and run.
 
-To make the kit from scratch you need Python 3.11 or later and the
-[Wasm dependencies](#build-and-run-wasm). You can skip the browser install.
-On Windows x64 install Visual Studio 2022 or Build Tools with Desktop
-development with C++. On Linux use a C++17 compiler and binutils, for
-example `build-essential` and `binutils` on Ubuntu. Build on the target
-platform. Use a fresh directory and run from the repository root.
+### Unpack a kit
 
-Windows bootstrap (PowerShell)
-
-~~~powershell
-.venv\Scripts\python.exe tools\core\bootstrap_native.py --out outputs\native
-~~~
-
-Linux bootstrap
-
-~~~bash
-.venv/bin/python tools/core/bootstrap_native.py --out outputs/native
-~~~
-
-The bootstrap verifies the DAJ compiler, builds the native host and asks
-it to reproduce the compiler twice with only the kit on its search path.
-Everything below runs without Python. Use fresh names for outputs.
+If you already have a kit directory, [start there](#use-the-compiler).
+If you have an x86-64 archive, run the commands for your platform in
+the directory containing the archive. Compare the hash with the entry
+in a trusted copy of `SHA256SUMS` before unpacking into a fresh directory.
 
 Windows (PowerShell)
 
 ~~~powershell
-$daj = ".\outputs\native\daj.exe"
-& $daj bootstrap tools\core\selfhost_compiler\sh_vc_smt.daj --out outputs\native\next.wasm
-& $daj fmt tools\core\examples\is_even.daj
-& $daj check tools\core\examples\step.daj
-& $daj prove tools\core\examples\checked_steps.daj
-& $daj prove tools\core\examples\parity.daj --stack-frames 101
-& $daj test tools\core\examples\advance.daj
-& $daj run tools\core\examples\advance.daj --entry advance 98
-& $daj run tools\core\examples\capped.daj --entry capped 42
-& $daj run tools\core\examples\distance.daj --entry distance 3 42
-& $daj run tools\core\examples\snapshot.daj --entry snapshot 57
-& $daj compile tools\core\examples\step.daj --entry step --out outputs\native\step.wasm
-& $daj build tools\core\examples\is_even.daj --entry is_even --exe outputs\native\even.exe
-.\outputs\native\even.exe 42
+Get-FileHash .\daj-windows-x86_64.zip -Algorithm SHA256
+Expand-Archive .\daj-windows-x86_64.zip -DestinationPath .\daj-kit
+Set-Location .\daj-kit
 ~~~
 
 Linux
 
 ~~~bash
-daj=./outputs/native/daj
-"$daj" bootstrap tools/core/selfhost_compiler/sh_vc_smt.daj --out outputs/native/next.wasm
-"$daj" fmt tools/core/examples/is_even.daj
-"$daj" check tools/core/examples/step.daj
-"$daj" prove tools/core/examples/checked_steps.daj
-"$daj" prove tools/core/examples/parity.daj --stack-frames 101
-"$daj" test tools/core/examples/advance.daj
-"$daj" run tools/core/examples/advance.daj --entry advance 98
-"$daj" run tools/core/examples/capped.daj --entry capped 42
-"$daj" run tools/core/examples/distance.daj --entry distance 3 42
-"$daj" run tools/core/examples/snapshot.daj --entry snapshot 57
-"$daj" compile tools/core/examples/step.daj --entry step --out outputs/native/step.wasm
-"$daj" build tools/core/examples/is_even.daj --entry is_even --exe outputs/native/even
-./outputs/native/even 42
+sha256sum daj-linux-x86_64.tar.gz
+tar -xzf daj-linux-x86_64.tar.gz
+cd daj-kit
+~~~
+
+You're ready to [use the compiler](#use-the-compiler) or
+[check the whole kit](#running-the-kit-offline). Archives with `-apps-`
+in the name contain just the [built applications](#run-the-applications-elsewhere)
+and their runtime files. The archives are separate from the source checkout.
+
+### Build the kit from source
+
+Skip this step if you have a kit. To make one from the repository,
+use Python 3.11 or later on the target platform. On Windows x64 install
+Visual Studio 2022 or Build Tools with Desktop development with C++.
+On Linux use a C++17 compiler and binutils, for example `build-essential`
+and `binutils` on Ubuntu. Run from the repository root. Reuse your
+virtual environment if you have one. The output directory must be new.
+
+For GPU support, substitute `requirements-gpu.txt` for `requirements-wasm.txt`
+and add `--with-gpu` to the bootstrap command. Neither build needs a browser.
+
+Windows (PowerShell)
+
+~~~powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r tools\core\requirements-wasm.txt
+.venv\Scripts\python.exe tools\core\bootstrap_native.py --out outputs\native
+Set-Location .\outputs\native
+~~~
+
+Linux
+
+~~~bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tools/core/requirements-wasm.txt
+.venv/bin/python tools/core/bootstrap_native.py --out outputs/native
+cd outputs/native
+~~~
+
+The [bootstrap script](bootstrap_native.py) verifies the DAJ compiler
+with Z3, builds the C++ host and checks that the new kit can reproduce
+the compiler byte for byte with only the kit on its search path.
+
+### Use the compiler
+
+Run these commands in the kit directory. They work without Python,
+a C++ compiler or a network connection. Pick fresh output filenames.
+
+Windows (PowerShell)
+
+~~~powershell
+.\daj.exe bootstrap compiler\sh_vc_smt.daj --out next.wasm
+.\daj.exe fmt samples\is_even.daj
+.\daj.exe check samples\step.daj
+.\daj.exe prove samples\checked_steps.daj
+.\daj.exe prove samples\parity.daj --stack-frames 101
+.\daj.exe test samples\advance.daj
+.\daj.exe run samples\advance.daj --entry advance 98
+.\daj.exe run samples\capped.daj --entry capped 42
+.\daj.exe run samples\distance.daj --entry distance 3 42
+.\daj.exe run samples\snapshot.daj --entry snapshot 57
+.\daj.exe compile samples\step.daj --entry step --out step.wasm
+.\daj.exe build samples\is_even.daj --entry is_even --exe even.exe
+.\even.exe 42
+~~~
+
+Linux
+
+~~~bash
+./daj bootstrap compiler/sh_vc_smt.daj --out next.wasm
+./daj fmt samples/is_even.daj
+./daj check samples/step.daj
+./daj prove samples/checked_steps.daj
+./daj prove samples/parity.daj --stack-frames 101
+./daj test samples/advance.daj
+./daj run samples/advance.daj --entry advance 98
+./daj run samples/capped.daj --entry capped 42
+./daj run samples/distance.daj --entry distance 3 42
+./daj run samples/snapshot.daj --entry snapshot 57
+./daj compile samples/step.daj --entry step --out step.wasm
+./daj build samples/is_even.daj --entry is_even --exe even
+./even 42
 ~~~
 
 The first `run` command prints `100`. [advance.daj](examples/advance.daj) calls
@@ -2541,40 +2589,24 @@ Try 99 and you get 99 back. Change the condition to `x <= 99` and the
 proof fails at the second call. The message includes the filename, line
 and `CALL_PRE` because the second call would get 100 and needs less.
 
-The last command runs the even-number example. The answer should be
-`true`. Try 43. To run it elsewhere, copy the
-executable and the Wasmtime shared library beside it (`_wasmtime.dll` on
-Windows or the Wasmtime `.so` and any matching symlink on Linux). The
-launcher contains the compiled Wasm and argument types. It doesn't need
-Z3, the compiler or the source files.
+The other three `run` commands print `10`, `39` and `57`. The last command
+runs the executable you built. It prints `true`. Try 43.
 
-To repeat the Linux isolation check, install Bubblewrap and run
-`bash tools/core/native/check-isolated.sh outputs/native` from the
-repository root. This needs unprivileged user namespaces. The script
-gives DAJ a minimal filesystem without Python or network access, rebuilds
-the compiler, compares it with the seed and uses the new compiler to
-build ten scalar examples and a file package.
-It checks accepted and rejected inputs in a separate filesystem without
-the compiler, source files or Z3.
+### What each command checks
 
 - `fmt` writes formatted source to standard output. `bootstrap` checks that
-  the newly compiled compiler reproduces itself. It doesn't prove the
-  compiler's contracts again.
+  new compiler reproduces itself. It doesn't prove the compiler's
+  contracts again or replace `stage2.wasm` in the kit.
 - `compile` emits import-free Wasm for the Stage 2 language subset. It
   follows `use` from the entry directory and checks types. **It doesn't
-  discharge proofs.** The native driver grows whole-module working space
-  by rebuilding the compiler and checking that it reproduces itself.
-  Add `--separate` before `--entry` to `compile`, `run` or `build` to
-  compile one function body at a time. DAJ checks the whole project
-  and assigns final call indices. The host joins the objects in that
-  order. The source and link plan still need to fit in Wasm32 memory.
-  The reference tools can split the source earlier and recheck enlarged
-  compilers with Z3. Compiler bootstrap proofs run without a wall-clock
-  deadline. An inconclusive solver result still stops the build.
+  discharge proofs.** To compile one function body at a time, put
+  `--separate` before `--entry` with `compile`, `run` or `build`.
+  DAJ assigns the call indices and the host joins the objects in that
+  order. See [how the compiler grows its workspace](#how-large-can-a-program-be).
 - `smt` prints the [Stage 2 proof queries](#stage-2-proofs-and-wasm-packages).
   `check` and `prove` both ask Z3 to answer them. `run` and `build --exe`
-  require every answer to be `unsat`. Unsupported proofs stop the build. Use `run` to
-  try a function without writing a file.
+  require every answer to be `unsat`. Unsupported proofs and inconclusive
+  answers stop the build. Use `run` to try a function without writing a file.
 - The launcher accepts decimal `u8`, `u32`, `i32`, `u64` and `true` or
   `false`. For an entry with preconditions, DAJ generates a boolean
   function to check the inputs and verifies that it can run safely for
@@ -2595,24 +2627,61 @@ both copies with the seed, then uses the rebuilt compiler. It tries
 a failed proof, malformed source, an input bigger than the initial
 workspace, separate compilation and a denied file write.
 
-On Windows, run `./check-kit.ps1` in PowerShell from the kit directory.
-On Linux, run `bash check-kit.sh`. The last line of the CPU check shows
-where the script put the applications. Copy that `apps` directory to
-another machine running the same operating system and architecture.
-From there run `./check-kit.ps1 -AppsOnly` or
-`bash check-kit.sh --apps-only`. You can repeat either check. Each run
-creates a fresh directory for its output. These checks can also run on a
-development machine. That alone doesn't establish that the kit works
-on a clean installation.
+From the kit directory run `.\check-kit.ps1` in Windows PowerShell or
+`bash check-kit.sh` on Linux. Each run creates a fresh workspace.
+Look for `Passed CPU and file tests` and the path to the `apps` directory.
+That directory contains the programs the rebuilt compiler just made.
 
-For WebGPU, install [requirements-gpu.txt](requirements-gpu.txt) in the
-bootstrap environment and add `--with-gpu` to the bootstrap command.
-Add `-Gpu` on Windows or `--gpu` on Linux to either check to run the
-hardware comparison. The program fails if it can't get a hardware
-adapter. On WSL, Mesa can report an unknown adapter type for a D3D12
-renderer. The launcher only accepts that case if the WSL CUDA driver
-lists a device with the exact same name. With no GPU flag the kit still builds the kernel if the GPU
-launcher is present, and runs the CPU and file checks.
+If the kit has `daj-gpu.bin`, the script also builds the averaging kernel.
+Use `.\check-kit.ps1 -Gpu` or `bash check-kit.sh --gpu` to run it on hardware.
+The comparison fails if the launcher can't find a hardware adapter.
+On WSL, Mesa can report an unknown adapter type for a D3D12 renderer.
+The launcher accepts that case only if the WSL CUDA driver lists a
+device with the exact same name.
+
+For extra isolation on Linux, install Bubblewrap and run
+`bash tools/core/native/check-isolated.sh outputs/native` from the
+repository root, substituting your kit path if needed. This needs
+unprivileged user namespaces. The script rebuilds the compiler on a
+minimal filesystem without Python or network access, compares it with
+the seed and builds ten scalar examples and a file package. It tests
+the applications in a separate filesystem without the compiler,
+source files or Z3.
+
+### Run the applications elsewhere
+
+Copy the `apps` directory to a compatible machine with the same operating
+system and architecture. Alternatively, unpack the application archive
+using `Expand-Archive .\daj-windows-apps-x86_64.zip -DestinationPath .\daj-apps`
+on Windows or `tar -xzf daj-linux-apps-x86_64.tar.gz` on Linux. Run the
+following checks from inside the copied or unpacked directory.
+
+Windows (PowerShell)
+
+~~~powershell
+.\check-kit.ps1 -AppsOnly
+.\advance.exe 98
+.\gcd.exe 72 24
+~~~
+
+Linux
+
+~~~bash
+bash check-kit.sh --apps-only
+./advance 98
+./gcd 72 24
+~~~
+
+The two programs print `100` and `24`. The script also checks that
+`echo` copies bytes into an allowed directory and refuses a write outside
+it. If you have `average` and a hardware GPU, add `-Gpu` or `--gpu` to
+the script command.
+
+For your own program, copy the executable and the Wasmtime library
+(`_wasmtime.dll` on Windows or the Wasmtime `.so` and any matching
+symlink on Linux). GPU programs also need the wgpu-native library
+and a compatible driver. The executable contains the Wasm and its
+argument types. There is no need to ship Python, Z3, DAJ or your source.
 
 ### File packages and GPU programs
 
@@ -2623,6 +2692,9 @@ The host rejects a larger file and refuses to overwrite an existing
 output. Use a directory you control and keep it stable while the
 program runs. The host checks paths for links and traversal but can't
 protect against someone concurrently replacing directories.
+
+The last three commands show the averaging kernel. To build and run
+it, use a [GPU-enabled kit](#build-the-kit-from-source) and a hardware GPU.
 
 Windows PowerShell, from the kit directory
 
@@ -2650,8 +2722,8 @@ cat demo/output/b.txt
 ./mean 4294967295 4294967295 0 3
 ~~~
 
-The native package is a standalone executable for a function taking
-and returning the same `buf` of `u8`, without entry preconditions.
+The native package wraps a Wasm function in an executable. The function takes
+and returns the same `buf` type of `u8`, without entry preconditions.
 It needs one `fs.read` and one `fs.write` grant. For other types and
 the JSON package format use the reference package tools below.
 
@@ -2671,9 +2743,11 @@ tools for reductions, workgroups and other GPU features.
 
 ## Stage 2 proofs and Wasm packages
 
-Try [step.daj](examples/step.daj). It adds one to a number below 100.
-`selfhost smt` writes out the questions the DAJ compiler asks about the
-addition and the promised answer. A solver should answer `unsat` for each
+The native driver and the Python `selfhost` commands use the same DAJ
+compiler to generate proof queries. Try [step.daj](examples/step.daj).
+It adds one to a number below 100. Use `daj smt` in the kit or
+`daj.py selfhost smt` with Python to see the questions the compiler
+asks about the addition and the promised answer. A solver should answer `unsat` for each
 one, meaning it couldn't find a counterexample. Change the addition to
 `x + 2` and the second answer becomes `sat`. Exporting the questions alone
 doesn't prove anything.
@@ -2738,9 +2812,14 @@ clauses on variants with `valid true`. Error propagation currently
 requires the same error type. Use the reference verifier for richer
 patterns, type refinements and general proofs.
 
+### Certificates and JSON packages with Python
+
+The remaining commands in this section use `daj.py`. For a file filter
+you can run without Python, see [native packages](#file-packages-and-gpu-programs).
+
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.
-Building the compiler still uses Z3. The replay itself uses checked unsigned
+The initial compiler verification uses Z3. The replay itself uses checked unsigned
 64-bit products and separate positive and negative totals, with one byte each
 for the row and variable counts in DAJC v1 (up to 255 each). If you need more, the [ordinary certificate
 checker](#ssa-vir-iso-c99-qualification-proof-certificates-and-property-tests)
@@ -2810,15 +2889,23 @@ The parser reads the whole file. Array lengths and buffer capacities have
 to fit their `u32` counters. The target still needs enough memory to hold
 the values you actually use.
 
-`selfhost compile` tries the whole project first. If it runs out of room,
-DAJ checks and compiles one function at a time. Python supplies the call
+**With the native kit**, DAJ can rebuild its compiler with larger working
+arrays and check that it reproduces itself. This checks the bytes without
+repeating the Z3 proofs of the compiler. You can also use `--separate`
+before `--entry` to emit one function body at a time. The combined source
+and link plan still need to fit in the compiler's Wasm32 memory.
+
+**With the Python tools**, `selfhost compile` tries the whole project
+first. If it runs out of room, DAJ checks and compiles one function at
+a time. Python supplies the call
 indices, builds the Wasm sections and checks the result byte for byte.
 The DAJ linker now generates wider function signatures itself.
 
 If a single function and its interfaces still won't fit, the driver asks
 DAJ to build a compiler with larger working arrays. Z3 verifies that
 compiler and the driver checks its bytes against the reference build
-before retrying. This can take a while. The JSON report includes
+before retrying. Compiler bootstrap proofs run without a wall-clock
+deadline. An inconclusive solver result still stops the build. The JSON report includes
 `compiler_storage_factor` and the hashes of the compiler images used.
 `selfhost fmt` and `selfhost smt` can also grow their working space.
 `selfhost check` still reports open proofs even when compilation succeeds.

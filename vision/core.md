@@ -1297,9 +1297,13 @@ emitter's lane coverage, barriers and the drivers remain trusted.
 
 ### Self-hosting foundations and minimal Layer 0 boundaries
 
-Milestones 60–63 close the remaining language and compiler gaps needed to write
-large multi-module toolchains, storage engines and wire clients directly in
-unified `.daj`:
+Milestones 60–63 added the following features to the **reference tools**
+for multi-module toolchains, storage engines and wire clients. The
+[native verifier](../tools/core/README.md#stage-2-proofs-and-wasm-packages)
+has different coverage. In particular, native `try` currently requires
+the same error type, and `--stack-frames N` requests an optional proof
+of a bound on recursive calls. The reference tool's 512-frame check
+below isn't a language-wide limit.
 
 1. **Safe `@host` recursion:** Direct and mutual `@host` recursion is decomposed
    into Tarjan strongly connected components. Each recursive function proves

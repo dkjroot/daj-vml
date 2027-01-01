@@ -1,14 +1,20 @@
 # DAJ: vision overview
 
-Status: draft vision, December 2026. The Stage 0 kit, [verified toolchain](../tools/core/README.md),
-[Wasm compiler](core.md#first-wasm-compiler),
-[3-stage self-hosted DAJ-to-Wasm compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap),
+DAJ can [rebuild its own compiler and build applications offline](../tools/core/README.md#try-the-native-daj-driver)
+on Windows and Linux. With the kit you can edit a program, prove its
+contracts, run examples and give someone an executable without either
+of you installing Python. [Milestone 73](#milestone-73-develop-and-deploy-without-python)
+describes the supported programs and the tests still needed.
+
+Python 3.11+ seeds the [three-stage bootstrap](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
+and runs the broader [reference toolchain](../tools/core/README.md).
+That includes the [Wasm compiler](core.md#first-wasm-compiler),
 [WebGPU kernels](core.md#verified-integer-kernels),
 [local order desk](../tools/core/README.md#run-the-order-desk),
 [Spec Studio](../tools/core/README.md#self-hosted-daj-in-daj-bootstrap-and-spec-studio-workbench),
 [paper-trading bot](../tools/core/README.md#run-the-verified-paper-trading-bot) and
-[24 GB QLoRA training setup](../tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace)
-all run end to end today (driven from Python 3.11+ alongside Z3 and Wasmtime). Retiring the Python outer driver into a standalone production release and widening automatic verification remain active work.
+[24 GB QLoRA training setup](../tools/core/README.md#benchmark-a-local-model-and-prepare-a-24-gb-qlora-workspace).
+
 Working name: **DAJ** (from the repo name, `daj-vml`). Canonical source is
 `.daj` text. The command-line tool is `daj`.
 
@@ -54,9 +60,11 @@ connection.
 The server and UI use the same language and can import the same verified
 component. The primary targets are Wasm for CPU code and WGSL (WebGPU) for
 GPU work, so nobody has to write a second implementation for the browser and
-compiled code runs inside a memory- and capability-isolated sandbox. Any
-production native target would need a measured benefit and clear accounting
-for its safety model; the prototype includes an experimental ISO C99 emitter
+compiled code runs inside a memory- and capability-isolated sandbox.
+The native kit packages CPU code as Wasm inside a platform-specific
+launcher. A separate production machine-code target would need a measured
+benefit and a clear account of its safety model. The prototype includes
+an experimental ISO C99 emitter
 ([c_emit.py](../tools/core/c_emit.py)) used for differential testing against
 Core and Wasmtime, native speed/size benchmarking and standalone C embedding,
 noting that compiled C runs outside Wasm's linear-memory sandbox.
@@ -1138,31 +1146,43 @@ program or a failed proof.
 
 The [self-hosted compiler](../tools/core/README.md#how-large-can-a-program-be)
 can now rebuild itself with more scratch space for a single large function.
-The driver verifies the larger compiler and checks binary parity before use.
+The Python driver verifies the larger compiler with Z3 and compares its
+output with the reference build. The native driver checks that the larger
+compiler can reproduce itself without repeating the Z3 verification.
 
 ### Milestone 73. Develop and deploy without Python
 
-A DAJ installation should be able to build its own successor and ordinary
-applications on a clean machine. Python can seed the first compiler and
-serve as a separate reference implementation. No installed or bundled
-Python interpreter should be needed after that.
+The goal is to build the next compiler and ordinary applications on
+a clean machine, without installing or bundling a Python interpreter.
 
-The [native driver](../tools/core/README.md#try-the-native-daj-driver) can
-rebuild the compiler, link separate function bodies, prove contracts,
-run inline examples and build standalone applications. DAJ checks
-arrays of records, bounded quantifiers, payloads and early returns
-through `try`. Preconditions can call helpers. An optional frame budget
-checks the measure of each recursive component.
+**What works now.** The [native driver](../tools/core/README.md#try-the-native-daj-driver)
+uses a DAJ compiler running in Wasmtime. It rebuilds the compiler from
+the thirteen bundled source modules. DAJ generates the proof obligations
+for application code and Z3 checks them. You can link separate function
+bodies, prove contracts across imports, run inline examples and package
+applications. Proofs cover loop invariants, recursive descent, arrays of
+records, bounded quantifiers, payloads and early returns through `try`.
+Preconditions can call helpers. An optional frame budget checks each
+recursive component.
 
-The native host includes a byte-buffer file launcher and an optional
-hardware WebGPU launcher for independent integer map lanes. It uses
-Wasmtime and Z3. The [offline checks](../tools/core/README.md#running-the-kit-offline)
-exercise the kit and the application-only directory separately.
-Wider language coverage, certificate tooling, JSON packages and
-other GPU operations still need the reference implementation.
+The [applications](../tools/core/README.md#run-the-applications-elsewhere)
+run with Wasmtime alone for scalar functions and byte-buffer file filters.
+Independent integer maps also use wgpu-native. The GPU launcher compares
+each result with the same calculation in Wasm. Wider language coverage,
+certificate tooling, JSON packages and other GPU operations still need
+the reference implementation.
 
-The acceptance test is a clean Windows machine and a clean Linux machine
-without Python. On each, install the published kit offline, rebuild the
+**What we've tested.** The Windows x64 and Ubuntu x86-64 (WSL) kits
+reproduced the same 246,537-byte `stage2.wasm`. Its SHA-256 was
+`8d5cb2f86c55cb62e0b44bfa43f9d89f2e96a485bd3aa1161da1473a3f08cf3f`.
+Both passed the [offline kit and application checks](../tools/core/README.md#running-the-kit-offline),
+including hardware averaging on a GeForce RTX 3090. The Linux isolation
+test also rebuilt the compiler and ran applications with Python and the
+network unavailable. Matching bytes show that the compiler reproduces
+itself. A shared compiler bug could still survive every rebuild.
+
+**What remains.** Test on independent, clean Windows and Linux installations
+without Python. On each, install the release kit offline, rebuild the
 compiler twice from source and compare bytes. Use the rebuilt compiler to
 format, check, prove, test, build and run representative multi-module
 projects including the standard library, host tools and GPU examples.
