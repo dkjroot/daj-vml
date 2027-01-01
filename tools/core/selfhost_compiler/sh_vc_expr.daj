@@ -1,7 +1,7 @@
 # SMT-LIB text fragments are packed seven ASCII bytes per u64.
 # Commands 0..50 and 54 onwards index this table. Commands 51..53 emit a number, variable or expression.
 use sh_wasm;
-type SmtSpan = {off: u32, slen: u32} valid off <= 1020 and slen <= 300 and off + slen <= 1020
+type SmtSpan = {off: u32, slen: u32} valid off <= 1106 and slen <= 300 and off + slen <= 1106
 type SmtCmdBuf = {used: u32, ops: [49152]u8, args: [49152]u64} valid used <= 49152
 type Dec20 = {nbytes: u8, hi: LebBytes, lo: LebBytes} valid 1 <= nbytes <= 20
 type ShSums = {pos_s: u64, neg_s: u64} valid true
@@ -96,6 +96,17 @@ type ShSums = {pos_s: u64, neg_s: u64} valid true
 # 91 ' ) (< '
 # 92 '))'
 # 93 ' VALID '
+# 94 '(declare-datatypes () ('
+# 95 '(R'
+# 96 ' (mk'
+# 97 ' (f'
+# 98 ' R'
+# 99 ' () R'
+# 100 '(declare-const blank'
+# 101 'blank'
+# 102 '(f'
+# 103 '((_ update-field f'
+# 104 ') '
 @guaranteed
 fn smt_tpl_chunk(idx: u32) -> r: u64
   post idx == 0 => r == 31362664897016616
@@ -151,7 +162,19 @@ fn smt_tpl_chunk(idx: u32) -> r: u64
   if idx == 142 { return 16932618191659304; }
   if idx == 143 { return 9052417210458173; }
   if idx == 144 { return 24242209152842792; }
-  if idx == 145 { return 138584607809; }
+  if idx == 145 { return 28191616720784449; }
+  if idx == 146 { return 12777915887149925; }
+  if idx == 147 { return 31658738149777764; }
+  if idx == 148 { return 11294360207389541; }
+  if idx == 149 { return 9125315823555112; }
+  if idx == 150 { return 11584593327056424; }
+  if idx == 151 { return 30508584607961632; }
+  if idx == 152 { return 31084719192240737; }
+  if idx == 153 { return 31069365568828531; }
+  if idx == 154 { return 11377120893493867; }
+  if idx == 155 { return 31653979287464038; }
+  if idx == 156 { return 29667217716306276; }
+  if idx == 157 { return 9052717861596261; }
   if idx <= 46 {
     if idx <= 22 {
       if idx <= 10 {
@@ -532,7 +555,7 @@ fn smt_tpl_chunk(idx: u32) -> r: u64
 }
 @guaranteed
 fn smt_tpl_span(idx: u32) -> r: SmtSpan
-  post r.off + r.slen <= 1020
+  post r.off + r.slen <= 1106
 {
   if idx == 70 { return {off: 790, slen: 7}; }
   if idx == 71 { return {off: 797, slen: 14}; }
@@ -558,6 +581,17 @@ fn smt_tpl_span(idx: u32) -> r: SmtSpan
   if idx == 91 { return {off: 1005, slen: 6}; }
   if idx == 92 { return {off: 1011, slen: 2}; }
   if idx == 93 { return {off: 1013, slen: 7}; }
+  if idx == 94 { return {off: 1020, slen: 23}; }
+  if idx == 95 { return {off: 1043, slen: 2}; }
+  if idx == 96 { return {off: 1045, slen: 4}; }
+  if idx == 97 { return {off: 1049, slen: 3}; }
+  if idx == 98 { return {off: 1052, slen: 2}; }
+  if idx == 99 { return {off: 1054, slen: 5}; }
+  if idx == 100 { return {off: 1059, slen: 20}; }
+  if idx == 101 { return {off: 1079, slen: 5}; }
+  if idx == 102 { return {off: 1084, slen: 2}; }
+  if idx == 103 { return {off: 1086, slen: 18}; }
+  if idx == 104 { return {off: 1104, slen: 2}; }
   if idx == 54 { return {off: 662, slen: 5}; }
   if idx == 55 { return {off: 667, slen: 16}; }
   if idx == 56 { return {off: 683, slen: 17}; }
@@ -968,7 +1002,7 @@ fn serialize_smt_cmds(cmds: SmtCmdBuf) -> r: WasmBin ! ShCompileErr
       if pos > 262144 - sp.slen { return err(code_buf_full(1)); }
       let mut bi: u32 = 0;
       while bi < sp.slen
-        inv bi <= sp.slen and sp.off + sp.slen <= 1020 and pos + (sp.slen - bi) <= 262144
+        inv bi <= sp.slen and sp.off + sp.slen <= 1106 and pos + (sp.slen - bi) <= 262144
         measure sp.slen - bi
       {
         let ix: u32 = sp.off + bi;

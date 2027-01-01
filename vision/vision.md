@@ -1119,7 +1119,7 @@ Three of Blood's ideas aren't being adopted:
 
 The [thirteen-module compiler](../tools/core/README.md#multi-module-daj-builds-daj-3-stage-wasm-bootstrap)
 adds integer buffers, scalar refinements and opaque type representations.
-All 92 functions take part in the verified build. Stage 2 can emit one
+All 94 functions take part in the verified build. Stage 2 can emit one
 function at a time for projects that exceed its whole-program buffers.
 The host supplies the call indices and assembles the result in this case.
 The normal bootstrap still rebuilds the whole compiler in DAJ.
@@ -1152,13 +1152,14 @@ the first part of this milestone. DAJ generates Wasm signatures for wide
 functions, describes scalar entry points and rebuilds the compiler.
 It verifies cross-module calls, branches, mutable locals, early returns,
 loop induction and explicit measures for direct and mutual recursion.
-It also checks access to fixed-size scalar arrays and the validity of
-flat records at construction and update. Entries with preconditions
-get a separately verified input predicate. The native
-`run` command and built programs use the same launcher logic. The C++
+It checks array bounds and the validity of nested records at construction
+and update. A record can hold fixed-size arrays of scalars. The verifier
+checks that each validity predicate is safe to evaluate before relying
+on it. Entries with preconditions get a separately verified input
+predicate. The native `run` command and built programs use the same launcher logic. The C++
 host handles local files, Wasmtime and Z3.
-The native verifier still lacks general proof support for nested data,
-payload variants, quantified formulas, calls inside contracts and stack
+The native verifier still lacks general proof support for arrays of
+records, payload variants, quantified formulas, calls inside contracts and stack
 bounds. The separate linker, capability packages and GPU toolchain also
 need the reference tools.
 

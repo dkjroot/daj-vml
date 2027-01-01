@@ -392,7 +392,7 @@ fn set_at(i: u32, x: u32) -> r: u32
             ((8, 2), 6), ((2, 8), 6), ((42, 42), 0), ((0, 2**32-1), 2**32-1)])
         self.reject(source.replace("lo: y, hi: x", "lo: x, hi: y"), "distance", "VALID")
         self.reject(source.replace("valid lo <= hi", "valid true"), "distance", "OVERFLOW")
-        self.reject(source.replace("valid lo <= hi", "valid lo / hi == 0"), "distance", "unsupported_vc")
+        self.reject(source.replace("valid lo <= hi", "valid lo / hi == 0"), "distance", "DIV_ZERO")
         update = """type Interval = {lo: u32, hi: u32} valid lo <= hi
 fn update(x: u32) -> r: u32
   post r == x
@@ -405,6 +405,138 @@ fn update(x: u32) -> r: u32
         self.source(update)
         self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "update", "46").stdout, "46\n")
         self.reject(update.replace("with lo: x", "with lo: 100"), "update", "VALID")
+
+    def test_nested_domains_and_snapshots(self):
+        source = self.verified_example("snapshot", "snapshot", [
+            ((0,), 0), ((57,), 57), ((2**32 - 1,), 2**32 - 1)])
+        for old, new, error in [
+            ("pos: 3", "pos: 8", "VALID"),
+            ("pos < limit", "false", "VALID"),
+            ("limit: 8", "limit: 9", "VALID"),
+            ("pos < limit", "pos <= limit", "BOUNDS"),
+            ("pos: 3, limit: 8", "pos: 3, pos: 3", "type_mismatch"),
+            ("xs[3] = x", "xs[4] = x", "POST"),
+        ]:
+            with self.subTest(new=new):
+                self.reject(source.replace(old, new), "snapshot", error)
+
+    def test_record_predicate_must_be_defined_before_it_can_be_assumed(self):
+        source = (EXAMPLES / "snapshot.daj").read_text()
+        guard = "cursor.limit <= 8"
+        # Cursor.pos is unsigned, so pos < limit also rules out limit == 0.
+        valid = source.replace(guard, guard + " and 12 / cursor.limit <= 12 and data[cursor.pos] >= 0")
+        self.source(valid)
+        Catalogue.load(self.src)
+        self.execute(self.cli, "check", self.src)
+        self.reject(valid.replace("pos < limit", "pos <= limit"), "snapshot", "DIV_ZERO")
+        self.reject(source.replace(guard, "data[cursor.pos] >= 0 and " + guard), "snapshot", "BOUNDS")
+        self.reject(source.replace(guard, guard + " and data[cursor.pos] == 0"), "snapshot", "VALID")
+        self.reject(source.replace(guard, "cursor.limit"), "snapshot", "type_mismatch")
+
+    def test_record_result_and_packed_array_replacement(self):
+        source = """type Key = {pos: u32, active: bool} valid active and pos < 4
+type Box = {data: [4]u8, key: Key} valid data[key.pos] <= 255
+fn renew(box: Box, xs: [4]u8) -> r: Box
+  post r.key.pos == box.key.pos
+  post r.key.active
+  post r.data[box.key.pos] == xs[box.key.pos]
+{
+  {box with data: xs}
+}
+fn get(x: u8) -> r: u8
+  post r == x
+{
+  let mut xs: [4]u8 = zeros(4);
+  let key: Key = {active: true, pos: 3};
+  let box: Box = {key: key, data: xs};
+  xs[3] = x;
+  let saved: Box = renew(box, xs);
+  xs[3] = 0;
+  saved.data[saved.key.pos]
+}
+"""
+        self.source(source)
+        cat = Catalogue.load(self.src)
+        expected = compile_canonical_wasm_from_file(self.src, "get", catalogue=cat)
+        self.compile("get")
+        self.assertEqual(self.wasm.read_bytes(), expected.binary)
+        self.copy_runtime()
+        self.program("get")
+        self.assertEqual(self.execute(self.app, "255").stdout, "255\n")
+        self.app.unlink()
+        self.reject(source.replace("active: true", "active: false"), "get", "VALID")
+        self.reject(source.replace("{box with data: xs}", "box"), "get", "POST")
+        self.reject(source.replace("post r.key.active", "post not r.key.active"), "get", "POST")
+
+    def test_nested_record_at_loop_head(self):
+        source = """type Count = {n: u32} valid n <= 4
+type Wrap = {c: Count} valid true
+fn next(x: u32) -> r: u32
+  pre x <= 4
+  post r == x
+{
+  let c: Count = {n: 0};
+  let mut w: Wrap = {c: c};
+  while w.c.n < x
+    inv w.c.n <= x
+    measure x - w.c.n
+  {
+    let t: Count = {n: w.c.n + 1};
+    w = {w with c: t};
+  }
+  w.c.n
+}
+"""
+        self.source(source)
+        Catalogue.load(self.src)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "next", "4").stdout, "4\n")
+        self.reject(source.replace("n: w.c.n + 1", "n: w.c.n"), "next", "DESCENT")
+
+    def test_array_snapshot_survives_a_loop_back_edge(self):
+        # The only write is textually BEFORE the capture. The next
+        # iteration must not change the data saved by the first one.
+        source = """type Buffer = {data: [2]u32} valid true
+fn keep(x: u32) -> r: u32
+  post r == x
+{
+  let mut xs: [2]u32 = zeros(2);
+  let mut b: Buffer = {data: xs};
+  let mut i: u32 = 0;
+  while i < 2
+    inv i <= 2
+    inv i > 0 => b.data[0] == x
+    measure 2 - i
+  {
+    xs[0] = if i == 0 { x } else { 0 };
+    if i == 0 { b = {data: xs}; }
+    i = i + 1;
+  }
+  b.data[0]
+}
+"""
+        self.source(source)
+        cat = Catalogue.load(self.src)
+        expected = compile_canonical_wasm_from_file(self.src, "keep", catalogue=cat)
+        self.compile("keep")
+        self.assertEqual(self.wasm.read_bytes(), expected.binary)
+        self.assertEqual(self.execute(self.cli, "run", self.src, "--entry", "keep", "120").stdout, "120\n")
+
+    def test_deep_record_proof_grows_workspace(self):
+        # Cross the seed's declaration count. Literal validity clauses
+        # must not allocate a full parser and proof workspace per record.
+        depth = 300
+        records = ["type Tier0 = {x: u32} valid true"]
+        body = ["  let a0: Tier0 = {x: x};"]
+        for i in range(1, depth + 1):
+            records.append(f"type Tier{i} = {{child: Tier{i-1}}} valid true")
+            body.append(f"  let a{i}: Tier{i} = {{child: a{i-1}}};")
+        source = "\n".join([*records, "fn deep(x: u32) -> r: u32", "  post r == x", "{",
+                            *body, f"  a{depth}" + ".child" * depth + ".x", "}", ""])
+        self.source(source)
+        run = self.execute(self.cli, "run", self.src, "--entry", "deep", "37")
+        self.assertIn("storage x2", run.stderr)
+        self.assertEqual(run.stdout, "37\n")
+        self.reject(source.replace("post r == x", "post r != x"), "deep", "POST")
 
     def test_workspace_growth_and_wide_signature(self):
         params = ", ".join(f"x{i}: u32" for i in range(140))

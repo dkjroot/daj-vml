@@ -391,6 +391,37 @@ fn plan_wasm_stmt(mt: ModTable, ast: FnAst, fr: EkSlot, cur_sc_cnt: u32, next_lo
   }
   {err_k: 0, alloc_cnt: 0, s0: z, s1: z, s2: z, s3: z, e_cnt: 3, e0: cont_blk, e1: eks(2, 1, 26, 0, 0, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ch, 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez}
 }
+# A named local owns its array. After the last element write it can
+# move into a record without a second allocation. A loop follows its
+# body in postorder, so a back edge always prevents this optimization.
+# Parameters may still have a mutable owner in the caller.
+@guaranteed
+fn wasm_can_move_array(mt: ModTable, ast: FnAst, fi: u32, rhs: u32) -> r: bool
+  pre fi < mt.decl_count and rhs < ast.used
+  post r => ast.tags[rhs] == 3
+{
+  if ast.tags[rhs] != 3 { return false; }
+  let first: u32 = mt.d_first_item[fi];
+  let count: u32 = mt.d_item_cnt[fi];
+  if first > 2048 or count > 2048 - first { return false; }
+  let mut j: u32 = 0;
+  while j < count
+    inv j <= count and first + count <= 2048
+    measure count - j
+  {
+    if mt.it_syms[first + j] == ast.syms[rhs] { return false; }
+    j = j + 1;
+  }
+  let mut i: u32 = rhs + 1;
+  while i < ast.used
+    inv i <= ast.used
+    measure ast.used - i
+  {
+    if ast.tags[i] == 24 or ast.tags[i] == 27 { return false; }
+    i = i + 1;
+  }
+  true
+}
 @guaranteed
 fn plan_wasm_cont(mt: ModTable, ast: FnAst, fn_idx: u32, fr: EkSlot, next_loc: u32) -> r: WasmPlan
   pre fn_idx < mt.decl_count and next_loc <= 524300
@@ -498,7 +529,20 @@ fn plan_wasm_cont(mt: ModTable, ast: FnAst, fn_idx: u32, fr: EkSlot, next_loc: u
     let f_slot: u32 = mt_find_record_field(mt, fn1, ast.syms[fn0]);
     if f_slot >= 2048 or f_slot < mt.d_first_item[fn1] { return wp_err(); }
     let f_idx: u32 = f_slot - mt.d_first_item[fn1];
-    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn2), 0)), s1: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 3, e0: eks(11, 0, 0, 0, ast.rights[fn0], fn1, fn2, 0, 0, 0), e1: eks(23, 0, 0, 0, f_idx, 0, 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
+    # Snapshot arrays at both construction and field replacement.
+    let rhs: u32 = ast.lefts[fn0];
+    if rhs >= ast.used { return wp_err(); }
+    let ft: u8 = mt.it_tys[f_slot];
+    let cp: u8 = if (ft == 6 or ft == 8) and not (ast.tags[rhs] == 9 and ast.ops[rhs] == 5) and not wasm_can_move_array(mt, ast, fn_idx, rhs) {
+      if ft == 6 and mt.it_tsyms[f_slot] == 1 {
+        7
+      } else {
+        6
+      }
+    } else {
+      0
+    };
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 32, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn2), 0)), s1: seg_raw(1, 167, 0, 0, 0, 0, 0, 0), s2: z, s3: z, e_cnt: 3, e0: eks(11, 0, 0, 0, ast.rights[fn0], fn1, fn2, 0, 0, 0), e1: eks(23, cp, 0, 0, f_idx, mt.it_caps[f_slot], 0, 0, 0, 0), e2: eks(1, 0, 0, 0, ast.lefts[fn0], 0, 0, 0, 0, 0), e3: ez, e4: ez, e5: ez};
   }
   if fk == 12 or fk == 13 {
     let off_b: u8 = if fn0 <= 127 { u8(fn0) } else { 0 };
@@ -585,7 +629,9 @@ fn plan_wasm_cont(mt: ModTable, ast: FnAst, fn_idx: u32, fr: EkSlot, next_loc: u
     return {err_k: 0, alloc_cnt: 0, s0: s0_c, s1: s1_c, s2: seg_with_leb(1, 33, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn0), 0)), s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
   }
   if fk == 23 {
-    return wp_s1(seg_with_leb(2, 55, 3, 0, 0, 0, 0, 0, encode_leb128(u64(fn0) * 8, 0)));
+    let store: EmitSeg = seg_with_leb(2, 55, 3, 0, 0, 0, 0, 0, encode_leb128(u64(fn0) * 8, 0));
+    if fc1 == 0 { return wp_s1(store); }
+    return {err_k: 0, alloc_cnt: 0, s0: seg_with_leb(1, 66, 0, 0, 0, 0, 0, 0, encode_leb128(u64(fn1), 1)), s1: seg_raw(2, 16, fc1, 0, 0, 0, 0, 0), s2: store, s3: z, e_cnt: 0, e0: ez, e1: ez, e2: ez, e3: ez, e4: ez, e5: ez};
   }
   if fk == 24 {
     let w_leb: LebBytes = encode_leb128(u64(fn2), 0);

@@ -37,6 +37,92 @@ fn vc_ancestors(target: u32, callers: [49152]u32, callees: [49152]u32, edges: u3
   if changed { return err(unsupported_vc(1)); }
   ok({seen: seen})
 }
+# Declare the record types together so a field can refer to a later
+# declaration. A blank is only the starting point for a complete literal.
+# Its fields are replaced before the result is checked or made visible.
+fn vc_record_sorts(mt: ModTable) -> r: SmtCmdBuf ! ShCompileErr
+  post true
+{
+  let mut ops: [49152]u8 = zeros(49152);
+  let mut args: [49152]u64 = zeros(49152);
+  let mut cc: u32 = 1;
+  let mut i: u32 = 0;
+  while i < mt.decl_count
+    inv i <= mt.decl_count and cc <= 49152
+    measure mt.decl_count - i
+  {
+    if mt.d_kinds[i] == 1 {
+      let ln: u32 = mt.d_lines[i];
+      if cc > 49140 { return err(code_buf_full(ln)); }
+      if cc == 1 {
+        ops[cc] = 94;
+        cc = cc + 1;
+      }
+      ops[cc] = 95;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = mt.d_syms[i];
+      cc = cc + 1;
+      ops[cc] = 96;
+      cc = cc + 1;
+      ops[cc] = 51;
+      args[cc] = u64(i);
+      cc = cc + 1;
+      let first: u32 = mt.d_first_item[i];
+      let count: u32 = mt.d_item_cnt[i];
+      if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
+      let mut j: u32 = 0;
+      while j < count
+        inv j <= count and first + count <= 2048 and cc <= 49152
+        measure count - j
+      {
+        let ix: u32 = first + j;
+        let ft: u8 = mt.it_tys[ix];
+        if ft == 0 or ft > 7 { return err(unsupported_vc(ln)); }
+        if cc > 49140 { return err(code_buf_full(ln)); }
+        ops[cc] = 97;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(ix);
+        cc = cc + 1;
+        if ft == 7 {
+          let child: u32 = mt_lookup_decl(mt, mt.it_tsyms[ix]);
+          if child >= mt.decl_count or mt.d_kinds[child] != 1 {
+            return err(unsupported_vc(ln));
+          }
+          ops[cc] = 98;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.it_tsyms[ix];
+          cc = cc + 1;
+          ops[cc] = 13;
+        } else {
+          ops[cc] = if ft == 6 {
+            82
+          } else {
+            if ft == 5 {
+              60
+            } else {
+              59
+            }
+          };
+        }
+        cc = cc + 1;
+        j = j + 1;
+      }
+      if cc >= 49152 { return err(code_buf_full(ln)); }
+      ops[cc] = 69;
+      cc = cc + 1;
+    }
+    i = i + 1;
+  }
+  if cc > 1 {
+    if cc >= 49152 { return err(code_buf_full(1)); }
+    ops[cc] = 69;
+    cc = cc + 1;
+  }
+  ok({used: cc, ops: ops, args: args})
+}
 # Emit one body or contract clause into the module command buffer. The
 # caller tracks the expression namespace and the current function rank.
 fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [12288]u8, guards: [12288]u32, cyclic: [256]u8, phase: u8, macro: bool, line: u32, base: u32, rank_id: u32, buf_in: SmtCmdBuf) -> r: SmtCmdBuf ! ShCompileErr
@@ -66,11 +152,6 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
     let loc: u32 = ast.lines[n];
     let name: u64 = ast.syms[n];
     let id: u32 = base + n;
-    # Only total expressions may define a domain. Reject partial operations
-    # here until they have a separate well-definedness proof.
-    if mt.d_kinds[fi] == 1 and (tag > 6 or tag == 5 and (op == 4 or op == 5)) {
-      return err(unsupported_vc(loc));
-    }
     if cc > 49100 { return err(code_buf_full(loc)); }
     if returned and tag != 21 { return err(unsupported_vc(loc)); }
     let e: u32 = ast.extras[n];
@@ -182,16 +263,64 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         ops[cc] = 51;
         args[cc] = u64(id);
         cc = cc + 1;
-        ops[cc] = expr_sort;
+        if meta.kinds[n] == 7 {
+          ops[cc] = 99;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = meta.syms[n];
+          cc = cc + 1;
+          ops[cc] = 12;
+        } else {
+          ops[cc] = expr_sort;
+        }
         cc = cc + 1;
       }
-      if tag == 7 or tag == 8 or tag == 24 or tag == 34 {
+      if tag == 7 or tag == 34 {
         if a >= n { return err(unsupported_vc(loc)); }
-        let write: bool = tag == 24 or tag == 34;
-        let boolean: bool = meta.elems[n] == 5;
-        if boolean and not write {
-          ops[cc] = 40;
+        ops[cc] = if tag == 7 { 102 } else { 103 };
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(meta.slots[n]);
+        cc = cc + 1;
+        ops[cc] = if tag == 7 { 12 } else { 104 };
+        cc = cc + 1;
+        ops[cc] = 53;
+        args[cc] = u64(base + a);
+        cc = cc + 1;
+        if tag == 34 {
+          if e >= n { return err(unsupported_vc(loc)); }
+          ops[cc] = 12;
           cc = cc + 1;
+          ops[cc] = 53;
+          args[cc] = u64(base + e);
+          cc = cc + 1;
+        }
+        ops[cc] = 13;
+        cc = cc + 1;
+      }
+      if tag == 8 or tag == 24 {
+        if a >= n or d >= n { return err(unsupported_vc(loc)); }
+        let write: bool = tag == 24;
+        let elem: u8 = meta.elems[n];
+        if elem < 1 or elem > 5 { return err(unsupported_vc(loc)); }
+        let boolean: bool = elem == 5;
+        # An arbitrary SMT integer array can contain unrepresentable
+        # values. Decode each cell into the element domain even inside
+        # contract macros, where a separate assertion cannot be used.
+        # Every real DAJ element maps to itself. Stores are type checked.
+        if not write {
+          if boolean {
+            ops[cc] = 40;
+            cc = cc + 1;
+          } else {
+            ops[cc] = 62;
+            cc = cc + 1;
+            ops[cc] = 51;
+            args[cc] = 8589934592;
+            cc = cc + 1;
+            ops[cc] = 12;
+            cc = cc + 1;
+          }
         }
         ops[cc] = if write { 84 } else { 83 };
         cc = cc + 1;
@@ -200,16 +329,9 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         cc = cc + 1;
         ops[cc] = 12;
         cc = cc + 1;
-        if tag == 7 or tag == 34 {
-          ops[cc] = 51;
-          args[cc] = u64(meta.slots[n]);
-          cc = cc + 1;
-        } else {
-          if d >= n { return err(unsupported_vc(loc)); }
-          ops[cc] = 53;
-          args[cc] = u64(base + d);
-          cc = cc + 1;
-        }
+        ops[cc] = 53;
+        args[cc] = u64(base + d);
+        cc = cc + 1;
         if write {
           if e >= n { return err(unsupported_vc(loc)); }
           ops[cc] = 12;
@@ -228,12 +350,47 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         }
         ops[cc] = 13;
         cc = cc + 1;
-        if boolean and not write {
-          ops[cc] = 89;
-          cc = cc + 1;
+        if not write {
+          if boolean {
+            ops[cc] = 89;
+            cc = cc + 1;
+          } else {
+            ops[cc] = 63;
+            cc = cc + 1;
+            ops[cc] = 54;
+            cc = cc + 1;
+            ops[cc] = if elem == 3 { 26 } else { 25 };
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = 8589934592;
+            cc = cc + 1;
+            ops[cc] = 27;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = 8589934592;
+            cc = cc + 1;
+            ops[cc] = 27 + elem;
+            cc = cc + 1;
+            ops[cc] = 12;
+            cc = cc + 1;
+            ops[cc] = 53;
+            args[cc] = 8589934592;
+            cc = cc + 1;
+            ops[cc] = 80;
+            cc = cc + 1;
+            ops[cc] = 13;
+            cc = cc + 1;
+          }
         }
       }
-      if tag == 33 or tag == 9 and op == 5 {
+      if tag == 33 {
+        ops[cc] = 101;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(meta.records[n]);
+        cc = cc + 1;
+      }
+      if tag == 9 and op == 5 {
         ops[cc] = 86;
         cc = cc + 1;
       }
@@ -259,27 +416,18 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         if mt.d_kinds[fi] == 1 {
           let slot: u32 = mt_find_record_field(mt, fi, name);
           if slot >= 2048 { return err(unsupported_vc(loc)); }
-          let flag_field: bool = mt.it_tys[slot] == 5;
-          if flag_field {
-            ops[cc] = 40;
-            cc = cc + 1;
-          }
-          ops[cc] = 83;
-          cc = cc + 1;
-          ops[cc] = 52;
-          args[cc] = 0;
-          cc = cc + 1;
-          ops[cc] = 12;
+          ops[cc] = 102;
           cc = cc + 1;
           ops[cc] = 51;
           args[cc] = u64(slot);
           cc = cc + 1;
+          ops[cc] = 12;
+          cc = cc + 1;
+          ops[cc] = 52;
+          args[cc] = 0;
+          cc = cc + 1;
           ops[cc] = 13;
           cc = cc + 1;
-          if flag_field {
-            ops[cc] = 89;
-            cc = cc + 1;
-          }
         } else {
           ops[cc] = 52;
           args[cc] = name;
@@ -419,9 +567,9 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         ops[cc] = 24;
         cc = cc + 1;
       }
-      # After proving the index is valid the read has its element
-      # domain. Restrict the fact to the path where the read runs.
-      if not macro and (tag == 7 or tag == 8) and meta.elems[n] != 5 {
+      # Field reads in validity predicates precede the enclosing
+      # record assumption. Only rely on the declared field type here.
+      if not macro and (tag == 7 or tag == 3 and phase == 4) and meta.elems[n] < 5 {
         let elt: u8 = meta.elems[n];
         if elt < 1 or elt > 4 { return err(unsupported_vc(loc)); }
         if cc > 49136 { return err(code_buf_full(loc)); }
@@ -569,7 +717,16 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
         ops[cc] = 51;
         args[cc] = u64(id);
         cc = cc + 1;
-        ops[cc] = cs;
+        if ct == 7 {
+          ops[cc] = 98;
+          cc = cc + 1;
+          ops[cc] = 51;
+          args[cc] = mt.d_ret_tsym[callee];
+          cc = cc + 1;
+          ops[cc] = 11;
+        } else {
+          ops[cc] = cs;
+        }
         cc = cc + 1;
         let mut side: u32 = 0;
         while side < 3
@@ -692,7 +849,16 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
             args[cc] = u64(id);
             cc = cc + 1;
             if ft > 5 {
-              ops[cc] = 81;
+              if ft == 7 {
+                ops[cc] = 98;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = meta.syms[n];
+                cc = cc + 1;
+                ops[cc] = 11;
+              } else {
+                ops[cc] = 81;
+              }
               cc = cc + 1;
             } else {
               if ft == 5 {
@@ -775,7 +941,16 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
               ops[cc] = 51;
               args[cc] = sym;
               cc = cc + 1;
-              ops[cc] = sort;
+              if ty == 7 {
+                ops[cc] = 99;
+                cc = cc + 1;
+                ops[cc] = 51;
+                args[cc] = mt.d_ret_tsym[fi];
+                cc = cc + 1;
+                ops[cc] = 12;
+              } else {
+                ops[cc] = sort;
+              }
               cc = cc + 1;
               ops[cc] = 53;
               args[cc] = u64(base + a);
@@ -790,7 +965,7 @@ fn vc_emit_tree(mt: ModTable, fi: u32, ast: FnAst, paths: VcPaths, widths: [1228
     }
     # Fresh record values have their declared domain. Constructors
     # must establish it after all fields have been installed.
-    if not macro and meta.kinds[n] == 7 and (tag == 3 or tag == 9 or tag == 31 or tag == 34 and op == 1) {
+    if not macro and meta.kinds[n] == 7 and (tag == 3 or tag == 7 or tag == 9 or tag == 31 or tag == 34 and op == 1) {
       if cc > 49136 { return err(code_buf_full(loc)); }
       if tag == 34 {
         ops[cc] = 18;
@@ -902,9 +1077,10 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
   let mt: ModTable = try parse_module_table(toks);
   let summary: CheckSummary = try check_and_verify_module(toks, mt, mt.decl_count);
   if summary.fn_count == 0 { return err(entry_not_found(1)); }
-  let mut ops: [49152]u8 = zeros(49152);
-  let mut args: [49152]u64 = zeros(49152);
-  let mut cc: u32 = 1;
+  let sorts: SmtCmdBuf = try vc_record_sorts(mt);
+  let mut ops: [49152]u8 = sorts.ops;
+  let mut args: [49152]u64 = sorts.args;
+  let mut cc: u32 = sorts.used;
   let mut callers: [49152]u32 = zeros(49152);
   let mut callees: [49152]u32 = zeros(49152);
   let mut edges: u32 = 0;
@@ -925,22 +1101,20 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
       if start_valid >= stop_valid or stop_valid > toks.used {
         return err(unsupported_vc(ln));
       }
-      let mut field: u32 = 0;
-      while field < mt.d_item_cnt[fi]
-        inv field <= mt.d_item_cnt[fi] and fi < mt.decl_count
-        measure mt.d_item_cnt[fi] - field
-      {
-        if mt.d_first_item[fi] >= 2048 or field >= 2048 - mt.d_first_item[fi] {
-          return err(table_full(ln));
-        }
-        let ft: u8 = mt.it_tys[mt.d_first_item[fi] + field];
-        if ft == 0 or ft > 5 { return err(unsupported_vc(ln)); }
-        field = field + 1;
-      }
+      if cc > 49136 { return err(code_buf_full(ln)); }
       if macro {
-        # A record's validity predicate takes the whole value. Fields
-        # are projected by slot, independent of literal field order.
-        if cc > 49140 { return err(code_buf_full(ln)); }
+        ops[cc] = 100;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = u64(fi);
+        cc = cc + 1;
+        ops[cc] = 98;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = mt.d_syms[fi];
+        cc = cc + 1;
+        ops[cc] = 11;
+        cc = cc + 1;
         ops[cc] = 55;
         cc = cc + 1;
         ops[cc] = 51;
@@ -953,21 +1127,99 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
         ops[cc] = 51;
         args[cc] = 0;
         cc = cc + 1;
-        ops[cc] = 82;
+        ops[cc] = 98;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = mt.d_syms[fi];
+        cc = cc + 1;
+        ops[cc] = 13;
         cc = cc + 1;
         ops[cc] = 61;
         cc = cc + 1;
+        # Keep scalar ranges with the predicate, including fields that
+        # aren't projected by the caller. For example, pos < limit and
+        # unsigned pos imply a positive limit even if only limit is read.
+        let first: u32 = mt.d_first_item[fi];
+        let count: u32 = mt.d_item_cnt[fi];
+        if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
+        let mut j: u32 = 0;
+        while j < count
+          inv j <= count and first + count <= 2048 and cc <= 49152
+          measure count - j
+        {
+          let slot: u32 = first + j;
+          let ft: u8 = mt.it_tys[slot];
+          if ft >= 1 and ft <= 4 {
+            if cc > 49136 { return err(code_buf_full(ln)); }
+            ops[cc] = if ft == 3 { 26 } else { 25 };
+            cc = cc + 1;
+            let mut side: u32 = 0;
+            while side < 2
+              inv side <= 2 and cc <= 49152 - (2 - side) * 6 and ft <= 4
+              measure 2 - side
+            {
+              ops[cc] = 102;
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = u64(slot);
+              cc = cc + 1;
+              ops[cc] = 12;
+              cc = cc + 1;
+              ops[cc] = 52;
+              args[cc] = 0;
+              cc = cc + 1;
+              ops[cc] = 13;
+              cc = cc + 1;
+              ops[cc] = if side == 0 { 27 } else { 27 + ft };
+              cc = cc + 1;
+              side = side + 1;
+            }
+          }
+          j = j + 1;
+        }
+      } else {
+        # Prove the predicate is defined for arbitrary typed fields.
+        # Never assume the enclosing validity predicate in this scope.
+        ops[cc] = 2;
+        cc = cc + 1;
+        ops[cc] = 4;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = 0;
+        cc = cc + 1;
+        ops[cc] = 98;
+        cc = cc + 1;
+        ops[cc] = 51;
+        args[cc] = mt.d_syms[fi];
+        cc = cc + 1;
+        ops[cc] = 11;
+        cc = cc + 1;
+      }
+      # Literal predicates need no expression workspace. Keep the
+      # field types and range constraints from the declaration above.
+      let kw: u8 = toks.kws[start_valid];
+      if stop_valid == start_valid + 1 and toks.kinds[start_valid] == 3 and (kw == 27 or kw == 28) {
+        if macro {
+          if cc >= 49152 { return err(code_buf_full(ln)); }
+          ops[cc] = if kw == 27 { 14 } else { 15 };
+          cc = cc + 1;
+        }
+      } else {
         let pred: FnAst = try parse_token_slice_ast(toks, start_valid, stop_valid, false);
         let layout: VcLayout = try vc_layout(pred);
         if pred.root_blk >= pred.used { return err(unsupported_vc(ln)); }
-        let batch: SmtCmdBuf = try vc_emit_tree(mt, fi, pred, layout.paths, zeros(12288), zeros(12288), zeros(256), 0, true, ln, 0, 0, {used: cc, ops: ops, args: args});
+        if macro {
+          let checks: u32 = try check_ast_tree(mt, fi, pred, true, false, 5, 0, 0);
+          if checks == 0 { return err(unsupported_vc(ln)); }
+        }
+        let batch: SmtCmdBuf = try vc_emit_tree(mt, fi, pred, layout.paths, zeros(12288), zeros(12288), zeros(256), 4, macro, ln, 0, 0, {used: cc, ops: ops, args: args});
         ops = batch.ops;
         args = batch.args;
         cc = batch.used;
-        if cc >= 49152 { return err(code_buf_full(ln)); }
-        ops[cc] = 69;
-        cc = cc + 1;
       }
+      if cc >= 49152 { return err(code_buf_full(ln)); }
+      ops[cc] = if macro { 69 } else { 3 };
+      cc = cc + 1;
     } else {
       if mt.d_kinds[fi] != 4 or mt.d_err_tsym[fi] != 0 or rt == 0 or rt > 7 {
         return err(unsupported_vc(ln));
@@ -975,7 +1227,7 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
       let first: u32 = mt.d_first_item[fi];
       let count: u32 = mt.d_item_cnt[fi];
       if first > 2048 or count > 2048 - first { return err(table_full(ln)); }
-      if cc > 49148 { return err(code_buf_full(ln)); }
+      if cc > 49140 { return err(code_buf_full(ln)); }
       # Function scope and parameter assumptions.
       if not macro {
         ops[cc] = 1;
@@ -1003,7 +1255,16 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
         }
         if ty == 6 or ty == 7 {
           if not macro {
-            ops[cc] = 81;
+            if ty == 7 {
+              ops[cc] = 98;
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = mt.it_tsyms[first + pi];
+              cc = cc + 1;
+              ops[cc] = 11;
+            } else {
+              ops[cc] = 81;
+            }
             cc = cc + 1;
           }
         } else {
@@ -1100,7 +1361,7 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             inv param <= count and cc <= 49152
             measure count - param
           {
-            if cc > 49148 { return err(code_buf_full(ln)); }
+            if cc > 49140 { return err(code_buf_full(ln)); }
             let ix: u32 = first + param;
             let pt: u8 = if mt.it_tys[ix] > 5 {
               82
@@ -1116,11 +1377,20 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             ops[cc] = 51;
             args[cc] = mt.it_syms[ix];
             cc = cc + 1;
-            ops[cc] = pt;
+            if mt.it_tys[ix] == 7 {
+              ops[cc] = 98;
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = mt.it_tsyms[ix];
+              cc = cc + 1;
+              ops[cc] = 13;
+            } else {
+              ops[cc] = pt;
+            }
             cc = cc + 1;
             param = param + 1;
           }
-          if cc > 49148 { return err(code_buf_full(ln)); }
+          if cc > 49140 { return err(code_buf_full(ln)); }
           if phase == 3 {
             let rt_sort: u8 = if rt > 5 {
               82
@@ -1136,7 +1406,16 @@ fn emit_module_vcs_smt2(src: SrcBuf) -> r: WasmBin ! ShCompileErr
             ops[cc] = 51;
             args[cc] = mt.d_res_var[fi];
             cc = cc + 1;
-            ops[cc] = rt_sort;
+            if rt == 7 {
+              ops[cc] = 98;
+              cc = cc + 1;
+              ops[cc] = 51;
+              args[cc] = mt.d_ret_tsym[fi];
+              cc = cc + 1;
+              ops[cc] = 13;
+            } else {
+              ops[cc] = rt_sort;
+            }
             cc = cc + 1;
           }
           ops[cc] = if ranking { 76 } else { 61 };

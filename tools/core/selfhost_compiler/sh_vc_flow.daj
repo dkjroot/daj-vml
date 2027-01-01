@@ -218,6 +218,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
   let mut values: [12288]u32 = zeros(12288);
   let mut before: [12288]u32 = zeros(12288);
   let mut active: [12288]u32 = zeros(12288);
+  let mut installed: [2048]u32 = zeros(2048);
   let mut bindings: [12288]u32 = zeros(12288);
   let mut depth: u32 = 0;
   # 0 is true, 1 is integer zero. Use an explicit guard on every path.
@@ -496,7 +497,7 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
       lefts[used] = used - 1;
       used = used + 1;
     }
-    # Scalar-field records use their field-table slots as distinct
+    # Records use their field-table slots as distinct
     # projection keys. Build a new value for each update, preserving the base.
     if t == 11 or t == 12 {
       let rd: u32 = mt_lookup_decl(mt, types.ty_s[i]);
@@ -522,6 +523,9 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
           return err(unsupported_vc(ln));
         }
         if used >= 12288 { return err(ast_full(ln)); }
+        # A duplicate cannot stand in for a missing field of the literal.
+        if installed[slot] == k + 1 { return err(type_mismatch(ln)); }
+        installed[slot] = k + 1;
         tags[used] = 34;
         if ast.rights[field] >= i { ops[used] = 1; }
         guards[used] = guard;
@@ -596,10 +600,10 @@ fn vc_lower(mt: ModTable, ast: FnAst, layout: VcLayout, types: AstTypes) -> r: V
   let tree: FnAst = {used: used + 1, root_blk: used, tags: tags, ops: ops, tys: tys, lines: lines, nums: nums, syms: syms, tsyms: tsyms, lefts: lefts, rights: rights, extras: extras};
   ok({tree: tree, guards: guards, widths: widths})
 }
-# Arrays and flat records are immutable SMT maps. Keep their source
-# types alongside the map so a read can prove its bound and project
-# the right scalar type. Record keys are unique field table indices.
-type VcData = {records: [12288]u32, kinds: [12288]u8, slots: [12288]u32, elems: [12288]u8} valid true
+# Keep array lengths and element types through field access, calls and
+# branches. Record symbols name SMT sorts, declaration indices name
+# validity predicates, and field slots name selectors.
+type VcData = {records: [12288]u32, syms: [12288]u64, kinds: [12288]u8, slots: [12288]u32, elems: [12288]u8} valid true
 fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! ShCompileErr
   pre fi < mt.decl_count
   post true
@@ -631,6 +635,7 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
           kinds[i] = mt.it_tys[first + j];
           syms[i] = mt.it_tsyms[first + j];
           caps[i] = mt.it_caps[first + j];
+          if mt.d_kinds[fi] == 1 { elems[i] = kinds[i]; }
         }
         j = j + 1;
       }
@@ -661,7 +666,7 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       syms[i] = mt.d_ret_tsym[callee];
       caps[i] = mt.d_ret_cap[callee];
     }
-    if t == 13 or t == 24 or t == 34 {
+    if t == 13 or t == 24 or t == 34 or t == 21 or t == 29 {
       let from_id: u32 = if t == 13 { d } else { a };
       if from_id >= i { return err(unsupported_vc(ln)); }
       kinds[i] = kinds[from_id];
@@ -678,11 +683,16 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       } else {
         u32(ast.nums[i])
       };
-      if slot >= 2048 or mt.it_tys[slot] == 0 or mt.it_tys[slot] > 5 {
+      if slot >= 2048 or mt.it_tys[slot] == 0 or mt.it_tys[slot] > 7 {
         return err(unsupported_vc(ln));
       }
       slots[i] = slot;
       elems[i] = mt.it_tys[slot];
+      if t == 7 {
+        kinds[i] = mt.it_tys[slot];
+        syms[i] = mt.it_tsyms[slot];
+        caps[i] = mt.it_caps[slot];
+      }
     }
     if t == 8 or t == 24 {
       if a >= i or d >= i or kinds[a] != 6 or syms[a] < 1 or syms[a] > 5 or caps[a] == 0 {
@@ -691,7 +701,7 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
       slots[i] = caps[a];
       elems[i] = u8(syms[a]);
     }
-    if kinds[i] == 7 and (t == 3 or t == 9 or t == 31 or t == 34) {
+    if kinds[i] == 7 {
       let rd: u32 = mt_lookup_decl(mt, syms[i]);
       if rd >= mt.decl_count or mt.d_kinds[rd] != 1 { return err(unsupported_vc(ln)); }
       caps[i] = rd;
@@ -704,5 +714,5 @@ fn vc_data(mt: ModTable, fi: u32, ast: FnAst, post_clause: bool) -> r: VcData ! 
     }
     i = i + 1;
   }
-  ok({records: caps, kinds: kinds, slots: slots, elems: elems})
+  ok({records: caps, syms: syms, kinds: kinds, slots: slots, elems: elems})
 }

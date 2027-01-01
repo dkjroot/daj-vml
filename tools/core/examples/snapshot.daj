@@ -1,0 +1,17 @@
+type Cursor = {pos: u32, limit: u32} valid pos < limit
+type Page = {cursor: Cursor, data: [8]u32} valid cursor.limit <= 8
+fn peek(page: Page) -> r: u32
+  post r == page.data[page.cursor.pos]
+{
+  page.data[page.cursor.pos]
+}
+fn snapshot(x: u32) -> r: u32
+  post r == x
+{
+  let mut xs: [8]u32 = zeros(8);
+  xs[3] = x;
+  let at: Cursor = {pos: 3, limit: 8};
+  let saved: Page = {cursor: at, data: xs};
+  xs[3] = 0;
+  peek(saved)
+}

@@ -716,6 +716,27 @@ class CanonicalWasmCompiler:
                 out.extend(b"\x37\x03" + uleb128((w_off + k_arg) * 8))
             out.extend(b"\x20" + uleb128(ptr))
 
+        # Match wasm_can_move_array. In postorder a loop comes after all
+        # its writes, including any that could run again on a back edge.
+        # Parameter storage may still be writable by the caller.
+        frozen = set()
+        pending = [sig.body_node]
+        while pending:  # reverse postorder
+            node = pending.pop()
+            if node.tag == "while" or (node.tag == "set" and node.children[0].tag == "index"):
+                break
+            if node.tag == "name" and node.value not in scope:
+                frozen.add(id(node))
+            pending.extend(node.children)
+
+        def snapshot_array(ty: str, value: Node) -> None:
+            # A record field, like an immutable binding, must survive writes
+            # to its source. Fresh zero arrays have no other owner.
+            td = self._ensure_type_str(ty)
+            if td.kind == "array" and not (value.tag == "call" and value.value == "zeros"):
+                cp_fn = 7 if self._base_prim_code(td.elem_type) == 1 else 6
+                out.extend(b"\x42" + sleb128(td.array_cap) + b"\x10" + uleb128(cp_fn))
+
         def emit_expr(e: Node, cur_scope: dict[str, tuple[int, str, bool]], expected: str = "") -> None:
             t, v, chs = e.tag, e.value, e.children
             if t == "number":
@@ -806,6 +827,8 @@ class CanonicalWasmCompiler:
                     f_idx, f_ty = field_map[pair.value]
                     out.extend(b"\x20" + uleb128(ptr) + b"\xa7")
                     emit_expr(pair.children[0], cur_scope, expected=f_ty)
+                    if id(pair.children[0]) not in frozen:
+                        snapshot_array(f_ty, pair.children[0])
                     out.extend(b"\x37\x03" + uleb128(f_idx * 8))
                 out.extend(b"\x20" + uleb128(ptr))
                 return
@@ -819,6 +842,8 @@ class CanonicalWasmCompiler:
                     f_idx, f_ty = field_map[pair.value]
                     out.extend(b"\x20" + uleb128(ptr) + b"\xa7")
                     emit_expr(pair.children[0], cur_scope, expected=f_ty)
+                    if id(pair.children[0]) not in frozen:
+                        snapshot_array(f_ty, pair.children[0])
                     out.extend(b"\x37\x03" + uleb128(f_idx * 8))
                 out.extend(b"\x20" + uleb128(ptr))
                 return
@@ -964,11 +989,7 @@ class CanonicalWasmCompiler:
                     init_n = item.children[1]
                     slot = alloc_local()
                     emit_expr(init_n, cur_scope, expected=v_ty)
-                    td = self._ensure_type_str(v_ty)
-                    # An immutable snapshot must survive later writes to the source.
-                    if td.kind == "array" and not (init_n.tag == "call" and init_n.value == "zeros"):
-                        cp_fn = 7 if self._base_prim_code(td.elem_type) == 1 else 6
-                        out.extend(b"\x42" + sleb128(td.array_cap) + b"\x10" + uleb128(cp_fn))
+                    snapshot_array(v_ty, init_n)
                     out.extend(b"\x21" + uleb128(slot))
                     cur_scope[item.value] = (slot, v_ty, is_mut)
                 elif item.tag == "set":
@@ -976,10 +997,7 @@ class CanonicalWasmCompiler:
                     if lhs.tag == "name":
                         slot, v_ty, _ = cur_scope[lhs.value]
                         emit_expr(rhs, cur_scope, expected=v_ty)
-                        td = self._ensure_type_str(v_ty)
-                        if td.kind == "array" and not (rhs.tag == "call" and rhs.value == "zeros"):
-                            cp_fn = 7 if self._base_prim_code(td.elem_type) == 1 else 6
-                            out.extend(b"\x42" + sleb128(td.array_cap) + b"\x10" + uleb128(cp_fn))
+                        snapshot_array(v_ty, rhs)
                         out.extend(b"\x21" + uleb128(slot))
                     elif lhs.tag == "index" and lhs.children[0].tag == "name":
                         arr_slot, arr_ty, _ = cur_scope[lhs.children[0].value]

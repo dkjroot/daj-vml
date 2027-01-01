@@ -25,7 +25,7 @@ cmp "$kit/stage2.wasm" "$work/next/stage2.wasm"
 
 # Check scalar calls, loop induction, array stores, record domains and recursion.
 mkdir "$work/examples"
-for name in is_even step advance capped fill distance parity; do
+for name in is_even step advance capped fill distance parity snapshot; do
     entry=$name
     if [[ "$name" == parity ]]; then entry=ping; fi
     cp "$core/examples/$name.daj" "$work/examples/"
@@ -39,7 +39,7 @@ run_app() {
     "${sandbox[@]}" --ro-bind "$work/app" /app "/app/$1" "${@:2}"
 }
 for sample in "is_even 42 true" "is_even 43 false" "step 99 100" "advance 98 100" "advance 130 130" \
-              "capped 4294967295 10" "fill 57 57" "parity 99 false"; do
+              "capped 4294967295 10" "fill 57 57" "parity 99 false" "snapshot 57 57"; do
     read -r name arg expected <<< "$sample"
     actual=$(run_app "$name" "$arg")
     if [[ "$actual" != "$expected" ]]; then
@@ -56,4 +56,4 @@ if run_app step 100 2>"$work/error" || ! grep -q 'entry precondition failed' "$w
     cat "$work/error" >&2
     exit 1
 fi
-echo "OK: isolated compiler rebuild, seven executable builds and ten application runs"
+echo "OK: isolated compiler rebuild, eight executable builds and eleven application runs"

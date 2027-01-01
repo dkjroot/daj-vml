@@ -2416,7 +2416,7 @@ The self-hosted front-end is part of a verified
 compiles itself inside sandboxed Wasmtime to a bit-for-bit 3-stage fixed point
 matching the Python canonical Wasm emitter:
 
-- **Thirteen Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 92 verified functions):**
+- **Thirteen Z3-verified `.daj` compiler modules ([selfhost_compiler/](selfhost_compiler/), 94 verified functions):**
   [sh_tokens.daj](selfhost_compiler/sh_tokens.daj) (packed-byte lexer,
   64-bit literals and `use` DAG check),
   [sh_fmt.daj](selfhost_compiler/sh_fmt.daj) (comment-preserving canonical
@@ -2507,6 +2507,7 @@ $daj = ".\outputs\native\daj.exe"
 & $daj run tools\core\examples\advance.daj --entry advance 98
 & $daj run tools\core\examples\capped.daj --entry capped 42
 & $daj run tools\core\examples\distance.daj --entry distance 3 42
+& $daj run tools\core\examples\snapshot.daj --entry snapshot 57
 & $daj compile tools\core\examples\step.daj --entry step --out outputs\native\step.wasm
 & $daj build tools\core\examples\is_even.daj --entry is_even --exe outputs\native\even.exe
 .\outputs\native\even.exe 42
@@ -2522,6 +2523,7 @@ daj=./outputs/native/daj
 "$daj" run tools/core/examples/advance.daj --entry advance 98
 "$daj" run tools/core/examples/capped.daj --entry capped 42
 "$daj" run tools/core/examples/distance.daj --entry distance 3 42
+"$daj" run tools/core/examples/snapshot.daj --entry snapshot 57
 "$daj" compile tools/core/examples/step.daj --entry step --out outputs/native/step.wasm
 "$daj" build tools/core/examples/is_even.daj --entry is_even --exe outputs/native/even
 ./outputs/native/even 42
@@ -2545,7 +2547,7 @@ To repeat the Linux isolation check, install Bubblewrap and run
 repository root. This needs unprivileged user namespaces. The script
 gives DAJ a minimal filesystem without Python or network access, rebuilds
 the compiler, compares it with the seed and uses the new compiler to
-build seven examples, including two functions that call each other.
+build eight examples, including two functions that call each other.
 It checks accepted and rejected inputs in a separate filesystem without
 the compiler, source files or Z3.
 
@@ -2608,13 +2610,22 @@ contract. This works across `use` imports.
   numbers. The `Interval` record requires `lo <= hi`, so its width
   can't underflow. Try 3 and 42 in either order. Both give 39. Swap
   just one pair of fields in the source and `VALID` fails.
+- [snapshot.daj](examples/snapshot.daj) saves an array and a cursor in a
+  record. Try 57. The program clears the original array and still reads
+  57 from the saved copy. The cursor requires `pos < limit` and the page
+  requires `cursor.limit <= 8`. Together those rules prove that the read
+  is in bounds. Change the first rule to `pos <= limit` and DAJ rejects it.
 
-Command-line arguments and results are still scalar. Helpers can use
-fixed-size arrays of scalars and records with scalar fields. Record
-validity clauses support comparisons, booleans and total integer
-arithmetic. Keep using the reference verifier for nested data, payload
-variants, quantifiers, calls in contracts, partial operations in record
-validity clauses and stack bounds. An unsupported proof stops the build.
+DAJ checks that a record's `valid` clause can run safely before using
+it as an assumption. For instance, `n != 0 and total / n < 10` checks the
+divisor first. Swap the two tests and you get `DIV_ZERO`. The same rule
+applies to indexing an array inside a validity clause.
+
+Command-line arguments and results are still scalar. Helpers can pass
+and return nested records and fixed-size arrays of scalars. Keep using
+the reference verifier for arrays of records, payload variants,
+quantifiers, calls in contracts and stack bounds. An unsupported proof
+stops the build.
 
 `certify` generates the certificate. `selfhost check-cert` runs the exact
 Python checker and replays each linear arithmetic witness in Stage 2.

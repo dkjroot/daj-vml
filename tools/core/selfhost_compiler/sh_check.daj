@@ -353,7 +353,9 @@ fn check_ast_tree(mt: ModTable, fn_idx: u32, ast: FnAst, is_contract: bool, incl
   let fn_ret_s: u64 = mt.d_ret_tsym[fn_idx];
   let fn_ret_k: u32 = mt.d_ret_cap[fn_idx];
   let fn_err_s: u64 = mt.d_err_tsym[fn_idx];
-  if err_kind == 0 and not mt_type_ref_valid(mt, fn_ret_c, fn_ret_s) { err_kind = 7; }
+  if err_kind == 0 and mt.d_kinds[fn_idx] != 1 and not mt_type_ref_valid(mt, fn_ret_c, fn_ret_s) {
+    err_kind = 7;
+  }
   if err_kind == 0 and fn_err_s > 0 {
     let err_d: u32 = mt_lookup_decl(mt, fn_err_s);
     if err_d >= mt.decl_count or mt.d_kinds[err_d] != 3 { err_kind = 7; }
