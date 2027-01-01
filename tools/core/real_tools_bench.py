@@ -105,6 +105,15 @@ STDLIB_INVENTORY: dict[str, Any] = {
             "status": "RFC 8259 JSON, --flag=val CLI, and HTTP query encoders/decoders generated and proved as ordinary DAJ",
         },
         {
+            "area": "Streaming HTTP/1.1 request and response framing",
+            "modules": [
+                "tools/core/stdlib/http1.daj",
+                "tools/core/stdlib/http1_write.daj",
+                "tools/core/examples/tools/http_body.daj",
+            ],
+            "status": "DAJ checks framing, tracks byte ranges across NetFrames and decodes chunked bodies",
+        },
+        {
             "area": "Hardened DB-agnostic Layer 0 OS capability specs & pure-DAJ KV/WAL client",
             "modules": [
                 "tools/core/layer0/fs.spec.daj",
@@ -119,7 +128,7 @@ STDLIB_INVENTORY: dict[str, Any] = {
     "still_missing": [
         {
             "area": "HTTP/1.1 & HTTP/2 protocol stack",
-            "gap": "Layer 0 exposes raw explicit-budget NetStream frames and derived HTTP query codecs, but no verified pure-DAJ HTTP request/response parser, header framing, chunked transfer, or router yet.",
+            "gap": "The HTTP/1.1 framing subset still needs wider URI and authority support, connection management and routing. HTTP/2 is open.",
         },
         {
             "area": "Full relational SQL engine & wire driver",

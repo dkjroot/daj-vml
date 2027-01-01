@@ -1193,12 +1193,24 @@ compiler, solver or development tools. Test the reference implementation
 separately for parity. An isolated search path is an early regression
 check and cannot establish the clean-machine result.
 
+### Milestone 74. Streaming HTTP/1.1 framing
+
+The [DAJ reader and writer](../tools/core/README.md#frame-http11-messages)
+process a strict HTTP/1.1 subset. The reader carries state across reads,
+returns body spans and leaves any following bytes for the caller.
+It checks length arithmetic, rejects conflicting framing fields and
+distinguishes premature EOF from a complete close-delimited response.
+The writer generates fixed-length and chunked framing.
+
+The [native filter](../tools/core/examples/tools/http_body.daj) decodes
+one captured request offline. The [Layer 0 adapter](../tools/core/stdlib/http1_net.daj)
+connects the library to the model of [NetStream](../tools/core/layer0/net.spec.daj).
+The reference host supplies a local peer and runs the DAJ logic in Wasm.
+Live transport, wider request targets, routing, TLS and HTTP/2 remain open.
+
 ### Standard library and local model follow-ups
 
-- Implement a pure DAJ HTTP/1.1 request and response parser and framer
-  over [NetStream](../tools/core/layer0/net.spec.daj). Check fragmented
-  reads, ambiguous lengths, chunk boundaries and premature EOF. Move
-  framing and integrity checks out of the Python host. Cover SHA-256,
+- Move integrity checks into the DAJ library. Cover SHA-256,
   HMAC and authenticated encryption with independent known-answer tests.
   Keep functional proofs and evidence of constant-time behaviour on
   each target separate.

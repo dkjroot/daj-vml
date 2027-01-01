@@ -1,0 +1,38 @@
+use layer0::net;
+use http1_write;
+# Receive the actual bytes returned by the host. net_recv_frame in the
+# capability model describes counts and faults, not the peer's contents.
+fn http_read_frame(s: HttpState, frame: NetFrame, start: u32) -> r: HttpRead
+  pre start <= frame.used
+  post start <= r.next_pos and r.next_pos <= frame.used
+  post r.state.phase < 90 and start < frame.used => r.next_pos > start
+  post r.payload => start < r.next_pos
+  post r.payload and s.phase != 25 => (r.state.remaining + u64(r.next_pos - start) == s.remaining)
+{
+  http_feed(s, frame.data, start, frame.used)
+}
+fn http_piece_frame(piece: HttpPiece) -> r: NetFrame
+  post r.used == piece.used
+  post all j < piece.used: r.data[j] == piece.data[j]
+{
+  let mut data: [2048]u8 = zeros(2048);
+  let mut i: u32 = 0;
+  while i < piece.used
+    inv i <= piece.used
+    inv all j < i: data[j] == piece.data[j]
+    measure piece.used - i
+  {
+    data[i] = piece.data[i];
+    i = i + 1;
+  }
+  {used: piece.used, data: data}
+}
+fn http_send_piece(net: &NetStream, piece: HttpPiece) -> r: u32 ! NetError
+  pre piece.used > 0
+  changes net.chan[0].tx_frames, net.chan[0].quota_left, net.chan[0].last_len
+  post not old(net.chan[0].connected) => r is err(disconnected)
+  post r is ok(sent) => sent == piece.used and net.chan[0].quota_left == old(net.chan[0].quota_left) - piece.used
+{
+  let frame: NetFrame = http_piece_frame(piece);
+  net_send_frame(&net, frame)
+}

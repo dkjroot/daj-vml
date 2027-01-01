@@ -111,6 +111,8 @@ def main() -> int:
                        [sys.executable, "-m", "unittest", "-q", "test_m62_buffers_arenas_and_symmaps"], TOOLS / "core"))
         checks.append(("multi-module use linking, ProofCache, @tier1 and DB-agnostic Layer 0 specs",
                        [sys.executable, "-m", "unittest", "-q", "test_m63_modules_cache_and_layer0"], TOOLS / "core"))
+        checks.append(("HTTP/1.1 framing and NetStream", [sys.executable, "-m", "unittest", "-q",
+                       "test_m74_http1"], TOOLS / "core"))
         checks.append(("fast incremental edit loop and per-declaration frontend cache",
                        [sys.executable, "-m", "unittest", "-q", "test_m64_fast_edit_loop"], TOOLS / "core"))
         checks.append(("property blocks with SplitMix64 shrinking and simulated capabilities",

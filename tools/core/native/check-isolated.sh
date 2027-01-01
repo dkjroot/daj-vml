@@ -46,6 +46,12 @@ dev test /core/examples/advance.daj
 test "$(dev run /core/examples/advance.daj --separate --entry advance 98)" = 100
 test "$(dev run /core/stdlib/gcd_u32.daj --entry gcd_u32 72 24)" = 24
 dev package /core/examples/echo.daj --entry echo --exe /app/echo
+dev prove /core/stdlib/http1_write.daj
+# The native linker resolves imports relative to the entry module.
+mkdir -p "$work/next/http/stdlib"
+cp "$core/examples/tools/http_body.daj" "$work/next/http/"
+cp "$core/stdlib/http1.daj" "$work/next/http/stdlib/"
+dev package /kit/http/http_body.daj --entry request_body --exe /app/http-body
 
 # Only the apps, Wasmtime and system libraries are available at runtime.
 cp -a "$kit/"*wasmtime*.so* "$work/app/"
@@ -74,7 +80,7 @@ mkdir -p "$work/jail/input" "$work/jail/output"
 printf 'Hello\0\377' > "$work/jail/input/a"
 filter() {
     "${sandbox[@]}" --ro-bind "$work/app" /app --bind "$work/jail" /data \
-        /app/echo --jail-dir /data --read input/a --write "$1"
+        "/app/${2:-echo}" --jail-dir /data --read input/a --write "$1"
 }
 filter output/b
 cmp "$work/jail/input/a" "$work/jail/output/b"
@@ -83,4 +89,10 @@ if filter input/b 2>"$work/error" || ! grep -q 'outside granted' "$work/error"; 
     cat "$work/error" >&2
     exit 1
 fi
-echo "OK: isolated rebuild, proofs, examples, separate linking, stdlib, ten scalar apps and file grants"
+printf 'POST / HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nHi\r\n0\r\n' > "$work/jail/input/a"
+filter output/c http-body
+test "$(cat "$work/jail/output/c")" = '!'
+printf '\r\n' >> "$work/jail/input/a"
+filter output/d http-body
+test "$(cat "$work/jail/output/d")" = '+Hi'
+echo "OK: isolated rebuild, proofs, examples, separate linking, stdlib, ten scalar apps, file grants and HTTP framing"

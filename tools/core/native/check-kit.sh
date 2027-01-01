@@ -40,6 +40,8 @@ else
     test "$(dev run "$work/large.daj" --entry filled 42)" = 42
     dev build "$src/advance.daj" --separate --entry advance --exe "$apps/advance"
     dev build "$src/gcd_u32.daj" --entry gcd_u32 --exe "$apps/gcd"
+    dev prove "$src/stdlib/http1_write.daj"
+    dev package "$src/http_body.daj" --entry request_body --exe "$apps/http-body"
     dev package "$src/echo.daj" --entry echo --exe "$apps/echo"
     cp -a "$kit/"*wasmtime*.so* "$0" "$apps/"
     if [[ -f "$kit/daj-gpu.bin" ]]; then
@@ -60,6 +62,9 @@ if app echo --jail-dir "$data" --read input/a --write input/b 2>"$data/error" ||
 fi
 app echo --jail-dir "$data" --read input/a --write output/b
 cmp "$data/input/a" "$data/output/b"
+printf 'POST / HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nHi\r\n0\r\n\r\n' >"$data/input/request"
+app http-body --jail-dir "$data" --read input/request --write output/result
+test "$(cat "$data/output/result")" = '+Hi'
 echo "Passed CPU and file tests in $apps"
 if [[ ${1:-} == --gpu ]]; then
     # WSL's GPU driver invokes cat to inspect the host. Keep the rest

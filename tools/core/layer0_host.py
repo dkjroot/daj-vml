@@ -16,6 +16,7 @@ Security & zero-weakness rules:
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -282,12 +283,17 @@ class DirWriteHandle(DirReadHandle):
         return {"ok": True}
 
 
+# A local peer may return a single frame, no frames (), or multiple
+# fragmented frames. An empty frame b"" is distinct from an empty queue.
+FrameResponder = Callable[[bytes], bytes | tuple[bytes, ...]]
+
+
 class NetStreamHandle:
     """Hardened explicit-budget binary frame transport (`net.spec.daj` `NetStream`)."""
 
     def __init__(
         self,
-        responder: Callable[[bytes], bytes] | None = None,
+        responder: FrameResponder | None = None,
         *,
         connected: bool = True,
         fault_mode: str = "none",
@@ -299,12 +305,17 @@ class NetStreamHandle:
         self._connected = bool(connected)
         self._fault_mode = fault_mode
         self._quota_left = int(byte_quota)
-        self._rx_queue: list[bytes] = []
+        self._rx_queue: deque[bytes] = deque()
         self.tx_history: list[bytes] = []
         self._token = _CapabilityToken()
 
     def revoke(self) -> None:
         self._token.revoke()
+
+    @property
+    def quota_left(self) -> int:
+        self._token.ensure_active("NetStream")
+        return self._quota_left
 
     def send_frame(self, frame_buf: dict) -> dict:
         self._token.ensure_active("NetStream")
@@ -323,9 +334,10 @@ class NetStreamHandle:
         self.tx_history.append(raw)
         if self._responder is not None:
             reply = self._responder(raw)
-            if len(reply) > MAX_NET_FRAME_BYTES:
-                raise ValueError("peer reply exceeds NetFrame capacity")
-            self._rx_queue.append(reply)
+            frames = reply if isinstance(reply, tuple) else (reply,)
+            if any(not isinstance(frame, bytes) or len(frame) > MAX_NET_FRAME_BYTES for frame in frames):
+                raise ValueError("expected peer bytes within NetFrame capacity")
+            self._rx_queue.extend(frames)
         return {"ok": len(raw)}
 
     def recv_frame(self, expected_max: int = MAX_NET_FRAME_BYTES) -> dict:
@@ -340,7 +352,7 @@ class NetStreamHandle:
             return {"err": "timeout"}
         if self._fault_mode == "outcome_unknown":
             return {"err": "outcome_unknown"}
-        pkt = self._rx_queue.pop(0)
+        pkt = self._rx_queue.popleft()
         if len(pkt) > expected_max:
             return {"err": "quota_exceeded"}
         self._quota_left -= len(pkt)
@@ -380,7 +392,7 @@ class Layer0Host:
     @staticmethod
     def open_net_stream(
         cat: Catalogue,
-        responder: Callable[[bytes], bytes] | None = None,
+        responder: FrameResponder | None = None,
         *,
         connected: bool = True,
         fault_mode: str = "none",

@@ -46,6 +46,8 @@ try {
         Invoke-Checked $daj @('run',"$work\large.daj",'--entry','filled','42') '42'
         Invoke-Checked $daj @('build',"$src\advance.daj",'--separate','--entry','advance','--exe',"$apps\advance.exe")
         Invoke-Checked $daj @('build',"$src\gcd_u32.daj",'--entry','gcd_u32','--exe',"$apps\gcd.exe")
+        Invoke-Checked $daj @('prove',"$src\stdlib\http1_write.daj")
+        Invoke-Checked $daj @('package',"$src\http_body.daj",'--entry','request_body','--exe',"$apps\http-body.exe")
         Invoke-Checked $daj @('package',"$src\echo.daj",'--entry','echo','--exe',"$apps\echo.exe")
         Copy-Item -Path "$PSScriptRoot\*wasmtime*.dll",$PSCommandPath -Destination $apps
         if (Test-Path "$tools\daj-gpu.bin") {
@@ -63,6 +65,10 @@ try {
     Confirm-Rejection "$apps\echo.exe" ($filter + 'input/b') 'outside granted'
     Invoke-Checked "$apps\echo.exe" ($filter + 'output/b')
     if ((Get-FileHash "$data\input\a").Hash -ne (Get-FileHash "$data\output\b").Hash) { throw 'file mismatch' }
+    $request = "POST / HTTP/1.1`r`nHost: local`r`nTransfer-Encoding: chunked`r`n`r`n2`r`nHi`r`n0`r`n`r`n"
+    [IO.File]::WriteAllText("$data\input\request", $request)
+    Invoke-Checked "$apps\http-body.exe" @('--jail-dir',$data,'--read','input/request','--write','output/result')
+    if ([IO.File]::ReadAllText("$data\output\result") -cne '+Hi') { throw 'HTTP body mismatch' }
     Write-Output "Passed CPU and file tests in $apps"
     if ($Gpu) {
         Invoke-Checked "$apps\average.exe" @('4294967295','4294967295','0','3') '4294967295 1'

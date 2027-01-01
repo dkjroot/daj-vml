@@ -496,6 +496,28 @@ fn update(x: u32) -> r: u32
             r = self.execute(self.cli, "run", source, "--entry", name, *args)
             self.assertEqual(r.stdout.strip(), expected)
 
+    def test_offline_http_framing_and_capture(self):
+        samples = self.kit / "samples"
+        writer = samples / "stdlib" / "http1_write.daj"
+        self.execute(self.cli, "prove", writer)
+        self.execute(self.cli, "compile", writer, "--entry", "http_number", "--out", self.wasm)
+        self.assertEqual(self.wasm.read_bytes(), compile_canonical_wasm_from_file(writer, "http_number").binary)
+        self.execute(self.cli, "package", samples / "http_body.daj", "--entry", "request_body", "--exe", self.app)
+        self.copy_runtime()
+        (self.cwd / "input").mkdir()
+        (self.cwd / "output").mkdir()
+        header = b"POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n"
+        chunks = b"\r\n2\r\n\x00\xff\r\n1\r\nB\r\n0\r\n\r\n"
+        for i, (wire, expected) in enumerate([
+            (header + chunks, b"+\x00\xffB"),
+            (header + chunks[:-1], b"!"),
+            (header + chunks + b"more", b"!"),
+            (header + b"Content-Length: 3\r\n" + chunks, b"!"),
+        ]):
+            (self.cwd / "input" / "a").write_bytes(wire)
+            self.execute(self.app, "--jail-dir", ".", "--read", "input/a", "--write", f"output/b{i}")
+            self.assertEqual((self.cwd / "output" / f"b{i}").read_bytes(), expected)
+
     def test_native_link_and_inline_examples(self):
         for name, entry in [("advance", "advance"), ("parity", "ping"), ("rows", "width"),
                             ("filled", "filled")]:

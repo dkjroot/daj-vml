@@ -131,6 +131,11 @@ def offline_sources(dest, bundle):
         shutil.copyfile(NATIVE.parent / "stdlib" / f"{name}.daj", samples / f"{name}.daj")
     for name in ("average", "luma", "invert", "savings"):
         shutil.copyfile(NATIVE.parent / "examples/kernels" / f"{name}.daj", samples / f"{name}.daj")
+    # Match the project's use stdlib::http1 path inside the offline kit.
+    shutil.copyfile(NATIVE.parent / "examples/tools/http_body.daj", samples / "http_body.daj")
+    (samples / "stdlib").mkdir()
+    for name in ("http1.daj", "http1_write.daj"):
+        shutil.copyfile(NATIVE.parent / "stdlib" / name, samples / "stdlib" / name)
     script = "check-kit.ps1" if WINDOWS else "check-kit.sh"
     shutil.copy2(NATIVE / script, dest / script)
     return compiler

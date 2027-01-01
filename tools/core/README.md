@@ -2078,6 +2078,131 @@ Linux
 .venv/bin/python tools/core/daj.py train-kit --out train_bundle
 ~~~
 
+## Frame HTTP/1.1 messages
+
+The [reader](stdlib/http1.daj) and [writer](stdlib/http1_write.daj)
+are ordinary DAJ modules. They work on bytes, so a body can include
+zeros, newlines and non-text data. A read can end halfway through
+a field name, a length, a chunk or even a CRLF. Passing the resulting
+state to the next read picks up where you left off.
+
+### Try the native request filter
+
+Start in a [kit built from this revision](#build-the-kit-from-source)
+with `samples/http_body.daj`. The [filter](examples/tools/http_body.daj)
+expects a file containing exactly one request. It writes `+` followed by
+the decoded body, or just `!` for invalid input, a truncated message or
+extra bytes. The file example uses one 2,048-byte capture buffer. The
+streaming reader can process any number of frames.
+
+Windows (PowerShell)
+
+~~~powershell
+.\daj.exe prove samples\stdlib\http1_write.daj
+.\daj.exe package samples\http_body.daj --entry request_body --exe read-body.exe
+New-Item -ItemType Directory web\input, web\output
+$wire = "POST / HTTP/1.1`r`nHost: local`r`nTransfer-Encoding: chunked`r`n`r`n2`r`nHi`r`n0`r`n`r`n"
+Set-Content web\input\request $wire -Encoding ascii -NoNewline
+.\read-body.exe --jail-dir web --read input/request --write output/body
+Get-Content web\output\body
+~~~
+
+Linux
+
+~~~bash
+./daj prove samples/stdlib/http1_write.daj
+./daj package samples/http_body.daj --entry request_body --exe read-body
+mkdir -p web/input web/output
+printf 'POST / HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nHi\r\n0\r\n\r\n' > web/input/request
+./read-body --jail-dir web --read input/request --write output/body
+cat web/output/body
+~~~
+
+You should see `+Hi`. Leave off the final blank line and use a fresh
+output filename. You should get `!`. The filter waits for the whole
+message before releasing the body.
+
+### Use the streaming API
+
+Start with `http_start(response, head_only)`. Set `response` for a
+reply and `head_only` for a reply to HEAD. Call `http_feed` with the
+state, a `[2048]u8` frame, your current offset and the number of valid
+bytes in that frame. Keep the returned `state` and advance to `next_pos`.
+
+- `headers` marks the end of the initial header block. The response
+  status is in `state.status`. Keep the original head for other fields.
+- When `payload` is true, take the bytes from your old offset up to
+  `next_pos`, excluding that endpoint. Chunk lengths, delimiters and
+  trailers stay out of the body. Treat body data as provisional until
+  the message succeeds.
+- Stop at phase 90. Any remaining bytes belong to the caller. Only
+  start another decoder for an expected message. Phases 91, 92 and 93
+  mean invalid framing, an unrepresentable length and premature EOF.
+  Discard failed messages and close the stream.
+- Call `http_eof` on orderly EOF. This completes a close-delimited
+  response. A timeout or a failed read is a transport error.
+
+For output, pass a trusted start line and ordinary fields through the
+reader, ending each line with CRLF. Stop before the blank line. Reject
+an early `headers` event. Call `http_finish_head` to generate the framing
+field and final blank line. A zero-byte result means reject the message.
+For chunked output use `http_number(size, true)`, the chunk bytes and
+`http_crlf()` for each nonempty chunk. Finish with `http_number(0, true)`.
+The 40-byte scratch array fits the longest generated field including
+20 decimal digits and both CRLFs.
+
+The [NetStream wrapper](stdlib/http1_net.daj) uses the existing
+[Layer 0 model](layer0/net.spec.daj). The [reference host](http1_stream.py)
+runs the DAJ code in Wasmtime. It provides a local peer for tests.
+It doesn't open sockets or implement TLS. With the [Wasm dependencies](#build-and-run-wasm)
+installed, try this in Python from `tools/core` on Windows or Linux.
+
+~~~python
+from http1_stream import HttpCodec
+
+codec = HttpCodec()
+reader = codec.decoder(response=True)
+reader.push(b"HTTP/1.1 200 OK\r\nContent-Len")
+part = reader.push(b"gth: 2\r\n\r\nHi")
+assert reader.complete and reader.status == 200 and part.body == b"Hi"
+
+head = b"POST / HTTP/1.1\r\nHost: example.test\r\n"
+fixed = b"".join(codec.encode(head, b"Hi", response=False))
+chunked = b"".join(codec.encode(head, [b"H", b"i"], response=False))
+~~~
+
+`HttpStream(codec, net)` takes an already granted `NetStreamHandle`.
+`send` uses the same arguments as `encode`. `receive(response=True)`
+buffers one message and retains unread bytes. Use `decoder.push` for
+incremental output. The local peer can return one frame or a tuple of
+frames. An empty tuple queues nothing. A zero-byte frame signals EOF
+to this adapter. A failed send can have an unknown outcome, so the
+adapter never retries it.
+
+### HTTP coverage and checks
+
+The framing rules follow [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+and [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)
+for a strict subset. Use origin-form request targets starting with `/`
+and an ASCII hostname with an optional port. The reader requires CRLF
+and one Host field on requests. It rejects repeated lengths, even
+identical ones, combined length and transfer coding, folded fields and
+transfer codings other than a single `chunked`. It accepts chunk
+extensions and discards trailers after checking their syntax and
+rejecting Host and framing fields there. Declared lengths and individual
+chunk sizes must fit `u64`. No allocation depends on a declared length.
+
+The reader recognises HEAD, informational, 204 and 304 response boundaries.
+Callers handle routing, URI and field semantics, connection policy and
+resource budgets. IPv6 host literals, CONNECT tunnels, protocol upgrades
+and HTTP/2 are outside this subset.
+
+The contracts check cursor progress, bounds, remaining byte counts,
+selected framing decisions and failure cases. The [tests](test_m74_http1.py)
+check splits, malformed input, output bytes, round trips, transport
+faults and agreement between Core and Wasm. These checks don't establish
+full protocol conformance.
+
 ## Self-hosted DAJ-in-DAJ bootstrap and Spec Studio workbench
 
 [bootstrap.toml](bootstrap/bootstrap.toml) writes the DAJ expression
@@ -2644,7 +2769,8 @@ For extra isolation on Linux, install Bubblewrap and run
 repository root, substituting your kit path if needed. This needs
 unprivileged user namespaces. The script rebuilds the compiler on a
 minimal filesystem without Python or network access, compares it with
-the seed and builds ten scalar examples and a file package. It tests
+the seed and builds ten scalar examples, a byte copier and an HTTP
+request filter. It tests
 the applications in a separate filesystem without the compiler,
 source files or Z3.
 
@@ -2672,7 +2798,8 @@ bash check-kit.sh --apps-only
 ./gcd 72 24
 ~~~
 
-The two programs print `100` and `24`. The script also checks that
+The two programs print `100` and `24`. Kits with `http-body` also
+[decode a chunked request](#try-the-native-request-filter). The script checks that
 `echo` copies bytes into an allowed directory and refuses a write outside
 it. If you have `average` and a hardware GPU, add `-Gpu` or `--gpu` to
 the script command.

@@ -1,0 +1,152 @@
+use http1;
+# Framing bytes only. The longest piece is Content-Length (16 bytes
+# including space), 20 decimal digits for u64 and two CRLFs.
+type HttpPiece = {data: [40]u8, used: u32} valid used <= 40
+fn http_crlf() -> r: HttpPiece
+  post r.used == 2 and r.data[0] == 13 and r.data[1] == 10
+{
+  let mut data: [40]u8 = zeros(40);
+  data[0] = 13;
+  data[1] = 10;
+  {data: data, used: 2}
+}
+# Decimal for Content-Length and hexadecimal for a chunk size.
+# Emit at least one digit and no padding. A zero chunk includes the final CRLF.
+fn http_number(value: u64, chunk: bool) -> r: HttpPiece
+  post chunk => r.used >= 3 and r.used <= 22
+  post chunk and value == 0 => r.used == 5 and r.data[0] == 48 and r.data[1] == 13 and r.data[2] == 10
+  post not chunk => r.used >= 4 and r.data[r.used - 4] == 13 and r.data[r.used - 3] == 10
+  post not chunk => r.used >= 21 and r.used <= 40
+  post r.used >= 2 and r.data[r.used - 2] == 13 and r.data[r.used - 1] == 10
+{
+  let mut data: [40]u8 = zeros(40);
+  if chunk and value == 0 {
+    data[0] = 48;
+    data[1] = 13;
+    data[2] = 10;
+    data[3] = 13;
+    data[4] = 10;
+    return {data: data, used: 5};
+  }
+  let mut pos: u32 = 0;
+  if not chunk {
+    # Content-Length:
+    data[0] = 67;
+    data[1] = 111;
+    data[2] = 110;
+    data[3] = 116;
+    data[4] = 101;
+    data[5] = 110;
+    data[6] = 116;
+    data[7] = 45;
+    data[8] = 76;
+    data[9] = 101;
+    data[10] = 110;
+    data[11] = 103;
+    data[12] = 116;
+    data[13] = 104;
+    data[14] = 58;
+    data[15] = 32;
+    pos = 16;
+  }
+  let mut digits: [20]u8 = zeros(20);
+  let mut n: u64 = value;
+  let mut i: u32 = 20;
+  let base: u64 = if chunk { 16 } else { 10 };
+  while i > 0
+    inv i <= 20
+    measure i
+  {
+    i = i - 1;
+    let d: u64 = n % base;
+    let digit: u8 = if d < 10 { u8(48 + d) } else { u8(87 + d) };
+    digits[i] = digit;
+    n = n / base;
+  }
+  while i < 19 and digits[i] == 48
+    inv i <= 19
+    measure 19 - i
+  {
+    i = i + 1;
+  }
+  let first: u32 = i;
+  let prefix: u32 = pos;
+  while i < 20
+    inv i >= first and i <= 20
+    inv pos == prefix + i - first
+    measure 20 - i
+  {
+    data[pos] = digits[i];
+    pos = pos + 1;
+    i = i + 1;
+  }
+  data[pos] = 13;
+  data[pos + 1] = 10;
+  if not chunk {
+    data[pos + 2] = 13;
+    data[pos + 3] = 10;
+    return {data: data, used: pos + 4};
+  }
+  {data: data, used: pos + 2}
+}
+fn http_chunked_field() -> r: HttpPiece
+  post r.used == 30
+  post r.data[26] == 13 and r.data[27] == 10 and r.data[28] == 13 and r.data[29] == 10
+{
+  let mut data: [40]u8 = zeros(40);
+  # Transfer-Encoding: chunked followed by the blank line
+  data[0] = 84;
+  data[1] = 114;
+  data[2] = 97;
+  data[3] = 110;
+  data[4] = 115;
+  data[5] = 102;
+  data[6] = 101;
+  data[7] = 114;
+  data[8] = 45;
+  data[9] = 69;
+  data[10] = 110;
+  data[11] = 99;
+  data[12] = 111;
+  data[13] = 100;
+  data[14] = 105;
+  data[15] = 110;
+  data[16] = 103;
+  data[17] = 58;
+  data[18] = 32;
+  data[19] = 99;
+  data[20] = 104;
+  data[21] = 117;
+  data[22] = 110;
+  data[23] = 107;
+  data[24] = 101;
+  data[25] = 100;
+  data[26] = 13;
+  data[27] = 10;
+  data[28] = 13;
+  data[29] = 10;
+  {data: data, used: 30}
+}
+# Scan the caller's start line and fields through http_feed first.
+# A zero-length result means refuse the entire message before sending.
+fn http_finish_head(s: HttpState, chunked: bool, length: u64) -> r: HttpPiece
+  post s.phase != 10 or s.trailer or s.framing != 0 or not s.response and not s.host_seen => r.used == 0
+  post chunked and length != 0 => r.used == 0
+  post s.response and (s.status < 200 or s.status == 204 or s.status == 304 or s.head_only) and (chunked or length > 0) => r.used == 0
+  post s.phase == 10 and not s.trailer and s.framing == 0 and not s.response and s.host_seen and not chunked => r.used >= 21
+  post r.used > 0 and chunked => r.used == 30
+  post r.used > 0 and not chunked => r.used == 2 or r.used >= 21
+{
+  let empty: HttpPiece = {data: zeros(40), used: 0};
+  if s.phase != 10 or s.trailer or s.framing != 0 { return empty; }
+  if not s.response and not s.host_seen { return empty; }
+  if s.response and (s.status < 200 or s.status == 204 or s.status == 304 or s.head_only) {
+    if chunked or length != 0 { return empty; }
+    return http_crlf();
+  }
+  if chunked {
+    if length != 0 { return empty; }
+    return http_chunked_field();
+  }
+  http_number(length, false)
+}

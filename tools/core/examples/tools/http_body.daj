@@ -1,0 +1,50 @@
+grant fs.read "input"
+grant fs.write "output"
+use stdlib::http1;
+# One captured NetFrame containing exactly one request. Return '+' and
+# the raw decoded body, or just '!' without exposing any partial bytes.
+buf Capture[2048] of u8
+fn http_rejected() -> r: Capture
+  post r.used == 1 and r.data[0] == 33
+{
+  let mut data: [2048]u8 = zeros(2048);
+  data[0] = 33;
+  {used: 1, data: data}
+}
+fn request_body(b: Capture) -> r: Capture
+  post r.used >= 1 and (r.data[0] == 43 or r.data[0] == 33 and r.used == 1)
+  post r.data[0] == 43 => r.used <= b.used
+{
+  if b.used == 0 { return http_rejected(); }
+  let initial: HttpState = http_start(false, false);
+  let first: HttpRead = http_feed(initial, b.data, 0, b.used);
+  if not first.headers or first.next_pos == 0 { return http_rejected(); }
+  let mut cur: HttpState = first.state;
+  let mut pos: u32 = first.next_pos;
+  let mut data: [2048]u8 = zeros(2048);
+  let mut written: u32 = 1;
+  while pos < b.used
+    inv written >= 1 and written <= pos and pos <= b.used
+    measure b.used - pos
+  {
+    if cur.phase >= 90 { return http_rejected(); }
+    let step: HttpRead = http_feed(cur, b.data, pos, b.used);
+    if step.state.phase > 90 or step.next_pos <= pos { return http_rejected(); }
+    if step.payload {
+      let mut src: u32 = pos;
+      while src < step.next_pos
+        inv written >= 1 and written <= src and src <= step.next_pos
+        measure step.next_pos - src
+      {
+        data[written] = b.data[src];
+        written = written + 1;
+        src = src + 1;
+      }
+    }
+    cur = step.state;
+    pos = step.next_pos;
+  }
+  if cur.phase != 90 { return http_rejected(); }
+  data[0] = 43;
+  {used: written, data: data}
+}
